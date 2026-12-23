@@ -29,43 +29,79 @@
     html, body { margin: 0; height: 100%; background: var(--navy); color: var(--text); font-family: var(--sans); font-size: 14px; }
     body { display: flex; flex-direction: column; overflow: hidden; }
 
-    /* Header */
-    .topbar {
-      height: 58px; background: var(--navy); color: #f8fafc;
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 0 20px; flex-shrink: 0; border-bottom: 1px solid rgba(255,255,255,.06);
+    /* Unified dark header chrome */
+    .chrome-head {
+      position: relative; height: 76px;
+      background: var(--navy); color: #f8fafc; flex-shrink: 0;
+      border-bottom: 1px solid rgba(255,255,255,.08);
+      user-select: none; -webkit-user-select: none;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: .2px; }
-    .brand img { width: 30px; height: 30px; border-radius: 7px; }
-    .brand small { font-weight: 400; color: #94a3b8; font-size: 12px; margin-left: 2px; }
-    .nav { display: flex; gap: 6px; background: rgba(255,255,255,.08); padding: 4px; border-radius: 10px; }
+    .brand {
+      position: absolute; left: 20px; top: 50%; transform: translateY(-50%);
+      display: flex; align-items: center; gap: 12px;
+    }
+    .brand img {
+      width: 38px; height: 38px; border-radius: 10px; pointer-events: none;
+      box-shadow: 0 2px 10px rgba(14,165,233,.22);
+    }
+    .brand-text { display: flex; flex-direction: column; gap: 2px; line-height: 1.15; }
+    .brand-name { font-weight: 700; font-size: 19px; letter-spacing: .2px; color: #f8fafc; }
+    .brand small { font-weight: 400; color: #94a3b8; font-size: 12px; }
+    .nav {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      display: inline-flex; gap: 6px; align-items: center;
+      background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.08);
+      padding: 4px; border-radius: 11px;
+    }
     .nav button {
-      border: 0; background: transparent; color: #cbd5e1; padding: 6px 16px; border-radius: 7px;
-      font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s;
+      border: 0; background: transparent; color: #cbd5e1;
+      padding: 8px 26px; font-size: 14px; font-weight: 600;
+      border-radius: 8px; cursor: pointer; transition: .15s; letter-spacing: .3px;
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      white-space: nowrap;
     }
-    .nav button:hover { color: #fff; }
-    .nav button.active { background: linear-gradient(135deg, #0ea5e9, #10b981); color: #fff; box-shadow: 0 2px 6px rgba(14,165,233,.35); }
-    .top-actions { display: flex; align-items: center; gap: 10px; }
+    .nav button:hover { color: #fff; background: rgba(255,255,255,.06); }
+    .nav button.active {
+      background: linear-gradient(135deg, #0ea5e9, #10b981); color: #fff; font-weight: 700;
+      box-shadow: 0 2px 10px rgba(14,165,233,.38);
+    }
+    .top-actions {
+      position: absolute; top: 0; right: 0; height: 34px;
+      display: flex; align-items: center; gap: 4px;
+    }
+    .nav-right {
+      position: absolute; right: 14px; bottom: 7px;
+      display: flex; align-items: center; gap: 8px;
+    }
     .pill {
       display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
-      padding: 5px 10px; border-radius: 999px; background: rgba(255,255,255,.1); color: #e2e8f0;
+      padding: 4px 11px; border-radius: 999px; background: rgba(255,255,255,.09); color: #e2e8f0;
     }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }
     .dot.ok { background: #34d399; box-shadow: 0 0 8px rgba(52,211,153,.8); }
     .dot.warn { background: #fbbf24; }
     .dot.err { background: #f87171; }
+    .btn-gear {
+      display: inline-flex; align-items: center; justify-content: center;
+      border: 0; background: transparent; color: #cbd5e1;
+      width: 36px; height: 34px; padding: 0; border-radius: 8px; cursor: pointer; transition: .12s;
+    }
+    .btn-gear:hover { background: rgba(255,255,255,.1); color: #fff; }
+    .btn-gear svg { width: 17px; height: 17px; display: block; }
+    .win-controls { display: flex; align-items: stretch; height: 100%; margin-left: 2px; }
+    .win-btn {
+      width: 44px; height: 100%; border: 0; background: transparent; color: #cbd5e1;
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background .1s, color .1s; padding: 0;
+    }
+    .win-btn svg { width: 11px; height: 11px; display: block; }
+    .win-btn:hover { background: rgba(255,255,255,.12); color: #fff; }
+    .win-btn.close:hover { background: #e81123; color: #fff; }
     .btn-quit {
       border: 1px solid rgba(255,255,255,.22); background: transparent; color: #e2e8f0;
-      padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 12px;
+      padding: 4px 10px; border-radius: 7px; cursor: pointer; font-size: 12px; margin-right: 10px;
     }
     .btn-quit:hover { background: rgba(239,68,68,.25); border-color: #f87171; color: #fff; }
-    .btn-gear {
-      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-      border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.08); color: #e2e8f0;
-      width: 30px; height: 30px; padding: 0; border-radius: 8px; cursor: pointer; transition: .15s;
-    }
-    .btn-gear:hover { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.35); color: #fff; }
-    .btn-gear svg { width: 16px; height: 16px; display: block; }
     .set-sec {
       border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
       background: var(--surface-soft); margin-bottom: 12px;
@@ -90,8 +126,16 @@
     /* Pairing hero card */
     .hero {
       background: linear-gradient(135deg, #0f172a 0%, #0e3a4a 100%);
-      color: #fff; border: none; padding: 24px 26px;
-      display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: center;
+      color: #fff; border: none; padding: 18px 24px 20px;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px; align-items: center;
+    }
+    .hero-head {
+      grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    }
+    .hero-title { font-size: 13px; font-weight: 600; color: #cbd5e1; letter-spacing: .3px; }
+    .hero .pill {
+      background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.14); color: #f1f5f9;
+      padding: 4px 12px; font-size: 12px;
     }
     .pair-block {
       background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12);
@@ -104,6 +148,16 @@
     }
     .pair-val.code { color: #5eead4; }
     .hero-foot { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 12px; color: #cbd5e1; }
+    .hero-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .relay-wrap { display: inline-flex; align-items: center; gap: 5px; }
+    .relay-val { font-family: var(--mono); color: #e2e8f0; }
+    .btn-eye {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px;
+      background: transparent; color: #94a3b8; cursor: pointer; transition: background .12s, color .12s;
+    }
+    .btn-eye:hover { background: rgba(255,255,255,.12); color: #f8fafc; }
+    .btn-eye svg { width: 14px; height: 14px; display: block; }
     .hero-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 
     /* Buttons */
@@ -314,12 +368,26 @@
     .ctrl-hero .badge-ok { background: rgba(16,185,129,.22); color: #6ee7b7; }
     .ctrl-sys-bar { font-size: 12px; color: #cbd5e1; }
     .pair-bar { display: grid; grid-template-columns: 1.1fr 1fr auto; gap: 10px; align-items: end; }
-    .subtabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px; }
+    .subtabs { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px; }
     .subtabs button {
       border: 0; background: #f1f5f9; color: var(--muted); padding: 6px 14px; border-radius: 7px;
       font-size: 13px; font-weight: 600; cursor: pointer;
     }
     .subtabs button.active { background: #0f172a; color: #fff; }
+    .subtabs-spacer { flex: 1; }
+    .subtabs .btn-sub-fold {
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+      padding: 5px 11px; font-size: 12px; font-weight: 600; border-radius: 7px; cursor: pointer;
+      transition: .12s;
+    }
+    .subtabs .btn-sub-fold:hover { background: var(--surface-soft); color: var(--text); border-color: #cbd5e1; }
+    .term-fold-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 14px; border-radius: 10px; border: 1px dashed #cbd5e1;
+      background: var(--surface-soft); color: var(--muted); font-size: 13px;
+      cursor: pointer; user-select: none; transition: .12s;
+    }
+    .term-fold-bar:hover { background: #f1f5f9; border-color: #94a3b8; color: var(--text); }
     .term-out {
       font-family: var(--mono); font-size: 12.5px; background: #0f172a; color: #e2e8f0;
       border-radius: 10px; padding: 12px; min-height: 230px; max-height: 390px; overflow-y: auto;
@@ -335,7 +403,15 @@
       border-radius: 999px; background: rgba(167,139,250,.22); color: #ddd6fe; margin-right: 6px;
       vertical-align: middle;
     }
-    .term-cmd { color: #5eead4; font-weight: 700; display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; white-space: pre-wrap; word-break: break-word; }
+    .term-cmd {
+      color: #5eead4; font-weight: 700; display: flex; justify-content: space-between; align-items: flex-start;
+      gap: 8px; margin-bottom: 4px; white-space: pre-wrap; word-break: break-word;
+      cursor: pointer; user-select: none;
+    }
+    .term-cmd:hover .term-cmd-text { opacity: .9; }
+    .term-cmd-text { flex: 1; min-width: 0; }
+    .term-caret { display: inline-block; width: 12px; color: #94a3b8; font-size: 11px; flex-shrink: 0; }
+    .term-collapsed-hint { color: #64748b; font-size: 11.5px; font-style: italic; }
     .term-cmd button { background: rgba(255,255,255,.1); border: 0; color: #cbd5e1; border-radius: 4px; font-size: 11px; padding: 1px 7px; cursor: pointer; flex-shrink: 0; height: 20px; }
     .term-cmd button:hover { background: rgba(255,255,255,.22); color: #fff; }
     .term-body { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
@@ -524,25 +600,39 @@
   </style>
 </head>
 <body>
-  <header class="topbar">
+  <header id="titlebar" class="chrome-head" onmousedown="onTitlebarDown(event)">
     <div class="brand">
       <img src="/icon.png" alt="AgentRelay" />
-      <span>AgentRelay</span>
-      <small>远程配对控制</small>
+      <div class="brand-text">
+        <span class="brand-name">AgentRelay</span>
+        <small>远程配对控制</small>
+      </div>
     </div>
     <nav class="nav">
       <button id="tabBtnAgent" class="active" onclick="switchTab('agent')">本机被控</button>
       <button id="tabBtnCtrl" onclick="switchTab('ctrl')">远程控制</button>
     </nav>
     <div class="top-actions">
-      <div class="pill"><span id="topDot" class="dot"></span><span id="topStatus">初始化中</span></div>
-      <button class="btn-gear" title="全局设置" aria-label="设置" onclick="openSettingsModal()">
+      <div id="winControls" class="win-controls">
+        <button class="win-btn" title="最小化" aria-label="最小化" onclick="winAction('min')">
+          <svg viewBox="0 0 12 12"><line x1="1" y1="6" x2="11" y2="6" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button id="btnWinMax" class="win-btn" title="最大化" aria-label="最大化" onclick="winAction('max')">
+          <svg id="winMaxIcon" viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button class="win-btn close" title="关闭" aria-label="关闭" onclick="winAction('close')">
+          <svg viewBox="0 0 12 12"><line x1="2" y1="2" x2="10" y2="10" stroke="currentColor" stroke-width="1.25"/><line x1="10" y1="2" x2="2" y2="10" stroke="currentColor" stroke-width="1.25"/></svg>
+        </button>
+      </div>
+      <button id="btnFallbackQuit" class="btn-quit hidden" onclick="quitApp()">退出</button>
+    </div>
+    <div class="nav-right">
+      <button class="btn-gear" title="设置" aria-label="设置" onclick="openSettingsModal()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
         </svg>
       </button>
-      <button class="btn-quit" onclick="quitApp()">退出</button>
     </div>
   </header>
 
@@ -579,6 +669,10 @@
       </div>
 
       <div class="card hero">
+        <div class="hero-head">
+          <span class="hero-title">本机被控配对</span>
+          <div class="pill"><span id="topDot" class="dot"></span><span id="topStatus">初始化中</span></div>
+        </div>
         <div class="pair-block">
           <div class="pair-label">
             <span>本机识别码 (ID)</span>
@@ -597,8 +691,18 @@
           <div id="agentCode" class="pair-val code">---- ----</div>
         </div>
         <div class="hero-foot">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span id="agentMeta">中继: -</span>
+          <div class="hero-meta">
+            <span class="relay-wrap">
+              <span>中继:</span>
+              <span id="agentRelayVal" class="relay-val">-</span>
+              <button id="btnToggleRelay" type="button" class="btn-eye hidden" title="显示中继地址" aria-label="显示中继地址" onclick="toggleRelayVisible()">
+                <svg id="relayEyeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </button>
+            </span>
+            <span id="agentMeta">| 权限: - | Shell: -</span>
             <span id="agentPingPill" class="ping-pill hidden"></span>
           </div>
           <div class="hero-btns">
@@ -822,6 +926,13 @@
           <button id="subBtnExec" class="active" onclick="switchSubTab('exec')">命令终端</button>
           <button id="subBtnFiles" onclick="switchSubTab('files')">文件管理与传输</button>
           <button id="subBtnMCP" onclick="switchSubTab('mcp')">AI 接管 (MCP)</button>
+          <span class="subtabs-spacer"></span>
+          <button id="btnExecFold" type="button" class="btn-sub-fold" onclick="toggleTermPanel()">▾ 收起终端</button>
+        </div>
+
+        <div id="execFoldBar" class="term-fold-bar hidden" onclick="toggleTermPanel()">
+          <span id="execFoldLabel">▸ 命令终端已折叠（0 条记录）</span>
+          <span style="font-size:12px;color:#0284c7;font-weight:600">点击展开</span>
         </div>
 
         <!-- EXEC SUBTAB -->
@@ -1587,7 +1698,47 @@
       document.getElementById('tabBtnCtrl').classList.toggle('active', tab === 'ctrl');
     }
 
+    let activeSubTab = 'exec';
+    const TERM_FOLD_KEY = 'agentrelay_term_folded_v1';
+    let termPanelFolded = false;
+    try { termPanelFolded = localStorage.getItem(TERM_FOLD_KEY) === '1'; } catch {}
+    const foldedTermEntries = new Set();
+
+    function updateExecFoldUI() {
+      const btn = document.getElementById('btnExecFold');
+      const bar = document.getElementById('execFoldBar');
+      const pane = document.getElementById('subExec');
+      const lbl = document.getElementById('execFoldLabel');
+      const isExec = activeSubTab === 'exec';
+      if (btn) {
+        btn.classList.toggle('hidden', !isExec);
+        btn.textContent = termPanelFolded ? '▸ 展开终端' : '▾ 收起终端';
+      }
+      if (bar) bar.classList.toggle('hidden', !isExec || !termPanelFolded);
+      if (pane) pane.classList.toggle('hidden', !isExec || termPanelFolded);
+      if (lbl) {
+        const count = mergedTranscript().length;
+        lbl.textContent = `▸ 命令终端已折叠（${count} 条记录）`;
+      }
+    }
+
+    function toggleTermPanel() {
+      termPanelFolded = !termPanelFolded;
+      try { localStorage.setItem(TERM_FOLD_KEY, termPanelFolded ? '1' : '0'); } catch {}
+      updateExecFoldUI();
+    }
+
+    function toggleTermEntryByIdx(idx) {
+      const t = (window._lastMergedTerm || [])[idx];
+      if (!t || t.pending || t.isInfo) return;
+      const key = termEntryKey(t);
+      if (foldedTermEntries.has(key)) foldedTermEntries.delete(key);
+      else foldedTermEntries.add(key);
+      renderTranscript();
+    }
+
     function switchSubTab(t) {
+      activeSubTab = t;
       const map = {
         exec: ['subExec', 'subBtnExec'],
         files: ['subFiles', 'subBtnFiles'],
@@ -1599,6 +1750,7 @@
         if (pane) pane.classList.toggle('hidden', k !== t);
         if (btn) btn.classList.toggle('active', k === t);
       });
+      updateExecFoldUI();
       if (t === 'files' && state.controller && state.controller.connected && !currentDir) loadDir();
     }
 
@@ -1772,8 +1924,83 @@
     function applyProxyURLToUI(raw) { applyProxyURLToFields(raw, 'set'); }
     function buildProxyURLFromUI() { return buildProxyURLFromFields('setProxyMode', 'set'); }
 
+    let relayVisible = false;
+
+    function maskRelayURL(raw) {
+      if (!raw) return '-';
+      const m = raw.match(/^(wss?:\/\/)/i);
+      return m ? (m[1] + '****') : '****';
+    }
+
+    function renderAgentRelay() {
+      const valEl = document.getElementById('agentRelayVal');
+      const btn = document.getElementById('btnToggleRelay');
+      const icon = document.getElementById('relayEyeIcon');
+      if (!valEl || !btn || !icon) return;
+      const raw = (state.agent && state.agent.server_url) || '';
+      if (!raw) {
+        valEl.textContent = '-';
+        btn.classList.add('hidden');
+        return;
+      }
+      btn.classList.remove('hidden');
+      valEl.textContent = relayVisible ? raw : maskRelayURL(raw);
+      btn.title = relayVisible ? '隐藏中继地址' : '显示中继地址';
+      btn.setAttribute('aria-label', btn.title);
+      if (relayVisible) {
+        icon.innerHTML = '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>';
+      } else {
+        icon.innerHTML = '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>';
+      }
+    }
+
+    function toggleRelayVisible() {
+      relayVisible = !relayVisible;
+      renderAgentRelay();
+    }
+
+    function onTitlebarDown(e) {
+      if (e.button !== 0 || !state.native_mode) return;
+      if (e.target.closest('button, a, input, select, nav')) return;
+      if (e.detail === 2) {
+        winAction('max');
+        return;
+      }
+      api('/api/win/drag', { method: 'POST' }).catch(() => {});
+    }
+
+    function updateWinMaxIcon(maxed) {
+      const icon = document.getElementById('winMaxIcon');
+      const btn = document.getElementById('btnWinMax');
+      if (!icon || !btn) return;
+      if (maxed) {
+        btn.title = '还原';
+        btn.setAttribute('aria-label', '还原');
+        icon.innerHTML = '<rect x="1.5" y="3.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3.5 3.5V1.5h7v7h-2" fill="none" stroke="currentColor" stroke-width="1.2"/>';
+      } else {
+        btn.title = '最大化';
+        btn.setAttribute('aria-label', '最大化');
+        icon.innerHTML = '<rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.2"/>';
+      }
+    }
+
+    async function winAction(act) {
+      try {
+        const res = await api('/api/win/' + act, { method: 'POST' });
+        if (act === 'max') updateWinMaxIcon(!!res.maximized);
+      } catch (e) {
+        if (act === 'close') quitApp();
+      }
+    }
+
     function render(next) {
       state = next;
+      const isNative = next.native_mode !== false;
+      const wc = document.getElementById('winControls');
+      const fq = document.getElementById('btnFallbackQuit');
+      if (wc) wc.classList.toggle('hidden', !isNative);
+      if (fq) fq.classList.toggle('hidden', isNative);
+      updateWinMaxIcon(!!next.maximized);
       const a = next.agent || {};
       const running = !!next.agent_running;
       document.getElementById('agentID').textContent = a.formatted_id || '--- --- ---';
@@ -1798,8 +2025,9 @@
 
       const mode = a.read_only ? '只读' : '命令+文件';
       const root = a.root_dir ? ` | 目录: ${a.root_dir}` : '';
+      renderAgentRelay();
       document.getElementById('agentMeta').textContent =
-        `中继: ${a.server_url || '-'} | 权限: ${mode} | Shell: ${a.shell || '-'}${root}`;
+        `| 权限: ${mode} | Shell: ${a.shell || '-'}${root}`;
 
       document.getElementById('btnToggleAgent').textContent = running ? '暂停被控' : '启动被控';
       document.getElementById('btnRefreshCode').disabled = !!a.has_static_code;
@@ -2524,9 +2752,16 @@
       return items;
     }
 
+    function termEntryKey(t) {
+      return t.source === 'mcp'
+        ? `mcp:${t.ts || 0}:${t.cmd || ''}`
+        : `man:${t.manualIdx != null ? t.manualIdx : 0}:${t.ts || 0}`;
+    }
+
     function renderTranscript() {
       const out = document.getElementById('execOut');
       const items = mergedTranscript();
+      updateExecFoldUI();
       if (!items.length) {
         out.innerHTML = '<div class="term-empty">连接目标机后，在此输入命令运行（也会实时显示 AI MCP 执行的命令记录）...</div>';
         return;
@@ -2535,18 +2770,27 @@
       out.innerHTML = items.map((t, idx) => {
         const cls = t.pending ? 'pending' : (t.isErr ? 'err' : (t.source === 'mcp' ? 'mcp' : ''));
         const badge = t.source === 'mcp' ? '<span class="term-badge-mcp">AI MCP</span>' : '';
+        const key = termEntryKey(t);
+        const canFold = !t.pending && !t.isInfo;
+        const isFolded = canFold && foldedTermEntries.has(key);
         let body = '';
         if (t.pending) {
           body = '<div class="term-body" style="color:#fbbf24">正在执行...</div>';
         } else if (t.isInfo) {
           body = '';
+        } else if (isFolded) {
+          const rawOut = ((t.stdout || '') + (t.stderr || '')).trimEnd();
+          const lineCount = rawOut ? rawOut.split(/\r?\n/).length : 0;
+          body = `<div class="term-collapsed-hint">${lineCount ? `已折叠（${lineCount} 行输出，点击标题展开）` : '已折叠（无输出）'}</div>`;
         } else {
           const s = esc(t.stdout || '') + (t.stderr ? `<span class="term-err">${esc(t.stderr)}</span>` : '');
           body = `<div class="term-body">${s || '<span style="color:#64748b">(无输出)</span>'}</div>`;
         }
-        const meta = t.meta ? `<div class="term-meta">${esc(t.meta)}</div>` : '';
+        const meta = (!isFolded && t.meta) ? `<div class="term-meta">${esc(t.meta)}</div>` : '';
+        const caret = canFold ? `<span class="term-caret">${isFolded ? '▸' : '▾'}</span>` : '';
+        const toggleAttr = canFold ? ` onclick="toggleTermEntryByIdx(${idx})" title="${isFolded ? '点击展开输出' : '点击折叠输出'}"` : ' style="cursor:default"';
         return `<div class="term-entry ${cls}">
-          <div class="term-cmd"><span>${badge}${t.isInfo ? '' : '$ '}${esc(t.cmd)}</span><button onclick="copyOneTranscript(${idx})">复制</button></div>
+          <div class="term-cmd"${toggleAttr}><span class="term-cmd-text">${caret}${badge}${t.isInfo ? '' : '$ '}${esc(t.cmd)}</span><button onclick="event.stopPropagation();copyOneTranscript(${idx})">复制</button></div>
           ${body}${meta}
         </div>`;
       }).join('');
@@ -3469,6 +3713,7 @@
         setTimeout(connectEvents, 1500);
       };
     }
+    updateExecFoldUI();
     connectEvents();
   </script>
 </body>

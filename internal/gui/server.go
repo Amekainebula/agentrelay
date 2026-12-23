@@ -535,6 +535,8 @@ func (a *App) buildState() map[string]any {
 		"uploads":           a.uploadSnapshots(),
 		"downloads":         a.downloadSnapshots(),
 		"mcp_events":        controller.LoadMCPEvents(40),
+		"native_mode":       a.nativeMode,
+		"maximized":         winIsMaximized(),
 		"exe_path":          a.exePath,
 		"mcp_config":        string(mcpJSON),
 	}
@@ -1408,6 +1410,30 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/win/drag", api(func(w http.ResponseWriter, r *http.Request) {
+		winStartDrag()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/win/min", api(func(w http.ResponseWriter, r *http.Request) {
+		winMinimize()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/win/max", api(func(w http.ResponseWriter, r *http.Request) {
+		maxed := winToggleMaximize()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "maximized": maxed})
+	}))
+
+	mux.HandleFunc("/api/win/close", api(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		go func() {
+			time.Sleep(60 * time.Millisecond)
+			winClose()
+			a.requestShutdown()
+		}()
 	}))
 
 	mux.HandleFunc("/api/app/quit", api(func(w http.ResponseWriter, r *http.Request) {

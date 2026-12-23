@@ -15,3 +15,9 @@ func openLocalFolder(p string) error {
 	}
 	return exec.Command("xdg-open", p).Start()
 }
+
+func winStartDrag()          {}
+func winMinimize()           {}
+func winIsMaximized() bool   { return false }
+func winToggleMaximize() bool { return false }
+func winClose()              {}

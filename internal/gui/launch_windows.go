@@ -46,6 +46,11 @@ var (
 	procGetDpiForWindow                  = user32.NewProc("GetDpiForWindow")
 	procMoveWindow                       = user32.NewProc("MoveWindow")
 	procSendMessageW                     = user32.NewProc("SendMessageW")
+	procReleaseCapture                   = user32.NewProc("ReleaseCapture")
+	procIsZoomed                         = user32.NewProc("IsZoomed")
+	procSetWindowPos                     = user32.NewProc("SetWindowPos")
+	procGetSystemMetricsForDpi           = user32.NewProc("GetSystemMetricsForDpi")
+	procDwmExtendFrameIntoClientArea     = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
 	procImmGetDefaultIMEWnd              = imm32.NewProc("ImmGetDefaultIMEWnd")
 	procImmGetContext                    = imm32.NewProc("ImmGetContext")
 	procImmReleaseContext                = imm32.NewProc("ImmReleaseContext")
@@ -109,25 +114,41 @@ const (
 	coinitApartmentThreaded  = 0x2
 	dpiAwarenessPerMonitorV2 = ^uintptr(3)
 	wsOverlappedWindow       = 0x00CF0000
-	swShow                   = 5
-	smCxScreen               = 0
-	smCyScreen               = 1
-	imageIcon                = 1
-	lrDefaultSize            = 0x00000040
-	lrShared                 = 0x00008000
-	idcArrow                 = 32512
-	colorWindow              = 5
-	navyColorRef             = uint32(0x002a170f) // #0f172a in BGR COLORREF
-	lightTextColorRef        = uint32(0x00fcfaf8) // #f8fafc in BGR COLORREF
+	swShow                    = 5
+	swMaximize                = 3
+	swMinimize                = 6
+	swRestore                 = 9
+	smCxScreen                = 0
+	smCyScreen                = 1
+	smCxFrame                 = 32
+	smCyFrame                 = 33
+	smCxPaddedBorder          = 92
+	imageIcon                 = 1
+	lrDefaultSize             = 0x00000040
+	lrShared                  = 0x00008000
+	idcArrow                  = 32512
+	colorWindow               = 5
+	navyColorRef              = uint32(0x002a170f) // #0f172a in BGR COLORREF
+	lightTextColorRef         = uint32(0x00fcfaf8) // #f8fafc in BGR COLORREF
 	dwmwaUseImmersiveDarkMode = uintptr(20)
-	dwmwaBorderColor         = uintptr(34)
-	dwmwaCaptionColor        = uintptr(35)
-	dwmwaTextColor           = uintptr(36)
+	dwmwaWindowCornerPref     = uintptr(33)
+	dwmwaBorderColor          = uintptr(34)
+	dwmwaCaptionColor         = uintptr(35)
+	dwmwaTextColor            = uintptr(36)
+	dwmwcpRound               = uint32(2)
 
 	wmDestroy       = 0x0002
 	wmSize          = 0x0005
 	wmClose         = 0x0010
 	wmGetMinMaxInfo = 0x0024
+	wmNcCalcSize    = 0x0083
+	wmNcLButtonDown = 0x00A1
+	wmAppStartDrag  = 0x8001
+	htCaption       = 2
+	swpNoMove       = 0x0002
+	swpNoSize       = 0x0001
+	swpNoZOrder     = 0x0004
+	swpFrameChanged = 0x0020
 )
 
 type wndClassExW struct {
@@ -166,6 +187,19 @@ type minMaxInfo struct {
 	ptMaxTrackSize point
 }
 
+type winRect struct {
+	left, top, right, bottom int32
+}
+
+type ncCalcSizeParams struct {
+	rgrc  [3]winRect
+	lppos uintptr
+}
+
+type dwmMargins struct {
+	cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight int32
+}
+
 var (
 	winMu       sync.Mutex
 	activeChrom *edge.Chromium
@@ -185,6 +219,35 @@ func initNativeProcessIdentity() {
 
 func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	switch message {
+	case wmNcCalcSize:
+		// Remove only the native top caption bar while keeping DWM shadow,
+		// rounded corners, Aero Snap, and left/right/bottom resize borders.
+		if wParam != 0 {
+			p := (*ncCalcSizeParams)(unsafe.Pointer(lParam))
+			origTop := p.rgrc[0].top
+			procDefWindowProcW.Call(hwnd, uintptr(message), wParam, lParam)
+			p.rgrc[0].top = origTop
+			if z, _, _ := procIsZoomed.Call(hwnd); z != 0 {
+				pad := int32(8)
+				if procGetSystemMetricsForDpi.Find() == nil && procGetDpiForWindow.Find() == nil {
+					if d, _, _ := procGetDpiForWindow.Call(hwnd); d > 0 {
+						f, _, _ := procGetSystemMetricsForDpi.Call(smCyFrame, d)
+						b, _, _ := procGetSystemMetricsForDpi.Call(smCxPaddedBorder, d)
+						pad = int32(f + b)
+					}
+				} else {
+					f, _, _ := procGetSystemMetrics.Call(smCyFrame)
+					b, _, _ := procGetSystemMetrics.Call(smCxPaddedBorder)
+					pad = int32(f + b)
+				}
+				p.rgrc[0].top = origTop + pad
+			}
+			return 0
+		}
+	case wmAppStartDrag:
+		_, _, _ = procReleaseCapture.Call()
+		_, _, _ = procSendMessageW.Call(hwnd, wmNcLButtonDown, htCaption, 0)
+		return 0
 	case wmSize:
 		winMu.Lock()
 		ch := activeChrom
@@ -397,6 +460,66 @@ func applyDarkWindowChrome(hwnd uintptr) {
 	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaCaptionColor, uintptr(unsafe.Pointer(&caption)), unsafe.Sizeof(caption))
 	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&border)), unsafe.Sizeof(border))
 	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaTextColor, uintptr(unsafe.Pointer(&text)), unsafe.Sizeof(text))
+	corner := dwmwcpRound
+	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPref, uintptr(unsafe.Pointer(&corner)), unsafe.Sizeof(corner))
+	if procDwmExtendFrameIntoClientArea.Find() == nil {
+		m := dwmMargins{cyTopHeight: 1}
+		_, _, _ = procDwmExtendFrameIntoClientArea.Call(hwnd, uintptr(unsafe.Pointer(&m)))
+	}
+	_, _, _ = procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpFrameChanged)
+}
+
+func winStartDrag() {
+	winMu.Lock()
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(hwnd, wmAppStartDrag, 0, 0)
+	}
+}
+
+func winMinimize() {
+	winMu.Lock()
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if hwnd != 0 {
+		_, _, _ = procShowWindow.Call(hwnd, swMinimize)
+	}
+}
+
+func winIsMaximized() bool {
+	winMu.Lock()
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if hwnd == 0 {
+		return false
+	}
+	z, _, _ := procIsZoomed.Call(hwnd)
+	return z != 0
+}
+
+func winToggleMaximize() bool {
+	winMu.Lock()
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if hwnd == 0 {
+		return false
+	}
+	if z, _, _ := procIsZoomed.Call(hwnd); z != 0 {
+		_, _, _ = procShowWindow.Call(hwnd, swRestore)
+		return false
+	}
+	_, _, _ = procShowWindow.Call(hwnd, swMaximize)
+	return true
+}
+
+func winClose() {
+	winMu.Lock()
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+	}
 }
 
 func openFallbackBrowser(url string) {
