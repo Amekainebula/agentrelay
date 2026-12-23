@@ -353,12 +353,12 @@
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-title">
+      <div class="card" style="padding:0;overflow:hidden">
+        <div class="card-title" onclick="toggleSettings()" style="margin:0;padding:16px 20px;cursor:pointer;user-select:none">
           <span>安全与连接设置</span>
-          <button class="btn btn-sm" onclick="toggleSettings()">展开 / 收起</button>
+          <span id="settingsToggleTxt" style="font-size:12.5px;color:var(--accent-dark);font-weight:600">展开</span>
         </div>
-        <div id="settingsPanel" class="hidden">
+        <div id="settingsPanel" class="hidden" style="padding:14px 20px 18px;border-top:1px solid var(--border)">
           <div class="form-grid">
             <div class="field">
               <label>中继服务器地址</label>
@@ -607,7 +607,10 @@
     }
 
     function toggleSettings() {
-      document.getElementById('settingsPanel').classList.toggle('hidden');
+      const el = document.getElementById('settingsPanel');
+      el.classList.toggle('hidden');
+      const txt = document.getElementById('settingsToggleTxt');
+      if (txt) txt.textContent = el.classList.contains('hidden') ? '展开' : '收起';
     }
 
     function render(next) {
@@ -624,6 +627,8 @@
       document.getElementById('setupBanner').classList.toggle('hidden', hasServer);
       if (!hasServer && !settingsLoaded) {
         document.getElementById('settingsPanel').classList.remove('hidden');
+        const txt = document.getElementById('settingsToggleTxt');
+        if (txt) txt.textContent = '收起';
       }
 
       if (!running) { status.textContent = hasServer ? '被控已暂停' : '待配置中继'; }

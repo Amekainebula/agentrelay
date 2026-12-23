@@ -211,12 +211,14 @@ public class AgentRelayService extends Service {
         Matcher mid = PAT_ID.matcher(line);
         if (mid.find()) {
             sDeviceId = mid.group(1).trim();
+            sLastError = "";
             updateNotification();
             return;
         }
         Matcher mcode = PAT_CODE.matcher(line);
         if (mcode.find()) {
             sAccessCode = mcode.group(1).trim();
+            sLastError = "";
             updateNotification();
             return;
         }
@@ -233,7 +235,10 @@ public class AgentRelayService extends Service {
             if (msg.startsWith("已连接主控端:")) {
                 sPaired = msg.replace("已连接主控端:", "").trim();
                 sPendingConfirm = "";
+                sLastError = "";
                 updateNotification();
+            } else if (msg.startsWith("确认超时")) {
+                sPendingConfirm = "";
             } else if (msg.startsWith("主控端已断开")) {
                 sPaired = "";
                 updateNotification();
@@ -304,6 +309,14 @@ public class AgentRelayService extends Service {
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
         }
+    }
+
+    public static void respondConfirm(boolean allow) {
+        synchronized (LOCK) {
+            sPendingConfirm = "";
+            sendLineLocked(allow ? "y" : "n");
+        }
+        appendLog("INFO", allow ? "已允许本次连接请求" : "已拒绝本次连接请求");
     }
 
     public static void sendCommand(String cmd) {

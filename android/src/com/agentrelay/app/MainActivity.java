@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void respondConfirm(boolean allow) {
-            AgentRelayService.sendCommand(allow ? "y" : "n");
+            AgentRelayService.respondConfirm(allow);
         }
 
         @JavascriptInterface

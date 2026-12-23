@@ -495,7 +495,7 @@ func (c *Client) handlePairConfirm(conn *wsutil.Conn, p protocol.PairConfirmPayl
 	}
 	c.mu.Unlock()
 	c.notify()
-	fmt.Fprintf(c.out, "\n[确认] 主控端 %s (%s) 请求连接，输入 y 允许 / n 拒绝: ", p.ClientName, p.RemoteAddr)
+	fmt.Fprintf(c.out, "\n[确认] 主控端 %s (%s) 请求连接，输入 y 允许 / n 拒绝\n", p.ClientName, p.RemoteAddr)
 	allow := false
 	select {
 	case allow = <-c.confirmCh:

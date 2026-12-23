@@ -55,7 +55,19 @@
     .log-k.DELETE { color: #fb923c; }
     .log-k.INFO { color: #94a3b8; }
     .jump-btn { position: absolute; right: 10px; bottom: 10px; background: #0ea5e9; color: #fff; border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600; }
-    .confirm { background: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 12px; padding: 12px; }
+    .confirm {
+      position: fixed; top: 68px; left: 12px; right: 12px; z-index: 99;
+      max-width: 536px; margin: 0 auto;
+      background: #fffbeb; border: 2px solid #f59e0b; border-radius: 14px; padding: 14px 16px;
+      box-shadow: 0 14px 36px rgba(15,23,42,.28);
+    }
+    .settings-card { padding: 0; overflow: hidden; }
+    .settings-header {
+      padding: 15px 16px; display: flex; justify-content: space-between; align-items: center;
+      font-size: 14px; font-weight: 700; cursor: pointer; user-select: none;
+    }
+    .settings-header:active { background: #f1f5f9; }
+    .settings-body { padding: 0 16px 16px; border-top: 1px solid var(--border); padding-top: 12px; }
     .hidden { display: none !important; }
     .hint { font-size: 12px; color: #cbd5e1; margin-top: 8px; }
     .err { color: #fca5a5; font-size: 12px; margin-top: 6px; }
@@ -75,8 +87,8 @@
       <strong style="color:#92400e">收到远程连接请求</strong>
       <div id="confirmText" style="margin:6px 0 10px;color:#78350f;font-size:13px"></div>
       <div class="row">
-        <button class="btn btn-primary" onclick="AndroidBridge.respondConfirm(true)">允许</button>
-        <button class="btn btn-danger" onclick="AndroidBridge.respondConfirm(false)">拒绝</button>
+        <button class="btn btn-primary" onclick="handleConfirm(true)">允许</button>
+        <button class="btn btn-danger" onclick="handleConfirm(false)">拒绝</button>
       </div>
     </div>
 
@@ -106,12 +118,12 @@
       <div id="errHint" class="err hidden"></div>
     </div>
 
-    <div class="card">
-      <div class="title">
+    <div class="card settings-card">
+      <div class="settings-header" onclick="toggleSettings()">
         <span>连接与安全设置</span>
-        <button style="border:0;background:none;color:#0284c7;font-weight:600" onclick="toggleSettings()">展开 / 收起</button>
+        <span id="settingsToggleTxt" style="color:#0284c7;font-weight:600;font-size:13px">展开</span>
       </div>
-      <div id="settingsBody">
+      <div id="settingsBody" class="settings-body">
         <div class="field">
           <label>中继服务器地址</label>
           <input id="server" type="text" placeholder="wss://relay.example.com:9443" />
@@ -207,7 +219,15 @@
     });
 
     function toggleSettings() {
-      document.getElementById('settingsBody').classList.toggle('hidden');
+      const el = document.getElementById('settingsBody');
+      el.classList.toggle('hidden');
+      const txt = document.getElementById('settingsToggleTxt');
+      if (txt) txt.textContent = el.classList.contains('hidden') ? '展开' : '收起';
+    }
+    function handleConfirm(allow) {
+      document.getElementById('confirmBox').classList.add('hidden');
+      AndroidBridge.respondConfirm(allow);
+      setTimeout(poll, 120);
     }
     function copyID() {
       if (cur.device_id) AndroidBridge.copyText(cur.device_id.replace(/\s+/g, ''), '已复制识别码');
@@ -294,6 +314,11 @@
           document.getElementById('confirm').checked = !!cur.settings.require_confirm;
           if (cur.settings.server) {
             document.getElementById('settingsBody').classList.add('hidden');
+            const txt = document.getElementById('settingsToggleTxt');
+            if (txt) txt.textContent = '展开';
+          } else {
+            const txt = document.getElementById('settingsToggleTxt');
+            if (txt) txt.textContent = '收起';
           }
         }
 
