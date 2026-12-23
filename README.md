@@ -1,16 +1,21 @@
-# AgentRelay
-
-<p align="center">
+<div align="center">
   <img src="assets/icon.png" alt="AgentRelay Logo" width="96" />
-</p>
+  <h1>AgentRelay</h1>
+  <p>轻量级、配对码风格的<b>自建中继远程命令与文件传输工具</b> · 专为 AI Agent (MCP) 设计</p>
+  <p>
+    <a href="https://github.com/Amekainebula/agentrelay/releases/latest"><img src="https://img.shields.io/github/v/release/Amekainebula/agentrelay?style=flat-square&color=0ea5e9&label=Release" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Amekainebula/agentrelay?style=flat-square&color=10b981&label=License" alt="License" /></a>
+    <img src="https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22+" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-334155?style=flat-square" alt="Platform" />
+  </p>
+  <p>
+    <a href="README.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0ea5e9?style=for-the-badge" alt="简体中文" /></a>
+    &nbsp;
+    <a href="README_EN.md"><img src="https://img.shields.io/badge/English-334155?style=for-the-badge" alt="English" /></a>
+  </p>
+</div>
 
-<p align="center">
-  <b>中文</b> | <a href="README_EN.md">English</a>
-</p>
-
-轻量级、配对码风格的**自建中继远程命令与文件传输工具**（Go 编写，单文件、零运行时依赖），专为 AI Agent（MCP）和日常跨网络远程操作设计。
-
-无需在目标机配置 OpenSSH、公网 IP 或内网穿透；在自己的服务器上部署一个轻量 `relay-server`（常驻内存约 1 MB），两台电脑打开 `AgentRelay.exe` 填入**中继地址**、**识别码**和**验证码**即可开始协作。
+Go 编写、单文件、零运行时依赖。无需在目标机配置 OpenSSH、公网 IP 或内网穿透；在自己的服务器上部署一个轻量 `relay-server`（常驻内存约 1 MB），两台电脑打开 `AgentRelay.exe` 填入**中继地址**、**识别码**和**验证码**即可开始协作。
 
 ---
 

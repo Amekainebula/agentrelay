@@ -1,16 +1,21 @@
-# AgentRelay
-
-<p align="center">
+<div align="center">
   <img src="assets/icon.png" alt="AgentRelay Logo" width="96" />
-</p>
+  <h1>AgentRelay</h1>
+  <p>Lightweight, pairing-code <b>self-hosted relay tool for remote commands &amp; file transfer</b> · Built for AI Agents (MCP)</p>
+  <p>
+    <a href="https://github.com/Amekainebula/agentrelay/releases/latest"><img src="https://img.shields.io/github/v/release/Amekainebula/agentrelay?style=flat-square&color=0ea5e9&label=Release" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Amekainebula/agentrelay?style=flat-square&color=10b981&label=License" alt="License" /></a>
+    <img src="https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22+" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-334155?style=flat-square" alt="Platform" />
+  </p>
+  <p>
+    <a href="README.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-334155?style=for-the-badge" alt="简体中文" /></a>
+    &nbsp;
+    <a href="README_EN.md"><img src="https://img.shields.io/badge/English-0ea5e9?style=for-the-badge" alt="English" /></a>
+  </p>
+</div>
 
-<p align="center">
-  <a href="README.md">中文</a> | <b>English</b>
-</p>
-
-A lightweight, pairing-code **self-hosted relay tool for remote command execution and file transfer**, written in pure Go as a single binary with zero runtime dependencies. Built for AI agents (MCP) and everyday cross-network remote tasks.
-
-No OpenSSH setup, public IP on the target, or port forwarding required. Deploy a tiny `relay-server` (~1 MB idle RAM) on your own server, open `AgentRelay.exe` on both machines, enter the **relay URL**, **device ID**, and **access code**, and start working.
+Written in pure Go as a single binary with zero runtime dependencies. No OpenSSH setup, public IP on the target, or port forwarding required. Deploy a tiny `relay-server` (~1 MB idle RAM) on your own server, open `AgentRelay.exe` on both machines, enter the **relay URL**, **device ID**, and **access code**, and start working.
 
 ---
 
