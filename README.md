@@ -130,9 +130,29 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 .\AgentRelay.exe push .\local.zip "C:\temp\local.zip"
 .\AgentRelay.exe pull "C:\temp\local.zip" .\downloaded.zip
 
-# 无界面被控端（适合服务端或计划任务）
+# 无界面被控端（适合 Linux / 树莓派 / 已 root 安卓手机）
 .\AgentRelay.exe agent -server wss://relay.example.com -root C:\workspace -readonly
 ```
+
+### Android（已 root / Termux，ARM64）
+
+```bash
+# 下载 Release 中的 agentrelay-agent-linux-arm64 放到手机（如 /data/local/tmp 或 Termux）
+chmod +x agentrelay-agent-linux-arm64
+./agentrelay-agent-linux-arm64 -server wss://relay.example.com:9443
+```
+> 若中继使用自签证书，追加 `-insecure`；在无 Termux 环境的原生 Android root shell 中，程序会自动回退使用 `/system/bin/sh`。
+
+---
+
+## 预编译安装包
+
+前往本仓库的 **Releases** 页面下载：
+- `AgentRelay-windows-amd64.exe`：Windows 统一单文件应用（图形界面 + CLI + MCP Server，通用版，首次打开填写你的中继地址）
+- `agentrelay-agent-linux-arm64`：Linux / Android ARM64 无界面被控端
+- `agentrelay-agent-linux-amd64`：Linux x86_64 无界面被控端
+- `relay-server-linux-amd64` / `relay-server-linux-arm64`：中继服务端
+- `SHA256SUMS.txt`：各文件 SHA-256 校验值
 
 ---
 

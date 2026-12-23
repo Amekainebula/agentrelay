@@ -32,6 +32,12 @@ func DefaultShell(preferred string) string {
 	if _, err := exec.LookPath("bash"); err == nil {
 		return "bash"
 	}
+	if _, err := exec.LookPath("sh"); err == nil {
+		return "sh"
+	}
+	if _, err := exec.LookPath("/system/bin/sh"); err == nil {
+		return "/system/bin/sh"
+	}
 	return "sh"
 }
 
@@ -131,7 +137,14 @@ func buildCommand(ctx context.Context, shell, command string) *exec.Cmd {
 		return exec.CommandContext(ctx, "cmd.exe", "/C", "chcp 65001 >nul && "+command)
 	case "bash":
 		return exec.CommandContext(ctx, "bash", "-c", command)
+	case "/system/bin/sh":
+		return exec.CommandContext(ctx, "/system/bin/sh", "-c", command)
 	default:
+		if _, err := exec.LookPath("sh"); err != nil {
+			if _, err2 := exec.LookPath("/system/bin/sh"); err2 == nil {
+				return exec.CommandContext(ctx, "/system/bin/sh", "-c", command)
+			}
+		}
 		return exec.CommandContext(ctx, "sh", "-c", command)
 	}
 }
