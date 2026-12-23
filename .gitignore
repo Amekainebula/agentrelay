@@ -1,0 +1,22 @@
+# Build artifacts
+dist/
+*.exe
+*.out
+
+# Secrets, keys, and certificates
+*.pem
+*.key
+*.crt
+*.pfx
+*.p12
+.env
+.env.*
+
+# Local runtime config
+agent.json
+settings.json
+config.json
+
+# Logs and temp files
+*.log
+*.tmp

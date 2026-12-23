@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AgentRelay</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <style>
+    :root {
+      --bg: #f4f7fa;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #0ea5e9;
+      --accent-dark: #0284c7;
+      --green: #10b981;
+      --green-bg: #ecfdf5;
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --red: #ef4444;
+      --red-bg: #fef2f2;
+      --navy: #0f172a;
+      --mono: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+      --sans: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; }
+    body { display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Header */
+    .topbar {
+      height: 58px; background: var(--navy); color: #f8fafc;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 20px; flex-shrink: 0; box-shadow: 0 1px 4px rgba(15,23,42,.18);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: .2px; }
+    .brand img { width: 30px; height: 30px; border-radius: 7px; }
+    .brand small { font-weight: 400; color: #94a3b8; font-size: 12px; margin-left: 2px; }
+    .nav { display: flex; gap: 6px; background: rgba(255,255,255,.08); padding: 4px; border-radius: 10px; }
+    .nav button {
+      border: 0; background: transparent; color: #cbd5e1; padding: 6px 16px; border-radius: 7px;
+      font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s;
+    }
+    .nav button:hover { color: #fff; }
+    .nav button.active { background: linear-gradient(135deg, #0ea5e9, #10b981); color: #fff; box-shadow: 0 2px 6px rgba(14,165,233,.35); }
+    .top-actions { display: flex; align-items: center; gap: 10px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
+      padding: 5px 10px; border-radius: 999px; background: rgba(255,255,255,.1); color: #e2e8f0;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+    .dot.ok { background: #34d399; box-shadow: 0 0 8px rgba(52,211,153,.8); }
+    .dot.warn { background: #fbbf24; }
+    .dot.err { background: #f87171; }
+    .btn-quit {
+      border: 1px solid rgba(255,255,255,.22); background: transparent; color: #e2e8f0;
+      padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 12px;
+    }
+    .btn-quit:hover { background: rgba(239,68,68,.25); border-color: #f87171; color: #fff; }
+
+    /* Main */
+    main { flex: 1; overflow-y: auto; padding: 20px; }
+    .container { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .hidden { display: none !important; }
+
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px 20px; box-shadow: 0 1px 3px rgba(15,23,42,.04);
+    }
+    .card-title { font-size: 14px; font-weight: 700; margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; }
+
+    /* Pairing hero card */
+    .hero {
+      background: linear-gradient(135deg, #0f172a 0%, #0e3a4a 100%);
+      color: #fff; border: none; padding: 24px 26px;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: center;
+    }
+    .pair-block {
+      background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12);
+      border-radius: 12px; padding: 14px 16px;
+    }
+    .pair-label { font-size: 12px; color: #94a3b8; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+    .pair-val {
+      font-family: var(--mono); font-size: 28px; font-weight: 700; letter-spacing: 2px;
+      color: #f8fafc; user-select: all;
+    }
+    .pair-val.code { color: #5eead4; }
+    .hero-foot { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 12px; color: #cbd5e1; }
+    .hero-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+      padding: 7px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
+      cursor: pointer; transition: .12s; white-space: nowrap;
+    }
+    .btn:hover { background: var(--surface-soft); border-color: #cbd5e1; }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+    .btn-primary { background: linear-gradient(135deg, #0ea5e9, #10b981); border: 0; color: #fff; }
+    .btn-primary:hover { filter: brightness(1.06); background: linear-gradient(135deg, #0ea5e9, #10b981); }
+    .btn-danger { background: var(--red-bg); border-color: #fecaca; color: var(--red); }
+    .btn-danger:hover { background: #fee2e2; }
+    .btn-ghost-dark { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.2); color: #fff; }
+    .btn-ghost-dark:hover { background: rgba(255,255,255,.22); }
+
+    /* Badges */
+    .badge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+    .badge-ok { background: var(--green-bg); color: #059669; }
+    .badge-warn { background: var(--amber-bg); color: var(--amber); }
+    .badge-err { background: var(--red-bg); color: var(--red); }
+    .badge-info { background: #e0f2fe; color: #0369a1; }
+    .badge-muted { background: #f1f5f9; color: var(--muted); }
+
+    /* Confirm alert banner */
+    .confirm-box {
+      background: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 12px;
+      padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    }
+
+    /* Forms */
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 12px; font-weight: 600; color: var(--muted); }
+    input[type=text], input[type=number], select, textarea {
+      width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+      font-family: inherit; font-size: 13px; background: #fff; color: var(--text); outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(14,165,233,.12); }
+    .toggles { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; }
+    .toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; user-select: none; }
+    .toggle input { width: 15px; height: 15px; accent-color: var(--accent); }
+
+    /* Logs */
+    .log-box {
+      font-family: var(--mono); font-size: 12px; background: #0f172a; color: #e2e8f0;
+      border-radius: 10px; padding: 12px; height: 220px; overflow-y: auto; line-height: 1.65;
+    }
+    .log-row { display: flex; gap: 8px; align-items: baseline; }
+    .log-time { color: #64748b; flex-shrink: 0; }
+    .log-kind { font-weight: 700; min-width: 68px; flex-shrink: 0; color: #38bdf8; }
+    .log-kind.SAFE { color: #f87171; }
+    .log-kind.WRITE, .log-kind.UPLOAD, .log-kind.MKDIR { color: #34d399; }
+    .log-kind.DELETE { color: #fb923c; }
+
+    /* Remote Control */
+    .pair-bar { display: grid; grid-template-columns: 1.1fr 1fr auto; gap: 10px; align-items: end; }
+    .subtabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px; }
+    .subtabs button {
+      border: 0; background: #f1f5f9; color: var(--muted); padding: 6px 14px; border-radius: 7px;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .subtabs button.active { background: #0f172a; color: #fff; }
+    .term-out {
+      font-family: var(--mono); font-size: 12.5px; background: #0f172a; color: #e2e8f0;
+      border-radius: 10px; padding: 12px; min-height: 210px; max-height: 360px; overflow-y: auto;
+      white-space: pre-wrap; word-break: break-word; line-height: 1.55;
+    }
+    .term-err { color: #fda4af; }
+    .term-meta { color: #94a3b8; font-size: 11px; margin-top: 8px; }
+    .file-bar { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
+    .file-bar input { flex: 1; min-width: 220px; font-family: var(--mono); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 700; }
+    td.mono { font-family: var(--mono); font-size: 12px; }
+    tr:hover td { background: var(--surface-soft); }
+    .link { color: var(--accent-dark); cursor: pointer; font-weight: 600; }
+    .link:hover { text-decoration: underline; }
+    .drop-hint {
+      border: 1.5px dashed #cbd5e1; border-radius: 10px; padding: 10px; text-align: center;
+      font-size: 12px; color: var(--muted); margin-top: 10px; transition: .15s;
+    }
+    .drop-hint.drag { border-color: var(--accent); background: #f0f9ff; color: var(--accent-dark); }
+    pre.code-box {
+      font-family: var(--mono); font-size: 12px; background: #0f172a; color: #e2e8f0;
+      padding: 14px; border-radius: 10px; overflow-x: auto; margin: 0;
+    }
+
+    /* Modal */
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(15,23,42,.5); display: flex;
+      align-items: center; justify-content: center; padding: 20px; z-index: 50;
+    }
+    .modal {
+      background: #fff; border-radius: 14px; width: 100%; max-width: 720px; max-height: 85vh;
+      display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 50px rgba(15,23,42,.28);
+    }
+    .modal-head { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-weight: 700; }
+    .modal-body { padding: 14px 18px; flex: 1; overflow-y: auto; }
+    .modal-body textarea { font-family: var(--mono); font-size: 12.5px; min-height: 300px; resize: vertical; }
+    .modal-foot { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
+
+    /* Toast */
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: #0f172a; color: #fff;
+      padding: 9px 16px; border-radius: 9px; font-size: 13px; font-weight: 500;
+      box-shadow: 0 6px 20px rgba(15,23,42,.25); z-index: 99; opacity: 0; transform: translateY(8px);
+      transition: .18s; pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 700px) {
+      .hero, .form-grid, .pair-bar { grid-template-columns: 1fr; }
+      .brand small { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/icon.png" alt="AgentRelay" />
+      <span>AgentRelay</span>
+      <small>远程配对控制</small>
+    </div>
+    <nav class="nav">
+      <button id="tabBtnAgent" class="active" onclick="switchTab('agent')">本机被控</button>
+      <button id="tabBtnCtrl" onclick="switchTab('ctrl')">远程控制</button>
+    </nav>
+    <div class="top-actions">
+      <div class="pill"><span id="topDot" class="dot"></span><span id="topStatus">初始化中</span></div>
+      <button class="btn-quit" onclick="quitApp()">退出</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- AGENT TAB -->
+    <section id="tabAgent" class="container">
+      <div id="setupBanner" class="confirm-box hidden" style="background:#f0f9ff;border-color:#0ea5e9">
+        <div>
+          <strong style="color:#0369a1">首次使用：请先填写你的中继服务器地址</strong>
+          <div style="font-size:13px;color:#0c4a6e;margin-top:2px">部署 <code>relay-server</code> 到你的公网服务器后，在下方填入地址（例如 <code>wss://relay.example.com:9443</code>）并点击“保存并应用”。</div>
+        </div>
+      </div>
+
+      <div id="confirmBanner" class="confirm-box hidden">
+        <div>
+          <strong style="color:#92400e">收到新的远程连接请求</strong>
+          <div id="confirmText" style="font-size:13px;color:#78350f;margin-top:2px"></div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-primary btn-sm" onclick="sendConfirm(true)">允许连接</button>
+          <button class="btn btn-danger btn-sm" onclick="sendConfirm(false)">拒绝</button>
+        </div>
+      </div>
+
+      <div class="card hero">
+        <div class="pair-block">
+          <div class="pair-label">
+            <span>本机识别码 (ID)</span>
+            <button class="btn btn-sm btn-ghost-dark" onclick="copyText(state.agent.device_id, '已复制识别码')">复制</button>
+          </div>
+          <div id="agentID" class="pair-val">--- --- ---</div>
+        </div>
+        <div class="pair-block">
+          <div class="pair-label">
+            <span>临时验证码</span>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-sm btn-ghost-dark" onclick="copyText(state.agent.access_code, '已复制验证码')">复制</button>
+              <button id="btnRefreshCode" class="btn btn-sm btn-ghost-dark" onclick="refreshCode()">刷新</button>
+            </div>
+          </div>
+          <div id="agentCode" class="pair-val code">---- ----</div>
+        </div>
+        <div class="hero-foot">
+          <div id="agentMeta">中继: -</div>
+          <div class="hero-btns">
+            <button class="btn btn-sm btn-ghost-dark" onclick="copyPairInfo()">复制配对文本</button>
+            <button id="btnKick" class="btn btn-sm btn-ghost-dark hidden" onclick="kickCtrl()">断开主控</button>
+            <button id="btnToggleAgent" class="btn btn-sm btn-ghost-dark" onclick="toggleAgent()">暂停被控</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>实时操作日志</span>
+          <span id="pairedBadge" class="badge badge-muted">等待主控连接</span>
+        </div>
+        <div id="logBox" class="log-box">
+          <div class="log-row"><span class="log-time">--:--:--</span><span class="log-kind">INFO</span><span>等待远程操作记录...</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>安全与连接设置</span>
+          <button class="btn btn-sm" onclick="toggleSettings()">展开 / 收起</button>
+        </div>
+        <div id="settingsPanel" class="hidden">
+          <div class="form-grid">
+            <div class="field">
+              <label>中继服务器地址</label>
+              <input id="setServer" type="text" placeholder="wss://relay.example.com:9443" />
+            </div>
+            <div class="field">
+              <label>私有中继密钥（可选）</label>
+              <input id="setServerKey" type="text" placeholder="留空表示不启用" />
+            </div>
+            <div class="field">
+              <label>目录沙盒限制（留空不限制）</label>
+              <input id="setRoot" type="text" placeholder="例如 C:\workspace" />
+            </div>
+            <div class="field">
+              <label>固定验证码（留空每次随机）</label>
+              <input id="setStaticCode" type="text" placeholder="无人值守时可选填写" />
+            </div>
+            <div class="field">
+              <label>默认 Shell</label>
+              <select id="setShell">
+                <option value="auto">自动 (推荐)</option>
+                <option value="pwsh">pwsh (PowerShell 7)</option>
+                <option value="powershell">Windows PowerShell</option>
+                <option value="cmd">CMD</option>
+                <option value="bash">bash</option>
+              </select>
+            </div>
+          </div>
+          <div class="toggles">
+            <label class="toggle"><input id="setReadOnly" type="checkbox" /> 只读模式（禁止执行命令与写入/删除）</label>
+            <label class="toggle"><input id="setConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
+            <label class="toggle"><input id="setInsecure" type="checkbox" /> 信任自签 TLS 证书</label>
+            <label class="toggle"><input id="setBackground" type="checkbox" /> 关闭窗口后保持后台运行</label>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px">
+            <button class="btn btn-primary" onclick="saveSettings()">保存并应用</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONTROLLER TAB -->
+    <section id="tabCtrl" class="container hidden">
+      <div class="card">
+        <div class="card-title">
+          <span>连接目标机</span>
+          <span id="ctrlBadge" class="badge badge-muted">未连接</span>
+        </div>
+        <div class="pair-bar" style="grid-template-columns:1.2fr 1fr .9fr auto">
+          <div class="field">
+            <label>中继服务器（留空使用设置中的地址）</label>
+            <input id="ctrlServer" type="text" placeholder="wss://relay.example.com:9443" />
+          </div>
+          <div class="field">
+            <label>目标识别码 (ID)</label>
+            <input id="ctrlID" type="text" placeholder="例如 482 917 305" />
+          </div>
+          <div class="field">
+            <label>目标验证码</label>
+            <input id="ctrlCode" type="text" placeholder="例如 K7M9-P4X2" />
+          </div>
+          <div style="display:flex;gap:8px">
+            <button id="btnCtrlConnect" class="btn btn-primary" onclick="ctrlConnect()">连接</button>
+            <button id="btnCtrlDisconnect" class="btn btn-danger hidden" onclick="ctrlDisconnect()">断开</button>
+          </div>
+        </div>
+        <div id="ctrlSysInfo" style="margin-top:10px;font-size:12px;color:var(--muted)" class="hidden"></div>
+      </div>
+
+      <div class="card">
+        <div class="subtabs">
+          <button id="subBtnExec" class="active" onclick="switchSubTab('exec')">命令终端</button>
+          <button id="subBtnFiles" onclick="switchSubTab('files')">文件管理与传输</button>
+          <button id="subBtnMCP" onclick="switchSubTab('mcp')">MCP 接入配置</button>
+        </div>
+
+        <!-- EXEC SUBTAB -->
+        <div id="subExec">
+          <div class="form-grid" style="margin-bottom:10px;grid-template-columns:160px 1fr 110px">
+            <div class="field">
+              <label>Shell</label>
+              <select id="execShell">
+                <option value="">默认</option>
+                <option value="pwsh">pwsh</option>
+                <option value="powershell">powershell</option>
+                <option value="cmd">cmd</option>
+                <option value="bash">bash</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>工作目录（可选）</label>
+              <input id="execCwd" type="text" placeholder="留空使用目标默认目录" />
+            </div>
+            <div class="field">
+              <label>超时 (秒)</label>
+              <input id="execTimeout" type="number" value="30" min="1" max="300" />
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:10px">
+            <input id="execCmd" type="text" style="font-family:var(--mono)" placeholder="输入命令，按 Ctrl+Enter 或回车运行，例如 whoami" onkeydown="if(event.key==='Enter') runExec()" />
+            <button class="btn btn-primary" onclick="runExec()">运行</button>
+          </div>
+          <div id="execOut" class="term-out">连接目标机后，在此运行远程命令...</div>
+          <div id="execMeta" class="term-meta"></div>
+        </div>
+
+        <!-- FILES SUBTAB -->
+        <div id="subFiles" class="hidden">
+          <div class="file-bar">
+            <button class="btn btn-sm" onclick="fileUp()">↑ 上一级</button>
+            <input id="filePath" type="text" placeholder="远程路径（留空为默认目录）" onkeydown="if(event.key==='Enter') loadDir()" />
+            <button class="btn btn-sm" onclick="loadDir()">刷新</button>
+            <button class="btn btn-sm" onclick="promptMkdir()">新建文件夹</button>
+            <label class="btn btn-sm btn-primary" style="cursor:pointer">
+              上传文件
+              <input id="uploadInput" type="file" style="display:none" onchange="handleUploadFiles(this.files);this.value=''" />
+            </label>
+          </div>
+          <div style="overflow-x:auto">
+            <table>
+              <thead>
+                <tr><th>名称</th><th style="width:110px">大小</th><th style="width:165px">修改时间</th><th style="width:170px">操作</th></tr>
+              </thead>
+              <tbody id="fileRows">
+                <tr><td colspan="4" style="color:var(--muted);text-align:center;padding:24px">连接目标机后点击“刷新”浏览文件</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div id="dropZone" class="drop-hint">也可以直接把本地文件拖拽到这里，自动上传到当前远程目录</div>
+        </div>
+
+        <!-- MCP SUBTAB -->
+        <div id="subMCP" class="hidden">
+          <p style="margin:0 0 10px;color:var(--muted);font-size:13px">
+            将下面配置加入支持 MCP 的客户端（如 Antigravity / Cursor / Claude Desktop），之后在对话里把识别码和验证码发给 Agent 即可直接操控目标机：
+          </p>
+          <pre id="mcpConfigBox" class="code-box"></pre>
+          <div style="margin-top:10px;display:flex;justify-content:flex-end">
+            <button class="btn btn-primary btn-sm" onclick="copyText(state.mcp_config, '已复制 MCP 配置')">一键复制配置</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- FILE EDITOR MODAL -->
+  <div id="editModal" class="modal-bg hidden" onclick="if(event.target===this) closeEditor()">
+    <div class="modal">
+      <div class="modal-head">
+        <span id="editTitle" style="font-family:var(--mono);font-size:13px">编辑文件</span>
+        <button class="btn btn-sm" onclick="closeEditor()">关闭</button>
+      </div>
+      <div class="modal-body">
+        <textarea id="editArea"></textarea>
+      </div>
+      <div class="modal-foot">
+        <span id="editInfo" style="margin-right:auto;font-size:12px;color:var(--muted);align-self:center"></span>
+        <button class="btn" onclick="closeEditor()">取消</button>
+        <button class="btn btn-primary" onclick="saveEditor()">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const TOKEN = new URLSearchParams(location.search).get('token') || '';
+    let state = { agent: {}, settings: {}, controller: { connected: false }, mcp_config: '' };
+    let settingsLoaded = false;
+    let currentDir = '';
+    let editingPath = '';
+
+    function toast(msg, isErr) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.background = isErr ? '#dc2626' : '#0f172a';
+      el.classList.add('show');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove('show'), 2400);
+    }
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ 'X-AgentRelay-Token': TOKEN }, opts.headers || {});
+      if (opts.json !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(opts.json);
+        delete opts.json;
+      }
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    function copyText(txt, okMsg) {
+      if (!txt) return;
+      navigator.clipboard.writeText(txt).then(() => toast(okMsg || '已复制')).catch(() => toast('复制失败', true));
+    }
+
+    function copyPairInfo() {
+      const a = state.agent;
+      copyText(`识别码: ${a.formatted_id || a.device_id}\n验证码: ${a.formatted_code || a.access_code}`, '已复制识别码和验证码');
+    }
+
+    function switchTab(tab) {
+      document.getElementById('tabAgent').classList.toggle('hidden', tab !== 'agent');
+      document.getElementById('tabCtrl').classList.toggle('hidden', tab !== 'ctrl');
+      document.getElementById('tabBtnAgent').classList.toggle('active', tab === 'agent');
+      document.getElementById('tabBtnCtrl').classList.toggle('active', tab === 'ctrl');
+    }
+
+    function switchSubTab(t) {
+      ['exec', 'files', 'mcp'].forEach(k => {
+        document.getElementById('sub' + k.charAt(0).toUpperCase() + k.slice(1)).classList.toggle('hidden', k !== t);
+        document.getElementById('subBtn' + k.charAt(0).toUpperCase() + k.slice(1)).classList.toggle('active', k === t);
+      });
+      if (t === 'files' && state.controller.connected && !currentDir) loadDir();
+    }
+
+    function toggleSettings() {
+      document.getElementById('settingsPanel').classList.toggle('hidden');
+    }
+
+    function render(next) {
+      state = next;
+      const a = next.agent || {};
+      const running = !!next.agent_running;
+      document.getElementById('agentID').textContent = a.formatted_id || '--- --- ---';
+      document.getElementById('agentCode').textContent = a.formatted_code || '---- ----';
+
+      const dot = document.getElementById('topDot');
+      const status = document.getElementById('topStatus');
+      dot.className = 'dot';
+      const hasServer = !!(next.settings && next.settings.server);
+      document.getElementById('setupBanner').classList.toggle('hidden', hasServer);
+      if (!hasServer && !settingsLoaded) {
+        document.getElementById('settingsPanel').classList.remove('hidden');
+      }
+
+      if (!running) { status.textContent = hasServer ? '被控已暂停' : '待配置中继'; }
+      else if (a.paired) { dot.classList.add('ok'); status.textContent = '远程连接中'; }
+      else if (a.ready) { dot.classList.add('ok'); status.textContent = '已上线就绪'; }
+      else if (a.last_error) { dot.classList.add('err'); status.textContent = '连接重试中'; }
+      else { dot.classList.add('warn'); status.textContent = '连接中...'; }
+
+      const mode = a.read_only ? '只读' : '命令+文件';
+      const root = a.root_dir ? ` | 目录: ${a.root_dir}` : '';
+      document.getElementById('agentMeta').textContent =
+        `中继: ${a.server_url || '-'} | 权限: ${mode} | Shell: ${a.shell || '-'}${root}`;
+
+      document.getElementById('btnToggleAgent').textContent = running ? '暂停被控' : '启动被控';
+      document.getElementById('btnRefreshCode').disabled = !!a.has_static_code;
+      document.getElementById('btnKick').classList.toggle('hidden', !a.paired);
+
+      const pb = document.getElementById('pairedBadge');
+      if (a.paired) { pb.className = 'badge badge-ok'; pb.textContent = '已连接: ' + a.paired; }
+      else if (running && a.ready) { pb.className = 'badge badge-info'; pb.textContent = '等待主控连接'; }
+      else { pb.className = 'badge badge-muted'; pb.textContent = running ? '正在上线...' : '已暂停'; }
+
+      const cb = document.getElementById('confirmBanner');
+      if (a.pending_confirm) {
+        cb.classList.remove('hidden');
+        document.getElementById('confirmText').textContent =
+          `${a.pending_confirm.client_name} (${a.pending_confirm.remote_addr}) 请求连接 (${a.pending_confirm.requested_at})`;
+      } else {
+        cb.classList.add('hidden');
+      }
+
+      const logBox = document.getElementById('logBox');
+      const logs = a.logs || [];
+      if (logs.length) {
+        logBox.innerHTML = logs.map(l =>
+          `<div class="log-row"><span class="log-time">${esc(l.time)}</span><span class="log-kind ${esc(l.kind)}">${esc(l.kind)}</span><span>${esc(l.message)}</span></div>`
+        ).join('');
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+
+      if (!settingsLoaded && next.settings) {
+        settingsLoaded = true;
+        const s = next.settings;
+        document.getElementById('setServer').value = s.server || '';
+        document.getElementById('setServerKey').value = s.server_key || '';
+        document.getElementById('setRoot').value = s.root_dir || '';
+        document.getElementById('setStaticCode').value = s.static_code || '';
+        document.getElementById('setShell').value = s.shell || 'auto';
+        document.getElementById('setReadOnly').checked = !!s.read_only;
+        document.getElementById('setConfirm').checked = !!s.require_confirm;
+        document.getElementById('setInsecure').checked = !!s.insecure_tls;
+        document.getElementById('setBackground').checked = !!s.keep_background;
+        if (!document.getElementById('ctrlServer').value) {
+          document.getElementById('ctrlServer').value = s.server || '';
+        }
+      }
+
+      document.getElementById('mcpConfigBox').textContent = next.mcp_config || '';
+
+      const cc = next.controller || {};
+      const badge = document.getElementById('ctrlBadge');
+      document.getElementById('btnCtrlConnect').classList.toggle('hidden', !!cc.connected);
+      document.getElementById('btnCtrlDisconnect').classList.toggle('hidden', !cc.connected);
+      if (cc.connected && cc.target) {
+        badge.className = 'badge badge-ok';
+        badge.textContent = `已连接: ${cc.target.hostname} (${cc.target.os}/${cc.target.arch})`;
+      } else {
+        badge.className = 'badge badge-muted';
+        badge.textContent = '未连接';
+        document.getElementById('ctrlSysInfo').classList.add('hidden');
+      }
+    }
+
+    async function refreshCode() {
+      try { render(await api('/api/agent/refresh', { method: 'POST' })); toast('已刷新验证码'); }
+      catch (e) { toast(e.message, true); }
+    }
+    async function kickCtrl() {
+      try { render(await api('/api/agent/kick', { method: 'POST' })); toast('已断开主控并刷新验证码'); }
+      catch (e) { toast(e.message, true); }
+    }
+    async function toggleAgent() {
+      try {
+        const path = state.agent_running ? '/api/agent/stop' : '/api/agent/start';
+        render(await api(path, { method: 'POST' }));
+      } catch (e) { toast(e.message, true); }
+    }
+    async function sendConfirm(allow) {
+      try { render(await api('/api/agent/confirm', { method: 'POST', json: { allow } })); }
+      catch (e) { toast(e.message, true); }
+    }
+    async function saveSettings() {
+      const payload = {
+        server: document.getElementById('setServer').value.trim(),
+        server_key: document.getElementById('setServerKey').value.trim(),
+        root_dir: document.getElementById('setRoot').value.trim(),
+        static_code: document.getElementById('setStaticCode').value.trim(),
+        shell: document.getElementById('setShell').value,
+        read_only: document.getElementById('setReadOnly').checked,
+        require_confirm: document.getElementById('setConfirm').checked,
+        insecure_tls: document.getElementById('setInsecure').checked,
+        keep_background: document.getElementById('setBackground').checked,
+      };
+      try {
+        render(await api('/api/agent/settings', { method: 'POST', json: payload }));
+        toast('设置已保存并应用');
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function ctrlConnect() {
+      const server = document.getElementById('ctrlServer').value.trim();
+      const id = document.getElementById('ctrlID').value.trim();
+      const code = document.getElementById('ctrlCode').value.trim();
+      if (!id || !code) return toast('请填写识别码和验证码', true);
+      const btn = document.getElementById('btnCtrlConnect');
+      btn.disabled = true; btn.textContent = '连接中...';
+      try {
+        const res = await api('/api/ctrl/connect', { method: 'POST', json: { server, id, code } });
+        const info = res.sys_info || {};
+        const el = document.getElementById('ctrlSysInfo');
+        el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${info.read_only ? ' | 只读' : ''}`;
+        el.classList.remove('hidden');
+        currentDir = info.cwd || '';
+        document.getElementById('filePath').value = currentDir;
+        toast('配对连接成功');
+        render(await api('/api/state'));
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false; btn.textContent = '连接';
+      }
+    }
+
+    async function ctrlDisconnect() {
+      try {
+        await api('/api/ctrl/disconnect', { method: 'POST' });
+        currentDir = '';
+        render(await api('/api/state'));
+        toast('已断开远程连接');
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function runExec() {
+      const cmd = document.getElementById('execCmd').value.trim();
+      if (!cmd) return;
+      const out = document.getElementById('execOut');
+      const meta = document.getElementById('execMeta');
+      out.textContent = '执行中...';
+      meta.textContent = '';
+      try {
+        const res = await api('/api/ctrl/exec', {
+          method: 'POST',
+          json: {
+            command: cmd,
+            shell: document.getElementById('execShell').value,
+            cwd: document.getElementById('execCwd').value.trim(),
+            timeout_sec: parseInt(document.getElementById('execTimeout').value, 10) || 30
+          }
+        });
+        let html = esc(res.stdout || '');
+        if (res.stderr) html += `<span class="term-err">${esc(res.stderr)}</span>`;
+        if (!html) html = '<span style="color:#64748b">(无输出)</span>';
+        out.innerHTML = html;
+        meta.textContent = `Shell: ${res.shell} | 目录: ${res.cwd} | 退出码: ${res.exit_code} | 耗时: ${res.duration_ms}ms${res.timed_out ? ' | 已超时' : ''}${res.truncated ? ' | 输出已截断' : ''}`;
+      } catch (e) {
+        out.innerHTML = `<span class="term-err">${esc(e.message)}</span>`;
+      }
+    }
+
+    async function loadDir(overridePath) {
+      const p = overridePath !== undefined ? overridePath : document.getElementById('filePath').value.trim();
+      try {
+        const res = await api('/api/ctrl/ls?path=' + encodeURIComponent(p));
+        currentDir = res.path;
+        document.getElementById('filePath').value = currentDir;
+        const tbody = document.getElementById('fileRows');
+        if (!res.entries || !res.entries.length) {
+          tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:20px">目录为空</td></tr>';
+          return;
+        }
+        tbody.innerHTML = res.entries.map(e => {
+          const nameHtml = e.is_dir
+            ? `<span class="link" onclick="loadDir(${jq(e.path)})">📁 ${esc(e.name)}</span>`
+            : `<span>📄 ${esc(e.name)}</span>`;
+          const ops = e.is_dir
+            ? `<button class="btn btn-sm btn-danger" onclick="delPath(${jq(e.path)}, true)">删除</button>`
+            : `<button class="btn btn-sm" onclick="editFile(${jq(e.path)})">查看/编辑</button> `
+              + `<button class="btn btn-sm" onclick="downloadFile(${jq(e.path)})">下载</button> `
+              + `<button class="btn btn-sm btn-danger" onclick="delPath(${jq(e.path)}, false)">删除</button>`;
+          return `<tr><td>${nameHtml}</td><td class="mono">${e.is_dir ? '-' : fmtSize(e.size)}</td><td class="mono">${esc((e.mod_time || '').replace('T',' ').replace('Z',''))}</td><td style="white-space:nowrap">${ops}</td></tr>`;
+        }).join('');
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }
+
+    function fileUp() {
+      if (!currentDir) return loadDir('');
+      const sep = currentDir.includes('\\') ? '\\' : '/';
+      let p = currentDir.replace(/[\\/]+$/, '');
+      const idx = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+      if (idx <= 0) return;
+      if (sep === '\\' && idx === 2 && p[1] === ':') p = p.slice(0, 3);
+      else p = p.slice(0, idx);
+      loadDir(p);
+    }
+
+    async function promptMkdir() {
+      const name = prompt('输入新文件夹名称：');
+      if (!name) return;
+      const sep = currentDir.includes('\\') ? '\\' : '/';
+      const full = currentDir ? currentDir.replace(/[\\/]+$/, '') + sep + name.trim() : name.trim();
+      try {
+        await api('/api/ctrl/mkdir', { method: 'POST', json: { path: full } });
+        toast('已创建文件夹');
+        loadDir(currentDir);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function delPath(p, rec) {
+      if (!confirm(`确定删除 ${p} ${rec ? '(含所有子内容)' : ''}？`)) return;
+      try {
+        await api('/api/ctrl/delete', { method: 'POST', json: { path: p, recursive: rec } });
+        toast('已删除');
+        loadDir(currentDir);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function editFile(p) {
+      try {
+        const res = await api('/api/ctrl/read?path=' + encodeURIComponent(p));
+        if (res.is_binary) return toast('这是二进制文件，请直接点击“下载”', true);
+        editingPath = res.path;
+        document.getElementById('editTitle').textContent = res.path;
+        document.getElementById('editArea').value = res.content || '';
+        document.getElementById('editInfo').textContent = `总大小: ${fmtSize(res.total_size)}${res.eof ? '' : '（仅加载前 1 MB）'}`;
+        document.getElementById('editModal').classList.remove('hidden');
+      } catch (e) { toast(e.message, true); }
+    }
+    function closeEditor() { document.getElementById('editModal').classList.add('hidden'); }
+    async function saveEditor() {
+      try {
+        await api('/api/ctrl/write', { method: 'POST', json: { path: editingPath, content: document.getElementById('editArea').value } });
+        toast('文件已保存');
+        closeEditor();
+        loadDir(currentDir);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function downloadFile(p) {
+      const a = document.createElement('a');
+      a.href = `/api/ctrl/download?path=${encodeURIComponent(p)}&token=${encodeURIComponent(TOKEN)}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
+    async function handleUploadFiles(files) {
+      if (!files || !files.length) return;
+      for (const f of files) {
+        const fd = new FormData();
+        fd.append('file', f);
+        fd.append('remote_dir', currentDir);
+        toast(`正在上传 ${f.name}...`);
+        try {
+          await api('/api/ctrl/upload', { method: 'POST', body: fd });
+          toast(`已上传 ${f.name}`);
+        } catch (e) { toast(`上传失败: ${e.message}`, true); }
+      }
+      loadDir(currentDir);
+    }
+
+    const dz = document.getElementById('dropZone');
+    dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+    dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('drag'); handleUploadFiles(e.dataTransfer.files); });
+
+    async function quitApp() {
+      try { await api('/api/app/quit', { method: 'POST' }); } catch {}
+      window.close();
+      document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#64748b;font-family:sans-serif">AgentRelay 已退出，可以关闭此窗口。</div>';
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+    function jq(s) { return esc(JSON.stringify(String(s ?? ''))); }
+    function fmtSize(n) {
+      if (n < 1024) return n + ' B';
+      if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+      if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+      return (n / 1073741824).toFixed(2) + ' GB';
+    }
+
+    // Connect live SSE stream
+    function connectEvents() {
+      const es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
+      es.onmessage = ev => {
+        try { render(JSON.parse(ev.data)); } catch {}
+      };
+      es.onerror = () => {
+        es.close();
+        setTimeout(connectEvents, 1500);
+      };
+    }
+    connectEvents();
+  </script>
+</body>
+</html>

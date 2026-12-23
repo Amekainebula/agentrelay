@@ -1,0 +1,6 @@
+# Example Caddy reverse proxy config for AgentRelay with automatic HTTPS/WSS.
+# Replace relay.example.com with your own domain pointing to your server.
+
+relay.example.com {
+    reverse_proxy 127.0.0.1:8080
+}

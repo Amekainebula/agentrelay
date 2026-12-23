@@ -1,0 +1,161 @@
+package relay_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"agentrelay/internal/agent"
+	"agentrelay/internal/controller"
+	"agentrelay/internal/protocol"
+	"agentrelay/internal/relay"
+)
+
+func TestEndToEndPairingExecAndFileTransfer(t *testing.T) {
+	srv := relay.New(relay.Config{ServerKey: "test-secret"})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	root := t.TempDir()
+
+	ag, err := agent.New(agent.Config{
+		ServerURL:     wsURL,
+		ServerKey:     "test-secret",
+		RootDir:       root,
+		NoInteractive: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = ag.Run(ctx)
+	}()
+
+	// Wait for pairing ID and auth hash to be registered on relay.
+	deadline := time.Now().Add(5 * time.Second)
+	for !ag.Ready() && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !ag.Ready() {
+		t.Fatal("agent failed to register and become ready with relay")
+	}
+
+	ctrl := controller.New()
+	defer ctrl.Close()
+
+	// Wrong code must fail.
+	if _, err := ctrl.Connect(ctx, controller.Profile{
+		Server:     wsURL,
+		ServerKey:  "test-secret",
+		DeviceID:   protocol.FormatDeviceID(ag.DeviceID()),
+		AccessCode: "BADCODE1",
+	}); err == nil {
+		t.Fatal("expected pairing with wrong access code to fail")
+	}
+
+	// Formatted valid ID + code must succeed.
+	target, err := ctrl.Connect(ctx, controller.Profile{
+		Server:     wsURL,
+		ServerKey:  "test-secret",
+		DeviceID:   protocol.FormatDeviceID(ag.DeviceID()),
+		AccessCode: protocol.FormatAccessCode(ag.AccessCode()),
+	})
+	if err != nil {
+		t.Fatalf("pair failed: %v", err)
+	}
+	if target.DeviceID != ag.DeviceID() {
+		t.Fatalf("device id mismatch: got %s want %s", target.DeviceID, ag.DeviceID())
+	}
+
+	// SysInfo
+	info, err := ctrl.SysInfo(ctx)
+	if err != nil {
+		t.Fatalf("sysinfo failed: %v", err)
+	}
+	if info.RootDir == "" {
+		t.Fatal("expected sandbox root dir in sysinfo")
+	}
+
+	// Exec (with UTF-8 output)
+	execResp, err := ctrl.Exec(ctx, protocol.ExecReq{Command: `echo agentrelay-ok`})
+	if err != nil {
+		t.Fatalf("exec failed: %v", err)
+	}
+	if execResp.ExitCode != 0 || !strings.Contains(execResp.Stdout, "agentrelay-ok") {
+		t.Fatalf("unexpected exec resp: %+v", execResp)
+	}
+
+	// Write / Read / List / Stat / Mkdir
+	if _, err := ctrl.Mkdir(ctx, "sub/dir"); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	if _, err := ctrl.WriteFile(ctx, protocol.WriteFileReq{
+		Path:    "sub/dir/note.txt",
+		Content: "测试中文写入\nline2",
+	}); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+	readResp, err := ctrl.ReadFile(ctx, protocol.ReadFileReq{Path: "sub/dir/note.txt"})
+	if err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if readResp.Content != "测试中文写入\nline2" {
+		t.Fatalf("read content mismatch: %q", readResp.Content)
+	}
+	lsResp, err := ctrl.ListDir(ctx, "sub/dir")
+	if err != nil || len(lsResp.Entries) != 1 || lsResp.Entries[0].Name != "note.txt" {
+		t.Fatalf("unexpected list_dir: resp=%+v err=%v", lsResp, err)
+	}
+
+	// Binary multi-chunk upload & download (640 KiB > 256 KiB chunk size)
+	payload := make([]byte, 640*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	localSrc := filepath.Join(t.TempDir(), "src.bin")
+	if err := os.WriteFile(localSrc, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upResp, err := ctrl.UploadFile(ctx, localSrc, "bin/data.bin")
+	if err != nil {
+		t.Fatalf("upload failed: %v", err)
+	}
+	if upResp.Size != int64(len(payload)) {
+		t.Fatalf("upload size mismatch: got %d want %d", upResp.Size, len(payload))
+	}
+
+	localDst := filepath.Join(t.TempDir(), "dst.bin")
+	dlResp, err := ctrl.DownloadFile(ctx, "bin/data.bin", localDst)
+	if err != nil {
+		t.Fatalf("download failed: %v", err)
+	}
+	if dlResp.SHA256 != upResp.SHA256 {
+		t.Fatalf("sha256 mismatch: up=%s dl=%s", upResp.SHA256, dlResp.SHA256)
+	}
+	gotBytes, err := os.ReadFile(localDst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotBytes, payload) {
+		t.Fatal("downloaded binary payload differs from uploaded payload")
+	}
+
+	// Delete
+	if _, err := ctrl.Delete(ctx, "bin", true); err != nil {
+		t.Fatalf("delete failed: %v", err)
+	}
+	st, err := ctrl.Stat(ctx, "bin/data.bin")
+	if err != nil || st.Exists {
+		t.Fatalf("expected deleted file not to exist: %+v err=%v", st, err)
+	}
+}
