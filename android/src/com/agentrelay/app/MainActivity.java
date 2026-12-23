@@ -7,8 +7,10 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -17,7 +19,9 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity {
+    private static final int REQ_PICK_DIR = 2001;
     private WebView webView;
+    private String pendingPickTarget = "";
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -33,6 +37,40 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         setContentView(webView);
         webView.loadUrl("file:///android_asset/index.html");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_DIR && resultCode == RESULT_OK && data != null) {
+            Uri tree = data.getData();
+            String resolved = treeUriToPath(tree);
+            if (resolved != null && !resolved.isEmpty() && webView != null) {
+                final String t = pendingPickTarget.replace("'", "");
+                final String p = resolved.replace("\\", "\\\\").replace("'", "\\'");
+                webView.post(() -> webView.evaluateJavascript(
+                        "window.onFolderPicked && window.onFolderPicked('" + t + "','" + p + "')", null));
+            }
+        }
+    }
+
+    private String treeUriToPath(Uri uri) {
+        if (uri == null) return "";
+        try {
+            String docId = android.provider.DocumentsContract.getTreeDocumentId(uri);
+            if (docId == null) return "";
+            String[] parts = docId.split(":", 2);
+            if (parts.length == 2) {
+                String type = parts[0];
+                String rel = parts[1];
+                if ("primary".equalsIgnoreCase(type)) {
+                    String base = Environment.getExternalStorageDirectory().getAbsolutePath();
+                    return rel.isEmpty() ? base : base + "/" + rel;
+                }
+                return "/storage/" + type + (rel.isEmpty() ? "" : "/" + rel);
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 
     @Override
@@ -98,6 +136,20 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void respondConfirm(boolean allow) {
             AgentRelayService.respondConfirm(allow);
+        }
+
+        @JavascriptInterface
+        public void pickFolder(String target) {
+            pendingPickTarget = target == null ? "" : target;
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    startActivityForResult(i, REQ_PICK_DIR);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "当前系统不支持打开目录选择器", Toast.LENGTH_SHORT).show();
+                }
+            });
         }
 
         @JavascriptInterface

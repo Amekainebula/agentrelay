@@ -204,6 +204,7 @@
         <div style="font-size:11.5px;color:#64748b;margin-bottom:5px;font-weight:600">默认传输目录（点击保存自动应用）</div>
         <div class="dir-row">
           <input id="txDefaultDir" type="text" placeholder="/sdcard/Download" />
+          <button class="dir-save" style="background:#f1f5f9;color:#0f172a;border:1px solid var(--border)" onclick="AndroidBridge.pickFolder('txDefaultDir')">选择</button>
           <button class="dir-save" onclick="applyDefaultDir()">保存</button>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -229,11 +230,17 @@
         </div>
         <div class="field">
           <label>默认传输目录（留空为 /sdcard/Download）</label>
-          <input id="defaultDir" type="text" placeholder="/sdcard/Download" />
+          <div class="dir-row" style="margin:0">
+            <input id="defaultDir" type="text" placeholder="/sdcard/Download" />
+            <button class="dir-save" style="background:#f1f5f9;color:#0f172a;border:1px solid var(--border)" onclick="AndroidBridge.pickFolder('defaultDir')">选择</button>
+          </div>
         </div>
         <div class="field">
           <label>目录沙盒限制（可选，限制仅允许访问此目录）</label>
-          <input id="rootDir" type="text" placeholder="留空表示不限制" />
+          <div class="dir-row" style="margin:0">
+            <input id="rootDir" type="text" placeholder="留空表示不限制" />
+            <button class="dir-save" style="background:#f1f5f9;color:#0f172a;border:1px solid var(--border)" onclick="AndroidBridge.pickFolder('rootDir')">选择</button>
+          </div>
         </div>
         <div class="field">
           <label>私有中继密钥（可选）</label>
@@ -377,6 +384,20 @@
       const items = cur.transfers || [];
       if (items[i] && items[i].path) AndroidBridge.copyText(items[i].path, '已复制文件路径');
     }
+    window.onFolderPicked = function(target, path) {
+      if (!path) return;
+      const el = document.getElementById(target);
+      if (el) el.value = path;
+      if (target === 'txDefaultDir') {
+        document.getElementById('defaultDir').value = path;
+        showAlert('ok', '已选择目录', path + '（点击保存生效）', 2400);
+      } else if (target === 'defaultDir') {
+        document.getElementById('txDefaultDir').value = path;
+        showAlert('ok', '已选择目录', path, 2200);
+      } else {
+        showAlert('ok', '已选择目录', path, 2200);
+      }
+    };
     function switchMobileTab(t) {
       document.getElementById('mTabLog').classList.toggle('active', t === 'log');
       document.getElementById('mTabTx').classList.toggle('active', t === 'tx');

@@ -891,6 +891,32 @@ func (a *App) handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	mux.HandleFunc("/api/dialog/pick-folder", api(func(w http.ResponseWriter, r *http.Request) {
+		title := strings.TrimSpace(r.URL.Query().Get("title"))
+		path, err := pickLocalFolder(title)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"path": path, "canceled": path == ""})
+	}))
+
+	mux.HandleFunc("/api/local/open-folder", api(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Path string `json:"path"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if strings.TrimSpace(body.Path) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path is required"})
+			return
+		}
+		if err := openLocalFolder(body.Path); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
 	mux.HandleFunc("/api/app/quit", api(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		go func() {

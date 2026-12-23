@@ -134,6 +134,34 @@
     .toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; user-select: none; }
     .toggle input { width: 15px; height: 15px; accent-color: var(--accent); }
 
+    /* Agent tabs (logs / transfers) */
+    .atabs { display: flex; gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 10px; }
+    .atabs button {
+      border: 0; background: transparent; color: var(--muted); padding: 5px 14px;
+      border-radius: 7px; font-size: 13px; font-weight: 700; cursor: pointer;
+    }
+    .atabs button.active { background: var(--navy); color: #fff; }
+    .tx-list { display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto; }
+    .tx-empty { font-size: 13px; color: var(--muted); text-align: center; padding: 26px 0; }
+    .tx-item {
+      display: flex; align-items: center; gap: 10px; padding: 9px 12px;
+      background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px;
+    }
+    .tx-badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; flex-shrink: 0; }
+    .tx-badge.recv { background: #ecfdf5; color: #059669; }
+    .tx-badge.send { background: #e0f2fe; color: #0369a1; }
+    .tx-main { min-width: 0; flex: 1; }
+    .tx-name { font-size: 13px; font-weight: 600; color: var(--text); word-break: break-all; }
+    .tx-meta { font-size: 11.5px; color: var(--muted); font-family: var(--mono); margin-top: 2px; word-break: break-all; }
+    .input-with-btn { display: flex; gap: 6px; align-items: center; }
+    .input-with-btn input { flex: 1; min-width: 0; }
+    .rdir-list { display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto; margin-top: 10px; }
+    .rdir-item {
+      display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid transparent; cursor: pointer; font-size: 13px;
+    }
+    .rdir-item:hover { background: var(--surface-soft); border-color: var(--border); }
+
     /* Logs */
     .log-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
     .chip {
@@ -439,27 +467,41 @@
       </div>
 
       <div class="card">
-        <div class="card-title">
-          <span>实时操作日志</span>
+        <div class="card-title" style="margin-bottom:12px">
+          <div class="atabs">
+            <button id="aTabLog" class="active" onclick="switchAgentTab('log')">操作日志</button>
+            <button id="aTabTx" onclick="switchAgentTab('tx')">已传输文件</button>
+          </div>
           <span id="pairedBadge" class="badge badge-muted">等待主控连接</span>
         </div>
-        <div class="log-toolbar">
-          <button class="chip active" data-filter="ALL" onclick="setLogFilter('ALL')">全部</button>
-          <button class="chip" data-filter="EXEC" onclick="setLogFilter('EXEC')">命令</button>
-          <button class="chip" data-filter="FILE" onclick="setLogFilter('FILE')">文件</button>
-          <button class="chip" data-filter="SAFE" onclick="setLogFilter('SAFE')">安全</button>
-          <button class="chip" data-filter="INFO" onclick="setLogFilter('INFO')">系统</button>
-          <input id="logSearch" class="log-search" type="text" placeholder="搜索日志..." oninput="renderLogs(true)" />
-          <div style="margin-left:auto;display:flex;gap:6px">
-            <button class="btn btn-sm" onclick="copyAllLogs()">复制</button>
-            <button class="btn btn-sm" onclick="clearLogView()">清空</button>
+
+        <div id="aPaneLog">
+          <div class="log-toolbar">
+            <button class="chip active" data-filter="ALL" onclick="setLogFilter('ALL')">全部</button>
+            <button class="chip" data-filter="EXEC" onclick="setLogFilter('EXEC')">命令</button>
+            <button class="chip" data-filter="FILE" onclick="setLogFilter('FILE')">文件</button>
+            <button class="chip" data-filter="SAFE" onclick="setLogFilter('SAFE')">安全</button>
+            <button class="chip" data-filter="INFO" onclick="setLogFilter('INFO')">系统</button>
+            <input id="logSearch" class="log-search" type="text" placeholder="搜索日志..." oninput="renderLogs(true)" />
+            <div style="margin-left:auto;display:flex;gap:6px">
+              <button class="btn btn-sm" onclick="copyAllLogs()">复制</button>
+              <button class="btn btn-sm" onclick="clearLogView()">清空</button>
+            </div>
+          </div>
+          <div class="log-wrap">
+            <div id="logBox" class="log-box">
+              <div class="log-row"><span class="log-time">--:--:--</span><span class="log-kind INFO">INFO</span><span>等待远程操作记录...</span></div>
+            </div>
+            <button id="logJumpBtn" class="jump-bottom hidden" onclick="scrollLogsBottom()">↓ 最新日志</button>
           </div>
         </div>
-        <div class="log-wrap">
-          <div id="logBox" class="log-box">
-            <div class="log-row"><span class="log-time">--:--:--</span><span class="log-kind INFO">INFO</span><span>等待远程操作记录...</span></div>
+
+        <div id="aPaneTx" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <span id="agentTxRoot" style="font-size:12px;color:var(--muted)">默认传输目录：不限制（当前工作目录）</span>
+            <button class="btn btn-sm" onclick="clearAgentTx()">清空记录</button>
           </div>
-          <button id="logJumpBtn" class="jump-bottom hidden" onclick="scrollLogsBottom()">↓ 最新日志</button>
+          <div id="agentTxList" class="tx-list"><div class="tx-empty">暂无文件传输记录</div></div>
         </div>
       </div>
 
@@ -480,7 +522,10 @@
             </div>
             <div class="field">
               <label>目录沙盒限制（留空不限制）</label>
-              <input id="setRoot" type="text" placeholder="例如 C:\workspace" />
+              <div class="input-with-btn">
+                <input id="setRoot" type="text" placeholder="例如 C:\workspace" />
+                <button class="btn btn-sm" onclick="browseLocalFolder('setRoot', '选择目录沙盒文件夹')">浏览…</button>
+              </div>
             </div>
             <div class="field">
               <label>固定验证码（留空每次随机）</label>
@@ -580,7 +625,10 @@
             </div>
             <div class="field">
               <label>工作目录（可选）</label>
-              <input id="execCwd" type="text" placeholder="留空使用目标默认目录" />
+              <div class="input-with-btn">
+                <input id="execCwd" type="text" placeholder="留空使用目标默认目录" />
+                <button class="btn btn-sm" onclick="openRemoteDirPicker()">选择…</button>
+              </div>
             </div>
             <div class="field">
               <label>超时 (秒)</label>
@@ -699,6 +747,28 @@
       </div>
     </section>
   </main>
+
+  <!-- REMOTE FOLDER PICKER MODAL -->
+  <div id="rdirModal" class="modal-bg hidden" onclick="if(event.target===this) closeRemoteDirPicker()">
+    <div class="modal" style="max-width:540px">
+      <div class="modal-head">
+        <span>选择远程目录</span>
+        <button class="btn btn-sm" onclick="closeRemoteDirPicker()">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="input-with-btn">
+          <button class="btn btn-sm" onclick="rdirUp()">↑ 上一级</button>
+          <input id="rdirPath" type="text" style="font-family:var(--mono)" onkeydown="if(event.key==='Enter') rdirLoad()" />
+          <button class="btn btn-sm" onclick="rdirLoad()">前往</button>
+        </div>
+        <div id="rdirList" class="rdir-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeRemoteDirPicker()">取消</button>
+        <button class="btn btn-primary" onclick="confirmRemoteDir()">选择此目录</button>
+      </div>
+    </div>
+  </div>
 
   <!-- FILE EDITOR MODAL -->
   <div id="editModal" class="modal-bg hidden" onclick="if(event.target===this) closeEditor()">
@@ -1069,6 +1139,9 @@
         }
       }
       renderLogs(false);
+      renderAgentTransfers();
+      const txRootEl = document.getElementById('agentTxRoot');
+      if (txRootEl) txRootEl.textContent = a.root_dir ? `默认传输目录：${a.root_dir}` : '默认传输目录：不限制（当前工作目录）';
 
       if (!settingsLoaded && next.settings) {
         settingsLoaded = true;
@@ -1168,6 +1241,122 @@
       } catch (e) {
         applyPingPill(pill, 0, '测速失败', true);
       }
+    }
+
+    // ---- Agent tabs & transfer list ----
+    let clearedTxCount = 0;
+    let lastAgentTxKey = '';
+    function switchAgentTab(t) {
+      document.getElementById('aTabLog').classList.toggle('active', t === 'log');
+      document.getElementById('aTabTx').classList.toggle('active', t === 'tx');
+      document.getElementById('aPaneLog').classList.toggle('hidden', t !== 'log');
+      document.getElementById('aPaneTx').classList.toggle('hidden', t !== 'tx');
+    }
+    function extractTransfers(logs) {
+      const out = [];
+      for (const l of logs) {
+        const m = l.message || '';
+        let dir = '', path = '', size = -1;
+        let match;
+        if ((match = m.match(/^UPLOAD DONE\s+(.+?)\s+\((\d+)\s+bytes\)$/))) {
+          dir = 'recv'; path = match[1]; size = parseInt(match[2], 10);
+        } else if ((match = m.match(/^WRITE\s+(.+?)\s+\((\d+)\s+bytes\)$/))) {
+          dir = 'recv'; path = match[1]; size = parseInt(match[2], 10);
+        } else if ((match = m.match(/^DOWNLOAD START\s+(.+)$/))) {
+          dir = 'send'; path = match[1];
+        } else { continue; }
+        const name = path.split(/[\\/]/).pop() || path;
+        out.push({ dir, name, path, size, time: l.time });
+      }
+      return out.reverse();
+    }
+    function renderAgentTransfers() {
+      const box = document.getElementById('agentTxList');
+      if (!box) return;
+      const items = extractTransfers(allRawLogs.slice(clearedTxCount));
+      const key = items.length + '|' + (items.length ? items[0].time + items[0].path : '');
+      if (key === lastAgentTxKey) return;
+      lastAgentTxKey = key;
+      if (!items.length) {
+        box.innerHTML = '<div class="tx-empty">暂无文件传输记录</div>';
+        return;
+      }
+      box.innerHTML = items.map(t => {
+        const badge = t.dir === 'recv' ? '<span class="tx-badge recv">收到</span>' : '<span class="tx-badge send">发给主控</span>';
+        const sz = t.size >= 0 ? ' · ' + fmtSize(t.size) : '';
+        const parent = t.path.replace(/[\\/][^\\/]+$/, '');
+        return `<div class="tx-item">${badge}<div class="tx-main"><div class="tx-name">${esc(t.name)}</div><div class="tx-meta">${esc(t.time)}${sz} · ${esc(t.path)}</div></div><button class="btn btn-sm" onclick="openLocalDir(${jq(parent || t.path)})">打开目录</button><button class="btn btn-sm" onclick="copyText(${jq(t.path)}, '已复制路径')">复制</button></div>`;
+      }).join('');
+    }
+    function clearAgentTx() {
+      clearedTxCount = allRawLogs.length;
+      lastAgentTxKey = '';
+      renderAgentTransfers();
+    }
+    async function browseLocalFolder(inputId, title) {
+      try {
+        const res = await api('/api/dialog/pick-folder?title=' + encodeURIComponent(title || '选择文件夹'));
+        if (res.path) {
+          document.getElementById(inputId).value = res.path;
+          toast('已选择目录');
+        }
+      } catch (e) { toast(e.message, true); }
+    }
+    async function openLocalDir(p) {
+      try { await api('/api/local/open-folder', { method: 'POST', json: { path: p } }); }
+      catch (e) { toast(e.message, true); }
+    }
+
+    // ---- Remote folder picker modal ----
+    let rdirCur = '';
+    async function openRemoteDirPicker() {
+      if (!state.controller || !state.controller.connected) {
+        return toast('请先连接目标机', true);
+      }
+      document.getElementById('rdirModal').classList.remove('hidden');
+      const start = document.getElementById('execCwd').value.trim() || currentDir || '';
+      await rdirLoad(start);
+    }
+    function closeRemoteDirPicker() {
+      document.getElementById('rdirModal').classList.add('hidden');
+    }
+    async function rdirLoad(overridePath) {
+      const p = overridePath !== undefined ? overridePath : document.getElementById('rdirPath').value.trim();
+      const list = document.getElementById('rdirList');
+      list.innerHTML = '<div style="color:var(--muted);padding:16px;text-align:center">读取中...</div>';
+      try {
+        const res = await api('/api/ctrl/ls?path=' + encodeURIComponent(p));
+        rdirCur = res.path;
+        document.getElementById('rdirPath').value = rdirCur;
+        const dirs = (res.entries || []).filter(e => e.is_dir);
+        if (!dirs.length) {
+          list.innerHTML = '<div style="color:var(--muted);padding:16px;text-align:center">此目录下无子文件夹</div>';
+          return;
+        }
+        list.innerHTML = dirs.map(d =>
+          `<div class="rdir-item" onclick="rdirLoad(${jq(d.path)})">📁 <span>${esc(d.name)}</span></div>`
+        ).join('');
+      } catch (e) {
+        list.innerHTML = `<div style="color:var(--red);padding:16px;text-align:center">${esc(e.message)}</div>`;
+      }
+    }
+    function rdirUp() {
+      if (!rdirCur) return rdirLoad('');
+      const sep = rdirCur.includes('\\') ? '\\' : '/';
+      let p = rdirCur.replace(/[\\/]+$/, '');
+      const idx = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+      if (idx < 0) return;
+      if (idx === 0) p = '/';
+      else if (sep === '\\' && idx === 2 && p[1] === ':') p = p.slice(0, 3);
+      else p = p.slice(0, idx);
+      rdirLoad(p);
+    }
+    function confirmRemoteDir() {
+      if (rdirCur) {
+        document.getElementById('execCwd').value = rdirCur;
+        toast('已选择工作目录');
+      }
+      closeRemoteDirPicker();
     }
 
     // ---- Smart log viewer ----
