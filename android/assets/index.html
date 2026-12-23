@@ -138,7 +138,7 @@
         </div>
         <div class="field">
           <label>固定验证码（可选）</label>
-          <input id="staticCode" type="text" placeholder="留空每次随机" />
+          <input id="staticCode" type="text" autocomplete="off" style="text-transform:uppercase" placeholder="留空每次随机" oninput="formatCodeInput(this)" />
         </div>
         <label class="toggle"><input id="rootMode" type="checkbox" /> Root 模式运行（调用 su，需已授权）</label>
         <label class="toggle"><input id="insecure" type="checkbox" /> 信任自签 TLS 证书</label>
@@ -218,6 +218,11 @@
       if ((this.scrollHeight - this.scrollTop - this.clientHeight) < 40) document.getElementById('jumpBtn').classList.add('hidden');
     });
 
+    function formatCodeInput(el) {
+      const raw = el.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      const formatted = raw.length > 4 ? raw.slice(0, 4) + '-' + raw.slice(4) : raw;
+      if (el.value !== formatted) el.value = formatted;
+    }
     function toggleSettings() {
       const el = document.getElementById('settingsBody');
       el.classList.toggle('hidden');

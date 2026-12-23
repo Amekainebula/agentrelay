@@ -374,7 +374,7 @@
             </div>
             <div class="field">
               <label>固定验证码（留空每次随机）</label>
-              <input id="setStaticCode" type="text" placeholder="无人值守时可选填写" />
+              <input id="setStaticCode" type="text" autocomplete="off" style="font-family:var(--mono);text-transform:uppercase" placeholder="无人值守时可选填写" oninput="formatCodeInput(this)" />
             </div>
             <div class="field">
               <label>默认 Shell</label>
@@ -413,11 +413,11 @@
           </div>
           <div class="field">
             <label>目标识别码 (ID)</label>
-            <input id="ctrlID" type="text" placeholder="例如 482 917 305" />
+            <input id="ctrlID" type="text" inputmode="numeric" autocomplete="off" style="font-family:var(--mono);letter-spacing:1px" placeholder="482 917 305" oninput="formatIDInput(this)" />
           </div>
           <div class="field">
             <label>目标验证码</label>
-            <input id="ctrlCode" type="text" placeholder="例如 K7M9-P4X2" />
+            <input id="ctrlCode" type="text" autocomplete="off" style="font-family:var(--mono);letter-spacing:1px;text-transform:uppercase" placeholder="K7M9-P4X2" oninput="formatCodeInput(this)" />
           </div>
           <div style="display:flex;gap:8px">
             <button id="btnCtrlConnect" class="btn btn-primary" onclick="ctrlConnect()">连接</button>
@@ -579,6 +579,29 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
       return data;
+    }
+
+    // Auto-format pairing ID as "123 456 789" and access code as "ABCD-EFGH" while typing/pasting
+    function formatIDInput(el) {
+      const digits = el.value.replace(/\D/g, '').slice(0, 9);
+      const parts = [];
+      for (let i = 0; i < digits.length; i += 3) parts.push(digits.slice(i, i + 3));
+      const formatted = parts.join(' ');
+      if (el.value !== formatted) {
+        const atEnd = el.selectionStart >= el.value.length;
+        el.value = formatted;
+        if (atEnd) el.setSelectionRange(formatted.length, formatted.length);
+      }
+    }
+
+    function formatCodeInput(el) {
+      const raw = el.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      const formatted = raw.length > 4 ? raw.slice(0, 4) + '-' + raw.slice(4) : raw;
+      if (el.value !== formatted) {
+        const atEnd = el.selectionStart >= el.value.length;
+        el.value = formatted;
+        if (atEnd) el.setSelectionRange(formatted.length, formatted.length);
+      }
     }
 
     function copyText(txt, okMsg) {
