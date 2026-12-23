@@ -170,6 +170,40 @@
     }
 
     /* Remote Control */
+    .ctrl-hero {
+      background: linear-gradient(135deg, #0f172a 0%, #0e3a4a 100%);
+      color: #fff; border: none; padding: 22px 26px;
+      display: flex; flex-direction: column; gap: 16px;
+    }
+    .ctrl-hero-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .ctrl-hero-title { font-size: 14px; font-weight: 700; color: #f8fafc; }
+    .ctrl-server-row { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 380px; }
+    .ctrl-server-row label { font-size: 12px; color: #94a3b8; white-space: nowrap; }
+    .ctrl-server-row input {
+      background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16);
+      color: #f8fafc; font-family: var(--mono); font-size: 12.5px; padding: 6px 10px; border-radius: 8px;
+    }
+    .ctrl-server-row input::placeholder { color: #64748b; }
+    .ctrl-server-row input:focus { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56,189,248,.2); }
+    .ctrl-pair-grid { display: grid; grid-template-columns: 1.18fr 1fr auto; gap: 14px; align-items: stretch; }
+    .seg-group { display: flex; align-items: center; gap: 8px; }
+    .seg-input {
+      flex: 1; min-width: 0; width: 100%; text-align: center;
+      font-family: var(--mono) !important; font-size: 22px !important; font-weight: 700; letter-spacing: 2px;
+      padding: 8px 4px !important; border-radius: 9px !important;
+      background: rgba(15,23,42,.55) !important; border: 1.5px solid rgba(255,255,255,.18) !important;
+      color: #f8fafc !important; outline: none; transition: .15s;
+    }
+    .seg-input::placeholder { color: rgba(148,163,184,.38); letter-spacing: 1px; }
+    .seg-input:focus { border-color: #38bdf8 !important; background: rgba(15,23,42,.82) !important; box-shadow: 0 0 0 3px rgba(56,189,248,.22) !important; }
+    .seg-input.code-seg { color: #5eead4 !important; text-transform: uppercase; }
+    .seg-input.code-seg:focus { border-color: #5eead4 !important; box-shadow: 0 0 0 3px rgba(94,234,212,.22) !important; }
+    .seg-dash { font-family: var(--mono); font-size: 22px; font-weight: 700; color: #5eead4; opacity: .75; flex-shrink: 0; user-select: none; }
+    .ctrl-connect-col { display: flex; flex-direction: column; justify-content: center; gap: 8px; min-width: 96px; }
+    .ctrl-connect-col .btn { height: 100%; min-height: 44px; font-size: 14px; border-radius: 11px; }
+    .ctrl-hero .badge-muted { background: rgba(255,255,255,.12); color: #cbd5e1; }
+    .ctrl-hero .badge-ok { background: rgba(16,185,129,.22); color: #6ee7b7; }
+    .ctrl-sys-bar { font-size: 12px; color: #cbd5e1; }
     .pair-bar { display: grid; grid-template-columns: 1.1fr 1fr auto; gap: 10px; align-items: end; }
     .subtabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px; }
     .subtabs button {
@@ -245,8 +279,8 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
-    @media (max-width: 700px) {
-      .hero, .form-grid, .pair-bar { grid-template-columns: 1fr; }
+    @media (max-width: 780px) {
+      .hero, .form-grid, .pair-bar, .ctrl-pair-grid { grid-template-columns: 1fr; }
       .brand small { display: none; }
     }
   </style>
@@ -401,30 +435,46 @@
 
     <!-- CONTROLLER TAB -->
     <section id="tabCtrl" class="container hidden">
-      <div class="card">
-        <div class="card-title">
-          <span>连接目标机</span>
-          <span id="ctrlBadge" class="badge badge-muted">未连接</span>
-        </div>
-        <div class="pair-bar" style="grid-template-columns:1.2fr 1fr .9fr auto">
-          <div class="field">
-            <label>中继服务器（留空使用设置中的地址）</label>
+      <div class="card ctrl-hero">
+        <div class="ctrl-hero-head">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span class="ctrl-hero-title">连接目标机</span>
+            <span id="ctrlBadge" class="badge badge-muted">未连接</span>
+          </div>
+          <div class="ctrl-server-row">
+            <label for="ctrlServer">中继</label>
             <input id="ctrlServer" type="text" placeholder="wss://relay.example.com:9443" />
           </div>
-          <div class="field">
-            <label>目标识别码 (ID)</label>
-            <input id="ctrlID" type="text" inputmode="numeric" autocomplete="off" style="font-family:var(--mono);letter-spacing:1px" placeholder="482 917 305" oninput="formatIDInput(this)" />
+        </div>
+        <div class="ctrl-pair-grid">
+          <div class="pair-block">
+            <div class="pair-label">
+              <span>目标识别码 (ID)</span>
+              <span style="font-size:11px;color:#64748b">支持粘贴</span>
+            </div>
+            <div class="seg-group">
+              <input id="idSeg0" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="0" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="idSeg1" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="1" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="idSeg2" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="2" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+            </div>
           </div>
-          <div class="field">
-            <label>目标验证码</label>
-            <input id="ctrlCode" type="text" autocomplete="off" style="font-family:var(--mono);letter-spacing:1px;text-transform:uppercase" placeholder="K7M9-P4X2" oninput="formatCodeInput(this)" />
+          <div class="pair-block">
+            <div class="pair-label">
+              <span>目标验证码</span>
+              <span style="font-size:11px;color:#64748b">自动跳格</span>
+            </div>
+            <div class="seg-group">
+              <input id="codeSeg0" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="3" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <span class="seg-dash">-</span>
+              <input id="codeSeg1" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="4" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+            </div>
           </div>
-          <div style="display:flex;gap:8px">
+          <div class="ctrl-connect-col">
             <button id="btnCtrlConnect" class="btn btn-primary" onclick="ctrlConnect()">连接</button>
             <button id="btnCtrlDisconnect" class="btn btn-danger hidden" onclick="ctrlDisconnect()">断开</button>
           </div>
         </div>
-        <div id="ctrlSysInfo" style="margin-top:10px;font-size:12px;color:var(--muted)" class="hidden"></div>
+        <div id="ctrlSysInfo" class="ctrl-sys-bar hidden"></div>
       </div>
 
       <div class="card">
@@ -581,16 +631,102 @@
       return data;
     }
 
-    // Auto-format pairing ID as "123 456 789" and access code as "ABCD-EFGH" while typing/pasting
-    function formatIDInput(el) {
-      const digits = el.value.replace(/\D/g, '').slice(0, 9);
-      const parts = [];
-      for (let i = 0; i < digits.length; i += 3) parts.push(digits.slice(i, i + 3));
-      const formatted = parts.join(' ');
-      if (el.value !== formatted) {
-        const atEnd = el.selectionStart >= el.value.length;
-        el.value = formatted;
-        if (atEnd) el.setSelectionRange(formatted.length, formatted.length);
+    // ---- Segmented pairing inputs (3x3 digits for ID, 2x4 chars for Code) ----
+    const SEG_IDS = ['idSeg0', 'idSeg1', 'idSeg2', 'codeSeg0', 'codeSeg1'];
+    const SEG_LENS = [3, 3, 3, 4, 4];
+
+    function segEls() { return SEG_IDS.map(id => document.getElementById(id)); }
+    function getPairID() { return [0, 1, 2].map(i => document.getElementById(SEG_IDS[i]).value.replace(/\D/g, '')).join(''); }
+    function getPairCode() { return [3, 4].map(i => document.getElementById(SEG_IDS[i]).value.toUpperCase().replace(/[^A-Z0-9]/g, '')).join(''); }
+
+    function distributeFrom(startIdx, raw) {
+      const els = segEls();
+      let idx = startIdx;
+      const isID = startIdx < 3;
+      let clean = isID ? raw.replace(/\D/g, '') : raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const endIdx = isID ? 2 : 4;
+      while (idx <= endIdx && clean.length > 0) {
+        const take = SEG_LENS[idx];
+        els[idx].value = clean.slice(0, take);
+        clean = clean.slice(take);
+        if (els[idx].value.length === take && idx < 4) {
+          idx++;
+        } else {
+          break;
+        }
+      }
+      els[Math.min(idx, 4)].focus();
+    }
+
+    function onSegInput(e) {
+      const el = e.target;
+      const idx = parseInt(el.getAttribute('data-idx'), 10);
+      const isID = idx < 3;
+      const maxLen = SEG_LENS[idx];
+      const cleaned = isID ? el.value.replace(/\D/g, '') : el.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (cleaned.length > maxLen) {
+        distributeFrom(idx, cleaned);
+        return;
+      }
+      el.value = cleaned;
+      if (cleaned.length === maxLen && idx < 4) {
+        const next = document.getElementById(SEG_IDS[idx + 1]);
+        if (next) { next.focus(); next.select(); }
+      }
+    }
+
+    function onSegKey(e) {
+      const el = e.target;
+      const idx = parseInt(el.getAttribute('data-idx'), 10);
+      if (e.key === 'Backspace' && el.value.length === 0 && idx > 0) {
+        e.preventDefault();
+        const prev = document.getElementById(SEG_IDS[idx - 1]);
+        prev.focus();
+        prev.setSelectionRange(prev.value.length, prev.value.length);
+        return;
+      }
+      if (e.key === 'ArrowLeft' && el.selectionStart === 0 && idx > 0) {
+        e.preventDefault();
+        const prev = document.getElementById(SEG_IDS[idx - 1]);
+        prev.focus();
+        prev.setSelectionRange(prev.value.length, prev.value.length);
+        return;
+      }
+      if (e.key === 'ArrowRight' && el.selectionEnd === el.value.length && idx < 4) {
+        e.preventDefault();
+        const next = document.getElementById(SEG_IDS[idx + 1]);
+        next.focus();
+        next.setSelectionRange(0, 0);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        ctrlConnect();
+      }
+    }
+
+    function onSegPaste(e) {
+      const txt = (e.clipboardData || window.clipboardData).getData('text') || '';
+      if (!txt) return;
+      e.preventDefault();
+
+      // Support pasting the full snippet copied by "复制配对文本":
+      // 识别码: 482 917 305\n验证码: K7M9-P4X2
+      const mID = txt.match(/识别码[^0-9]*([0-9][0-9 \-]{5,14})/);
+      const mCode = txt.match(/验证码[^A-Za-z0-9]*([A-Za-z0-9][A-Za-z0-9 \-]{4,12})/);
+      if (mID && mCode) {
+        distributeFrom(0, mID[1]);
+        distributeFrom(3, mCode[1]);
+        return;
+      }
+
+      const idx = parseInt(e.target.getAttribute('data-idx'), 10);
+      if (idx < 3) {
+        const digits = txt.replace(/\D/g, '');
+        distributeFrom(digits.length >= 7 ? 0 : idx, digits);
+      } else {
+        const code = txt.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        distributeFrom(code.length >= 5 ? 3 : idx, code);
       }
     }
 
@@ -825,9 +961,9 @@
     function focusReconnect() {
       switchTab('ctrl');
       clearDisconnectNotice();
-      const el = document.getElementById('ctrlCode');
-      el.value = '';
-      el.focus();
+      document.getElementById('codeSeg0').value = '';
+      document.getElementById('codeSeg1').value = '';
+      document.getElementById('codeSeg0').focus();
     }
 
     async function refreshCode() {
@@ -867,9 +1003,20 @@
 
     async function ctrlConnect() {
       const server = document.getElementById('ctrlServer').value.trim();
-      const id = document.getElementById('ctrlID').value.trim();
-      const code = document.getElementById('ctrlCode').value.trim();
-      if (!id || !code) return toast('请填写识别码和验证码', true);
+      const id = getPairID();
+      const code = getPairCode();
+      if (id.length < 6) {
+        toast('请完整填写目标识别码', true);
+        const firstEmpty = [0,1,2].find(i => document.getElementById(SEG_IDS[i]).value.length < 3);
+        if (firstEmpty !== undefined) document.getElementById(SEG_IDS[firstEmpty]).focus();
+        return;
+      }
+      if (code.length < 4) {
+        toast('请完整填写目标验证码', true);
+        const firstEmpty = [3,4].find(i => document.getElementById(SEG_IDS[i]).value.length < 4);
+        if (firstEmpty !== undefined) document.getElementById(SEG_IDS[firstEmpty]).focus();
+        return;
+      }
       const btn = document.getElementById('btnCtrlConnect');
       btn.disabled = true; btn.textContent = '连接中...';
       try {
