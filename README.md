@@ -4,6 +4,10 @@
   <img src="assets/icon.png" alt="AgentRelay Logo" width="96" />
 </p>
 
+<p align="center">
+  <b>中文</b> | <a href="README_EN.md">English</a>
+</p>
+
 轻量级、配对码风格的**自建中继远程命令与文件传输工具**（Go 编写，单文件、零运行时依赖），专为 AI Agent（MCP）和日常跨网络远程操作设计。
 
 无需在目标机配置 OpenSSH、公网 IP 或内网穿透；在自己的服务器上部署一个轻量 `relay-server`（常驻内存约 1 MB），两台电脑打开 `AgentRelay.exe` 填入**中继地址**、**识别码**和**验证码**即可开始协作。
@@ -160,4 +164,4 @@ chmod +x agentrelay-agent-linux-arm64
 
 ## 开源协议
 
-[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
+[MIT License](LICENSE)
