@@ -158,9 +158,8 @@ chmod +x agentrelay-agent-linux-arm64
 
 ## 安全提示
 
-- 切勿将你的私钥、`.pem` 文件、`settings.json` 或私有 `-server-key` 提交到公开仓库。
-- 面向公网部署时，强烈建议使用域名 + 正式 TLS 证书（Caddy/Nginx），并开启 `-server-key` 私有中继密钥。
-- 让 AI Agent 控制本机时，建议按需开启 **目录沙盒限制**、**只读模式** 或 **连接需本机确认**。
+- 面向公网部署时，建议使用域名 + 正式 TLS 证书（Caddy/Nginx），并按需启用 `-server-key`。
+- 让 AI Agent 控制本机时，可按需开启 **目录沙盒限制**、**只读模式** 或 **连接需本机确认**。
 
 ---
 
