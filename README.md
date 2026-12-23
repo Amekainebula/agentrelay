@@ -13,7 +13,7 @@
 ## 核心特性
 
 - **单文件统一应用 (`AgentRelay.exe`)**：内嵌图标、**原生独立 WebView2 桌面窗口**（纯 Go 零 CGO、无需外部 DLL、独立任务栏图标与标题栏、不打开浏览器）、命令行 CLI 与 stdio **MCP Server**。
-- **开箱可配、无硬编码地址**：首次打开界面直接填写你自己的中继服务器地址（保存在 `%APPDATA%\AgentRelay\settings.json`），远程控制页也可按次切换不同中继服务器。
+- **中继地址可配置**：首次打开界面填写中继服务器地址（保存在 `%APPDATA%\AgentRelay\settings.json`），远程控制页也可按次切换不同中继服务器。
 - **命令执行**：支持 `pwsh` / `powershell` / `cmd` / `bash` / `sh`，UTF-8 输出、超时控制、取消任务与进程树清理。
 - **文件读写与传输**：浏览目录、查看/编辑文本、原子写入/追加、创建目录、删除、分块上传下载（256 KiB 分块 + SHA-256 校验）。
 - **安全机制**：
@@ -35,17 +35,17 @@
 $env:GOOS = "linux"; $env:GOARCH = "amd64"
 go build -trimpath -ldflags="-s -w" -o dist/relay-server-linux-amd64 ./cmd/relay-server
 
-# 2. 编译 Windows 单文件桌面应用（通用版，首次打开在界面中填写你的中继地址）
+# 2. 编译 Windows 单文件桌面应用
 $env:GOOS = "windows"; $env:GOARCH = "amd64"
 go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/agentrelay
 ```
 
-> **可选：编译时预置自己的中继地址**
-> 如果你想分发给自己的多台电脑直接双击上线，可以通过 `-ldflags` 注入默认地址（不会修改源码）：
+> **可选：编译时预置默认中继地址**
+> 可通过 `-ldflags` 注入默认地址：
 > ```powershell
 > go build -trimpath -ldflags="-s -w -H=windowsgui -X agentrelay/internal/gui.DefaultServerURL=wss://relay.example.com:9443 -X agentrelay/internal/gui.DefaultInsecureTLS=false" -o dist/AgentRelay.exe ./cmd/agentrelay
 > ```
-> 若使用自签证书，可将 `DefaultInsecureTLS` 设为 `true`（更推荐绑定域名并使用 Caddy/Let's Encrypt 正式证书）。
+> 若使用自签证书，可将 `DefaultInsecureTLS` 设为 `true`。
 
 ---
 
@@ -148,7 +148,7 @@ chmod +x agentrelay-agent-linux-arm64
 ## 预编译安装包
 
 前往本仓库的 **Releases** 页面下载：
-- `AgentRelay-windows-amd64.exe`：Windows 统一单文件应用（图形界面 + CLI + MCP Server，通用版，首次打开填写你的中继地址）
+- `AgentRelay-windows-amd64.exe`：Windows 统一单文件应用（图形界面 + CLI + MCP Server）
 - `agentrelay-agent-linux-arm64`：Linux / Android ARM64 无界面被控端
 - `agentrelay-agent-linux-amd64`：Linux x86_64 无界面被控端
 - `relay-server-linux-amd64` / `relay-server-linux-arm64`：中继服务端
@@ -156,13 +156,6 @@ chmod +x agentrelay-agent-linux-arm64
 
 ---
 
-## 安全提示
-
-- 面向公网部署时，建议使用域名 + 正式 TLS 证书（Caddy/Nginx），并按需启用 `-server-key`。
-- 让 AI Agent 控制本机时，可按需开启 **目录沙盒限制**、**只读模式** 或 **连接需本机确认**。
-
----
-
 ## 开源协议
 
-[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）—— 基于 MIT 条款，额外排除了 Anthropic / Claude 相关主体与用途（属于 source-available 自定义许可，非 OSI 标准开源协议）。
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
