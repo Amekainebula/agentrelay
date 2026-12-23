@@ -256,11 +256,22 @@
     tr:hover td { background: var(--surface-soft); }
     .link { color: var(--accent-dark); cursor: pointer; font-weight: 600; }
     .link:hover { text-decoration: underline; }
-    .drop-hint {
-      border: 1.5px dashed #cbd5e1; border-radius: 10px; padding: 10px; text-align: center;
-      font-size: 12px; color: var(--muted); margin-top: 10px; transition: .15s;
+    #subFiles { position: relative; }
+    .file-drag-overlay {
+      position: absolute; inset: 0; z-index: 20; border-radius: 12px;
+      background: rgba(14,165,233,.10); border: 2.5px dashed #0ea5e9;
+      backdrop-filter: blur(2px);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+      color: #0369a1; font-weight: 700; font-size: 15px; pointer-events: none;
     }
-    .drop-hint.drag { border-color: var(--accent); background: #f0f9ff; color: var(--accent-dark); }
+    .file-drag-overlay small { font-weight: 500; font-size: 12px; color: #0c4a6e; font-family: var(--mono); }
+    .drop-hint {
+      border: 2px dashed #7dd3fc; background: #f0f9ff; border-radius: 12px;
+      padding: 22px 16px; text-align: center; cursor: pointer;
+      font-size: 13px; font-weight: 600; color: #0369a1; margin-top: 12px; transition: .15s;
+    }
+    .drop-hint:hover, .drop-hint.drag { border-color: #0284c7; background: #e0f2fe; color: #0c4a6e; }
+    .drop-hint small { display: block; font-weight: 400; font-size: 11.5px; color: #64748b; margin-top: 4px; }
     /* AI Handoff cards (Argus-style) */
     .ai-cards { display: flex; flex-direction: column; gap: 12px; }
     .ai-item {
@@ -305,40 +316,40 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
-    /* Bottom countdown-border notification card */
+    /* Bottom-right compact countdown-border notification pill */
     .alert-dock {
-      position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%) translateY(24px);
-      z-index: 120; opacity: 0; pointer-events: none; transition: transform .22s ease, opacity .2s ease;
-      max-width: calc(100vw - 32px); width: 380px;
+      position: fixed; right: 20px; bottom: 20px; transform: translateY(16px);
+      z-index: 120; opacity: 0; pointer-events: none; transition: transform .18s ease, opacity .18s ease;
+      max-width: 340px; min-width: 190px;
     }
-    .alert-dock.show { transform: translateX(-50%) translateY(0); opacity: 1; pointer-events: auto; }
+    .alert-dock.show { transform: translateY(0); opacity: 1; pointer-events: auto; }
     .alert-pill {
       position: relative; background: linear-gradient(135deg, #0f172a 0%, #0e3a4a 100%);
-      color: #f8fafc; border-radius: 14px; padding: 12px 15px; cursor: pointer;
-      display: flex; align-items: center; gap: 12px; user-select: none;
-      box-shadow: 0 14px 36px rgba(15,23,42,.38); overflow: hidden;
+      color: #f8fafc; border-radius: 10px; padding: 9px 13px; cursor: pointer;
+      display: flex; align-items: center; gap: 9px; user-select: none;
+      box-shadow: 0 10px 26px rgba(15,23,42,.34); overflow: hidden;
     }
     .alert-border-svg {
       position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
     }
     .alert-border-track {
-      fill: none; stroke: rgba(255,255,255,.12); stroke-width: 2.5;
+      fill: none; stroke: rgba(255,255,255,.12); stroke-width: 2;
     }
     .alert-border-prog {
-      fill: none; stroke: #34d399; stroke-width: 2.8; stroke-linecap: round;
+      fill: none; stroke: #34d399; stroke-width: 2.2; stroke-linecap: round;
     }
     .alert-pill.err .alert-border-prog { stroke: #f87171; }
     .alert-pill.warn .alert-border-prog { stroke: #fbbf24; }
     .alert-icon {
-      width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
-      display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700;
+      width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;
       background: rgba(16,185,129,.22); color: #5eead4;
     }
     .alert-pill.err .alert-icon { background: rgba(239,68,68,.24); color: #fca5a5; }
     .alert-pill.warn .alert-icon { background: rgba(245,158,11,.24); color: #fcd34d; }
     .alert-text { min-width: 0; flex: 1; }
-    .alert-title { font-size: 13.5px; font-weight: 700; color: #f8fafc; line-height: 1.3; }
-    .alert-desc { font-size: 12px; color: #cbd5e1; line-height: 1.4; margin-top: 2px; word-break: break-word; }
+    .alert-title { font-size: 12.5px; font-weight: 700; color: #f8fafc; line-height: 1.3; }
+    .alert-desc { font-size: 11.5px; color: #cbd5e1; line-height: 1.35; margin-top: 1px; word-break: break-word; }
 
     @media (max-width: 780px) {
       .hero, .form-grid, .pair-bar, .ctrl-pair-grid { grid-template-columns: 1fr; }
@@ -592,6 +603,10 @@
 
         <!-- FILES SUBTAB -->
         <div id="subFiles" class="hidden">
+          <div id="fileDragOverlay" class="file-drag-overlay hidden">
+            <span>松开鼠标，立即上传文件</span>
+            <small id="fileDragTarget"></small>
+          </div>
           <div class="file-bar">
             <button class="btn btn-sm" onclick="fileUp()">↑ 上一级</button>
             <input id="filePath" type="text" placeholder="远程路径（留空为默认目录）" onkeydown="if(event.key==='Enter') loadDir()" />
@@ -599,7 +614,7 @@
             <button class="btn btn-sm" onclick="promptMkdir()">新建文件夹</button>
             <label class="btn btn-sm btn-primary" style="cursor:pointer">
               上传文件
-              <input id="uploadInput" type="file" style="display:none" onchange="handleUploadFiles(this.files);this.value=''" />
+              <input id="uploadInput" type="file" multiple style="display:none" onchange="handleUploadFiles(this.files);this.value=''" />
             </label>
           </div>
           <div style="overflow-x:auto">
@@ -612,7 +627,10 @@
               </tbody>
             </table>
           </div>
-          <div id="dropZone" class="drop-hint">也可以直接把本地文件拖拽到这里，自动上传到当前远程目录</div>
+          <div id="dropZone" class="drop-hint" onclick="document.getElementById('uploadInput').click()">
+            拖放本地文件到此处（或整个文件区域任意位置），自动上传到当前远程目录
+            <small>也可点击选择多个文件 · 分块传输并自动校验 SHA-256</small>
+          </div>
         </div>
 
         <!-- MCP SUBTAB -->
@@ -703,8 +721,8 @@
   <div id="alertDock" class="alert-dock" onclick="closeAlert()" title="点击立即关闭">
     <div id="alertPill" class="alert-pill ok">
       <svg class="alert-border-svg" preserveAspectRatio="none">
-        <rect id="alertTrack" class="alert-border-track" x="1.5" y="1.5" rx="13" ry="13" />
-        <rect id="alertProg" class="alert-border-prog" x="1.5" y="1.5" rx="13" ry="13" />
+        <rect id="alertTrack" class="alert-border-track" x="1" y="1" rx="9" ry="9" />
+        <rect id="alertProg" class="alert-border-prog" x="1" y="1" rx="9" ry="9" />
       </svg>
       <div id="alertIcon" class="alert-icon">✓</div>
       <div class="alert-text">
@@ -755,8 +773,8 @@
 
       // Animate rounded-rect outer border clockwise countdown.
       requestAnimationFrame(() => {
-        const w = Math.max(pill.offsetWidth - 3, 20);
-        const h = Math.max(pill.offsetHeight - 3, 20);
+        const w = Math.max(pill.offsetWidth - 2, 20);
+        const h = Math.max(pill.offsetHeight - 2, 20);
         for (const r of [track, prog]) {
           r.setAttribute('width', w);
           r.setAttribute('height', h);
@@ -787,12 +805,7 @@
     let transcript = [];
 
     function toast(msg, isErr) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.style.background = isErr ? '#dc2626' : '#0f172a';
-      el.classList.add('show');
-      clearTimeout(el._t);
-      el._t = setTimeout(() => el.classList.remove('show'), 2400);
+      showAlert(isErr ? 'err' : 'ok', msg, '', isErr ? 3600 : 2200);
     }
 
     async function api(path, opts = {}) {
@@ -1598,10 +1611,44 @@
       loadDir(currentDir);
     }
 
+    // Make the entire file manager panel an obvious drag-and-drop upload target.
+    const filePanel = document.getElementById('subFiles');
+    const dragOverlay = document.getElementById('fileDragOverlay');
+    const dragTarget = document.getElementById('fileDragTarget');
     const dz = document.getElementById('dropZone');
-    dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag'); });
-    dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
-    dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('drag'); handleUploadFiles(e.dataTransfer.files); });
+    let dragDepth = 0;
+
+    function hasFiles(e) {
+      return e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+    }
+    filePanel.addEventListener('dragenter', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      dragTarget.textContent = currentDir || '默认目录';
+      dragOverlay.classList.remove('hidden');
+      dz.classList.add('drag');
+    });
+    filePanel.addEventListener('dragover', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+    });
+    filePanel.addEventListener('dragleave', e => {
+      if (!hasFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        dragOverlay.classList.add('hidden');
+        dz.classList.remove('drag');
+      }
+    });
+    filePanel.addEventListener('drop', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      dragOverlay.classList.add('hidden');
+      dz.classList.remove('drag');
+      handleUploadFiles(e.dataTransfer.files);
+    });
 
     async function quitApp() {
       try { await api('/api/app/quit', { method: 'POST' }); } catch {}
