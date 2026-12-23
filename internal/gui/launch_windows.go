@@ -15,9 +15,11 @@ import (
 )
 
 var (
+	ole32                                = syscall.NewLazyDLL("ole32.dll")
 	shell32                              = syscall.NewLazyDLL("shell32.dll")
 	user32                               = syscall.NewLazyDLL("user32.dll")
 	kernel32                             = syscall.NewLazyDLL("kernel32.dll")
+	procCoInitializeEx                   = ole32.NewProc("CoInitializeEx")
 	procSetCurrentProcessExplicitAppUMID = shell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
 	procSetProcessDpiAwarenessContext    = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware               = user32.NewProc("SetProcessDPIAware")
@@ -41,6 +43,7 @@ var (
 )
 
 const (
+	coinitApartmentThreaded  = 0x2
 	dpiAwarenessPerMonitorV2 = ^uintptr(3)
 	wsOverlappedWindow       = 0x00CF0000
 	swShow                   = 5
@@ -156,6 +159,7 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 	defer runtime.UnlockOSThread()
 
 	initNativeProcessIdentity()
+	_, _, _ = procCoInitializeEx.Call(0, coinitApartmentThreaded)
 
 	hinst, _, _ := procGetModuleHandleW.Call(0)
 	className, _ := syscall.UTF16PtrFromString("AgentRelayMainWindow")
@@ -180,10 +184,8 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 	}
 	_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	const (
-		winW = int32(1040)
-		winH = int32(740)
-	)
+	winW := int32(1040)
+	winH := int32(740)
 	scrW, _, _ := procGetSystemMetrics.Call(smCxScreen)
 	scrH, _, _ := procGetSystemMetrics.Call(smCyScreen)
 	posX := (int32(scrW) - winW) / 2
@@ -208,16 +210,54 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 		return false
 	}
 
+	// Scale window cleanly for high-DPI monitors before embedding WebView2.
+	if procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d > 96 {
+			sw := int32(uintptr(winW) * d / 96)
+			sh := int32(uintptr(winH) * d / 96)
+			if sw > int32(scrW)-40 {
+				sw = int32(scrW) - 40
+			}
+			if sh > int32(scrH)-40 {
+				sh = int32(scrH) - 40
+			}
+			sx := (int32(scrW) - sw) / 2
+			sy := (int32(scrH) - sh) / 2
+			_, _, _ = procMoveWindow.Call(hwnd, uintptr(sx), uintptr(sy), uintptr(sw), uintptr(sh), 0)
+		}
+	}
+
 	dataPath := ""
+	logFile := ""
 	if localAppData := os.Getenv("LocalAppData"); localAppData != "" {
-		dataPath = filepath.Join(localAppData, "AgentRelay", "WebView2")
+		appDir := filepath.Join(localAppData, "AgentRelay")
+		dataPath = filepath.Join(appDir, "WebView2")
+		logFile = filepath.Join(appDir, "webview.log")
 		_ = os.MkdirAll(dataPath, 0o700)
 	}
+	logMsg := func(msg string) {
+		if logFile == "" {
+			return
+		}
+		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		_, _ = f.WriteString(msg + "\n")
+	}
+
+	// Show parent HWND before Embed so WebView2 gets a valid visible client area immediately.
+	_, _, _ = procShowWindow.Call(hwnd, swShow)
+	_, _, _ = procUpdateWindow.Call(hwnd)
 
 	chrom := edge.NewChromium()
 	chrom.DataPath = dataPath
+	chrom.AdditionalBrowserArgs = []string{"--proxy-bypass-list=<-loopback>"}
 	chrom.SetPermission(edge.CoreWebView2PermissionKindClipboardRead, edge.CoreWebView2PermissionStateAllow)
-	chrom.SetErrorCallback(func(error) {})
+	chrom.SetErrorCallback(func(err error) {
+		logMsg("[error] " + err.Error())
+	})
 
 	winMu.Lock()
 	activeChrom = chrom
@@ -231,32 +271,17 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 	}()
 
 	if !chrom.Embed(hwnd) {
+		logMsg("[error] chrom.Embed returned false")
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		openFallbackBrowser(url)
 		return false
 	}
 
-	// Scale initial window nicely for high-DPI monitors.
-	if procGetDpiForWindow.Find() == nil {
-		if d, _, _ := procGetDpiForWindow.Call(hwnd); d > 96 {
-			sw := int32(uintptr(winW) * d / 96)
-			sh := int32(uintptr(winH) * d / 96)
-			if sw > int32(scrW)-40 {
-				sw = int32(scrW) - 40
-			}
-			if sh > int32(scrH)-40 {
-				sh = int32(scrH) - 40
-			}
-			sx := (int32(scrW) - sw) / 2
-			sy := (int32(scrH) - sh) / 2
-			_, _, _ = procMoveWindow.Call(hwnd, uintptr(sx), uintptr(sy), uintptr(sw), uintptr(sh), 1)
-		}
-	}
-
+	chrom.SetBackgroundColour(244, 247, 250, 255)
+	_ = chrom.Show()
 	chrom.Resize()
 	chrom.Navigate(url)
-	_, _, _ = procShowWindow.Call(hwnd, swShow)
-	_, _, _ = procUpdateWindow.Call(hwnd)
+	chrom.Focus()
 
 	done := make(chan struct{})
 	defer close(done)
