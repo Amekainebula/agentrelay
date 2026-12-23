@@ -261,6 +261,22 @@
       font-size: 12px; color: var(--muted); margin-top: 10px; transition: .15s;
     }
     .drop-hint.drag { border-color: var(--accent); background: #f0f9ff; color: var(--accent-dark); }
+    /* AI Handoff cards (Argus-style) */
+    .ai-cards { display: flex; flex-direction: column; gap: 12px; }
+    .ai-item {
+      background: var(--surface-soft); border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .ai-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .ai-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+    .ai-sub { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.45; }
+    .ai-btns { display: flex; gap: 8px; flex-shrink: 0; }
+    .ai-code {
+      font-family: var(--mono); font-size: 12px; background: #0f172a; color: #e2e8f0;
+      padding: 11px 13px; border-radius: 9px; line-height: 1.55; word-break: break-all;
+      white-space: pre-wrap; user-select: all;
+    }
+
     pre.code-box {
       font-family: var(--mono); font-size: 12px; background: #0f172a; color: #e2e8f0;
       padding: 14px; border-radius: 10px; overflow-x: auto; margin: 0;
@@ -493,7 +509,7 @@
           </div>
           <div class="ctrl-server-row" style="max-width:440px">
             <label for="ctrlServer">中继</label>
-            <input id="ctrlServer" type="text" placeholder="wss://relay.example.com:9443" />
+            <input id="ctrlServer" type="text" placeholder="wss://relay.example.com:9443" oninput="refreshAIPrompts()" />
             <button class="btn btn-sm btn-ghost-dark" onclick="testLatency('ctrl')">测速</button>
           </div>
         </div>
@@ -504,9 +520,9 @@
               <button class="btn btn-sm btn-ghost-dark" onclick="pasteInto('id')">粘贴</button>
             </div>
             <div class="seg-group">
-              <input id="idSeg0" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="0" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
-              <input id="idSeg1" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="1" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
-              <input id="idSeg2" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="2" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="idSeg0" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="0" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="idSeg1" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="1" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="idSeg2" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="2" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
             </div>
           </div>
           <div class="pair-block">
@@ -515,9 +531,9 @@
               <button class="btn btn-sm btn-ghost-dark" onclick="pasteInto('code')">粘贴</button>
             </div>
             <div class="seg-group">
-              <input id="codeSeg0" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="3" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="codeSeg0" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="3" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
               <span class="seg-dash">-</span>
-              <input id="codeSeg1" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="4" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="codeSeg1" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="4" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
             </div>
           </div>
         </div>
@@ -534,7 +550,7 @@
         <div class="subtabs">
           <button id="subBtnExec" class="active" onclick="switchSubTab('exec')">命令终端</button>
           <button id="subBtnFiles" onclick="switchSubTab('files')">文件管理与传输</button>
-          <button id="subBtnMCP" onclick="switchSubTab('mcp')">MCP 接入配置</button>
+          <button id="subBtnMCP" onclick="switchSubTab('mcp')">AI 接管 (MCP)</button>
         </div>
 
         <!-- EXEC SUBTAB -->
@@ -601,12 +617,65 @@
 
         <!-- MCP SUBTAB -->
         <div id="subMCP" class="hidden">
-          <p style="margin:0 0 10px;color:var(--muted);font-size:13px">
-            将下面配置加入支持 MCP 的客户端（如 Antigravity / Cursor / Claude Desktop），之后在对话里把识别码和验证码发给 Agent 即可直接操控目标机：
-          </p>
-          <pre id="mcpConfigBox" class="code-box"></pre>
-          <div style="margin-top:10px;display:flex;justify-content:flex-end">
-            <button class="btn btn-primary btn-sm" onclick="copyText(state.mcp_config, '已复制 MCP 配置')">一键复制配置</button>
+          <div class="ai-cards">
+            <div class="ai-item">
+              <div class="ai-head">
+                <div>
+                  <div class="ai-title">交给 AI 配置 MCP</div>
+                  <div class="ai-sub">复制以下指令发给可执行命令或编辑文件的 AI 客户端，由其自动写入 MCP 配置。</div>
+                </div>
+                <button class="btn btn-sm" onclick="copyText(buildAIPrompt(), '已复制配置指令')">复制指令</button>
+              </div>
+              <div id="aiPromptBox" class="ai-code"></div>
+            </div>
+            <div class="ai-item">
+              <div class="ai-head">
+                <div>
+                  <div class="ai-title">客户端配置（stdio）</div>
+                  <div class="ai-sub">直接粘贴命令行或 JSON 配置到 AI 客户端的 MCP 设置中。</div>
+                </div>
+                <div class="ai-btns">
+                  <button class="btn btn-sm" onclick="copyText(state.mcp_config, '已复制 MCP 配置')">复制配置</button>
+                  <button class="btn btn-sm" onclick="copyText(buildMCPCmd(), '已复制启动命令')">复制命令</button>
+                </div>
+              </div>
+              <div id="mcpCmdBox" class="ai-code"></div>
+              <pre id="mcpConfigBox" class="code-box"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact AI handoff strip below controller card -->
+      <div class="card">
+        <div class="card-title" style="margin-bottom:10px">
+          <span>AI 接管</span>
+          <span style="font-size:12px;font-weight:500;color:var(--muted)">复制后发送给已接入 AgentRelay MCP 的 AI 客户端</span>
+        </div>
+        <div class="ai-cards">
+          <div class="ai-item">
+            <div class="ai-head">
+              <div>
+                <div class="ai-title">交给 AI 配置</div>
+                <div class="ai-sub">首次使用复制以下指令发送给 AI 客户端，由其将 AgentRelay 写入自身的 MCP 配置。</div>
+              </div>
+              <div class="ai-btns">
+                <button class="btn btn-sm" onclick="copyText(buildAIPrompt(), '已复制配置指令')">复制指令</button>
+                <button class="btn btn-sm" onclick="copyText(state.mcp_config, '已复制 JSON 配置')">复制配置</button>
+                <button class="btn btn-sm" onclick="copyText(buildMCPCmd(), '已复制命令')">复制命令</button>
+              </div>
+            </div>
+            <div id="aiPromptStrip" class="ai-code"></div>
+          </div>
+          <div class="ai-item">
+            <div class="ai-head">
+              <div>
+                <div class="ai-title">让 AI 接管目标机</div>
+                <div class="ai-sub">自动带入上方填写的识别码与验证码（未填写时保留占位符）。</div>
+              </div>
+              <button class="btn btn-primary btn-sm" onclick="copyText(buildAITakeoverPrompt(), '已复制接管指令')">复制接管指令</button>
+            </div>
+            <div id="aiTakeoverBox" class="ai-code"></div>
           </div>
         </div>
       </div>
@@ -820,17 +889,20 @@
       if (mID && mCode) {
         distributeFrom(0, mID[1]);
         distributeFrom(3, mCode[1]);
+        refreshAIPrompts();
         return true;
       }
       if (fallbackStartIdx < 3) {
         const digits = txt.replace(/\D/g, '');
         if (!digits) return false;
         distributeFrom(digits.length >= 7 ? 0 : fallbackStartIdx, digits);
+        refreshAIPrompts();
         return true;
       } else {
         const code = txt.toUpperCase().replace(/[^A-Z0-9]/g, '');
         if (!code) return false;
         distributeFrom(code.length >= 5 ? 3 : fallbackStartIdx, code);
+        refreshAIPrompts();
         return true;
       }
     }
@@ -985,6 +1057,7 @@
       }
 
       document.getElementById('mcpConfigBox').textContent = next.mcp_config || '';
+      refreshAIPrompts();
 
       const cc = next.controller || {};
       const badge = document.getElementById('ctrlBadge');
@@ -1150,6 +1223,50 @@
       document.getElementById('codeSeg0').value = '';
       document.getElementById('codeSeg1').value = '';
       document.getElementById('codeSeg0').focus();
+    }
+
+    // ---- AI handoff prompt builders (Argus-style) ----
+    function buildMCPArgs() {
+      const s = state.settings || {};
+      const srv = (document.getElementById('ctrlServer').value || s.server || '').trim();
+      const args = ['mcp'];
+      if (srv) args.push('--server', srv);
+      if (s.insecure_tls) args.push('--insecure');
+      if (s.server_key) args.push('--server-key', s.server_key);
+      return args;
+    }
+
+    function buildMCPCmd() {
+      const exe = state.exe_path || 'AgentRelay.exe';
+      return `"${exe}" ${buildMCPArgs().join(' ')}`;
+    }
+
+    function buildAIPrompt() {
+      const exe = state.exe_path || 'AgentRelay.exe';
+      const argsStr = buildMCPArgs().join(' ');
+      return `请将 AgentRelay 添加为本机的 MCP 服务器（名称 agentrelay，传输方式 stdio，命令 \`${exe}\`，参数 \`${argsStr}\`），写入当前 AI 客户端的 MCP 配置，并说明如何重新加载使其生效。`;
+    }
+
+    function buildAITakeoverPrompt() {
+      const rawID = getPairID();
+      const rawCode = getPairCode();
+      const fmtID = rawID.length === 9 ? `${rawID.slice(0,3)} ${rawID.slice(3,6)} ${rawID.slice(6,9)}` : (rawID || '<识别码>');
+      const fmtCode = rawCode.length === 8 ? `${rawCode.slice(0,4)}-${rawCode.slice(4,8)}` : (rawCode || '<验证码>');
+      return `请通过 agentrelay MCP 调用 remote_connect 连接目标机（识别码：${fmtID}，验证码：${fmtCode}），连接后先调用 remote_status 查看目标机信息并等待我的指令。`;
+    }
+
+    function refreshAIPrompts() {
+      const p = buildAIPrompt();
+      const c = buildMCPCmd();
+      const t = buildAITakeoverPrompt();
+      const e1 = document.getElementById('aiPromptBox');
+      const e2 = document.getElementById('aiPromptStrip');
+      const e3 = document.getElementById('mcpCmdBox');
+      const e4 = document.getElementById('aiTakeoverBox');
+      if (e1) e1.textContent = p;
+      if (e2) e2.textContent = p;
+      if (e3) e3.textContent = c;
+      if (e4) e4.textContent = t;
     }
 
     async function refreshCode() {
