@@ -110,6 +110,7 @@ type App struct {
 	shutdownOnce sync.Once
 	exitTimer    *time.Timer
 	noAutoExit   bool
+	nativeMode   bool
 }
 
 // Options configures GUI runtime behavior.
@@ -168,13 +169,34 @@ func (a *App) Run(ctx context.Context, opts Options) error {
 		}
 	}
 
-	if !opts.NoOpen {
-		go openAppWindow(url)
-	}
+	// Ensure OS signals trigger clean shutdown even when WebView2 owns the main thread.
+	go func() {
+		select {
+		case <-ctx.Done():
+			a.requestShutdown()
+		case <-a.shutdownCh:
+		}
+	}()
 
-	select {
-	case <-ctx.Done():
-	case <-a.shutdownCh:
+	if !opts.NoOpen {
+		a.mu.Lock()
+		a.nativeMode = true
+		a.mu.Unlock()
+		usedNative := runNativeWindow(url, a.shutdownCh, a.requestShutdown)
+		if !usedNative {
+			a.mu.Lock()
+			a.nativeMode = false
+			a.mu.Unlock()
+			select {
+			case <-ctx.Done():
+			case <-a.shutdownCh:
+			}
+		}
+	} else {
+		select {
+		case <-ctx.Done():
+		case <-a.shutdownCh:
+		}
 	}
 
 	a.stopAgent()
@@ -764,7 +786,7 @@ func (a *App) handleSSE(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		delete(a.sseClients, ch)
 		a.activeSSE--
-		if a.activeSSE == 0 && !a.noAutoExit && !a.settings.KeepBackground && !a.shuttingDown {
+		if a.activeSSE == 0 && !a.nativeMode && !a.noAutoExit && !a.settings.KeepBackground && !a.shuttingDown {
 			a.exitTimer = time.AfterFunc(12*time.Second, func() {
 				a.mu.Lock()
 				shouldExit := a.activeSSE == 0 && !a.settings.KeepBackground && !a.shuttingDown

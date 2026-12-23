@@ -6,22 +6,296 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"syscall"
+	"unsafe"
+
+	"github.com/wailsapp/go-webview2/pkg/edge"
 )
 
-func openAppWindow(url string) {
+var (
+	shell32                              = syscall.NewLazyDLL("shell32.dll")
+	user32                               = syscall.NewLazyDLL("user32.dll")
+	kernel32                             = syscall.NewLazyDLL("kernel32.dll")
+	procSetCurrentProcessExplicitAppUMID = shell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
+	procSetProcessDpiAwarenessContext    = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware               = user32.NewProc("SetProcessDPIAware")
+	procGetModuleHandleW                 = kernel32.NewProc("GetModuleHandleW")
+	procRegisterClassExW                 = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW                  = user32.NewProc("CreateWindowExW")
+	procShowWindow                       = user32.NewProc("ShowWindow")
+	procUpdateWindow                     = user32.NewProc("UpdateWindow")
+	procGetMessageW                      = user32.NewProc("GetMessageW")
+	procTranslateMessage                 = user32.NewProc("TranslateMessage")
+	procDispatchMessageW                 = user32.NewProc("DispatchMessageW")
+	procDefWindowProcW                   = user32.NewProc("DefWindowProcW")
+	procPostQuitMessage                  = user32.NewProc("PostQuitMessage")
+	procPostMessageW                     = user32.NewProc("PostMessageW")
+	procDestroyWindow                    = user32.NewProc("DestroyWindow")
+	procLoadImageW                       = user32.NewProc("LoadImageW")
+	procLoadCursorW                      = user32.NewProc("LoadCursorW")
+	procGetSystemMetrics                 = user32.NewProc("GetSystemMetrics")
+	procGetDpiForWindow                  = user32.NewProc("GetDpiForWindow")
+	procMoveWindow                       = user32.NewProc("MoveWindow")
+)
+
+const (
+	dpiAwarenessPerMonitorV2 = ^uintptr(3)
+	wsOverlappedWindow       = 0x00CF0000
+	swShow                   = 5
+	smCxScreen               = 0
+	smCyScreen               = 1
+	imageIcon                = 1
+	lrDefaultSize            = 0x00000040
+	lrShared                 = 0x00008000
+	idcArrow                 = 32512
+	colorWindow              = 5
+
+	wmDestroy       = 0x0002
+	wmSize          = 0x0005
+	wmClose         = 0x0010
+	wmGetMinMaxInfo = 0x0024
+)
+
+type wndClassExW struct {
+	cbSize        uint32
+	style         uint32
+	lpfnWndProc   uintptr
+	cbClsExtra    int32
+	cbWndExtra    int32
+	hInstance     uintptr
+	hIcon         uintptr
+	hCursor       uintptr
+	hbrBackground uintptr
+	lpszMenuName  *uint16
+	lpszClassName *uint16
+	hIconSm       uintptr
+}
+
+type point struct {
+	x, y int32
+}
+
+type msg struct {
+	hwnd    uintptr
+	message uint32
+	wParam  uintptr
+	lParam  uintptr
+	time    uint32
+	pt      point
+}
+
+type minMaxInfo struct {
+	ptReserved     point
+	ptMaxSize      point
+	ptMaxPosition  point
+	ptMinTrackSize point
+	ptMaxTrackSize point
+}
+
+var (
+	winMu       sync.Mutex
+	activeChrom *edge.Chromium
+	activeHwnd  uintptr
+)
+
+func initNativeProcessIdentity() {
+	if appID, err := syscall.UTF16PtrFromString("AgentRelay.Desktop"); err == nil {
+		_, _, _ = procSetCurrentProcessExplicitAppUMID.Call(uintptr(unsafe.Pointer(appID)))
+	}
+	if procSetProcessDpiAwarenessContext.Find() == nil {
+		_, _, _ = procSetProcessDpiAwarenessContext.Call(dpiAwarenessPerMonitorV2)
+	} else if procSetProcessDPIAware.Find() == nil {
+		_, _, _ = procSetProcessDPIAware.Call()
+	}
+}
+
+func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+	switch message {
+	case wmSize:
+		winMu.Lock()
+		ch := activeChrom
+		winMu.Unlock()
+		if ch != nil {
+			ch.Resize()
+		}
+		return 0
+	case wmGetMinMaxInfo:
+		mmi := (*minMaxInfo)(unsafe.Pointer(lParam))
+		scale := uintptr(96)
+		if procGetDpiForWindow.Find() == nil && hwnd != 0 {
+			if d, _, _ := procGetDpiForWindow.Call(hwnd); d > 0 {
+				scale = d
+			}
+		}
+		mmi.ptMinTrackSize.x = int32(760 * scale / 96)
+		mmi.ptMinTrackSize.y = int32(560 * scale / 96)
+		return 0
+	case wmClose:
+		winMu.Lock()
+		ch := activeChrom
+		winMu.Unlock()
+		if ch != nil {
+			ch.ShuttingDown()
+		}
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return 0
+	case wmDestroy:
+		_, _, _ = procPostQuitMessage.Call(0)
+		return 0
+	}
+	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(message), wParam, lParam)
+	return ret
+}
+
+// runNativeWindow hosts the UI inside a standalone native Win32 + pure-Go WebView2 window.
+// Avoids reflective DLL loaders so security software stays happy.
+func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) bool {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	initNativeProcessIdentity()
+
+	hinst, _, _ := procGetModuleHandleW.Call(0)
+	className, _ := syscall.UTF16PtrFromString("AgentRelayMainWindow")
+	title, _ := syscall.UTF16PtrFromString("AgentRelay")
+
+	// Load embedded multi-size icon (RT_GROUP_ICON id 1 from rsrc_windows_amd64.syso).
+	hicon, _, _ := procLoadImageW.Call(hinst, 1, imageIcon, 0, 0, lrDefaultSize|lrShared)
+	if hicon == 0 {
+		hicon, _, _ = procLoadImageW.Call(0, idcArrow, imageIcon, 0, 0, lrShared)
+	}
+	hcursor, _, _ := procLoadCursorW.Call(0, idcArrow)
+
+	wc := wndClassExW{
+		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		lpfnWndProc:   syscall.NewCallback(wndProc),
+		hInstance:     hinst,
+		hIcon:         hicon,
+		hCursor:       hcursor,
+		hbrBackground: colorWindow + 1,
+		lpszClassName: className,
+		hIconSm:       hicon,
+	}
+	_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+
+	const (
+		winW = int32(1040)
+		winH = int32(740)
+	)
+	scrW, _, _ := procGetSystemMetrics.Call(smCxScreen)
+	scrH, _, _ := procGetSystemMetrics.Call(smCyScreen)
+	posX := (int32(scrW) - winW) / 2
+	posY := (int32(scrH) - winH) / 2
+	if posX < 0 {
+		posX = 40
+	}
+	if posY < 0 {
+		posY = 40
+	}
+
+	hwnd, _, _ := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(className)),
+		uintptr(unsafe.Pointer(title)),
+		wsOverlappedWindow,
+		uintptr(posX), uintptr(posY), uintptr(winW), uintptr(winH),
+		0, 0, hinst, 0,
+	)
+	if hwnd == 0 {
+		openFallbackBrowser(url)
+		return false
+	}
+
+	dataPath := ""
+	if localAppData := os.Getenv("LocalAppData"); localAppData != "" {
+		dataPath = filepath.Join(localAppData, "AgentRelay", "WebView2")
+		_ = os.MkdirAll(dataPath, 0o700)
+	}
+
+	chrom := edge.NewChromium()
+	chrom.DataPath = dataPath
+	chrom.SetPermission(edge.CoreWebView2PermissionKindClipboardRead, edge.CoreWebView2PermissionStateAllow)
+	chrom.SetErrorCallback(func(error) {})
+
+	winMu.Lock()
+	activeChrom = chrom
+	activeHwnd = hwnd
+	winMu.Unlock()
+	defer func() {
+		winMu.Lock()
+		activeChrom = nil
+		activeHwnd = 0
+		winMu.Unlock()
+	}()
+
+	if !chrom.Embed(hwnd) {
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		openFallbackBrowser(url)
+		return false
+	}
+
+	// Scale initial window nicely for high-DPI monitors.
+	if procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d > 96 {
+			sw := int32(uintptr(winW) * d / 96)
+			sh := int32(uintptr(winH) * d / 96)
+			if sw > int32(scrW)-40 {
+				sw = int32(scrW) - 40
+			}
+			if sh > int32(scrH)-40 {
+				sh = int32(scrH) - 40
+			}
+			sx := (int32(scrW) - sw) / 2
+			sy := (int32(scrH) - sh) / 2
+			_, _, _ = procMoveWindow.Call(hwnd, uintptr(sx), uintptr(sy), uintptr(sw), uintptr(sh), 1)
+		}
+	}
+
+	chrom.Resize()
+	chrom.Navigate(url)
+	_, _, _ = procShowWindow.Call(hwnd, swShow)
+	_, _, _ = procUpdateWindow.Call(hwnd)
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-shutdownCh:
+			_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+		case <-done:
+		}
+	}()
+
+	var m msg
+	for {
+		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(r) <= 0 {
+			break
+		}
+		_, _, _ = procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+	}
+
+	if onClose != nil {
+		onClose()
+	}
+	return true
+}
+
+func openFallbackBrowser(url string) {
 	candidates := []string{
 		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
 		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe"),
 		filepath.Join(os.Getenv("ProgramFiles"), "Google", "Chrome", "Application", "chrome.exe"),
-		filepath.Join(os.Getenv("LocalAppData"), "Google", "Chrome", "Application", "chrome.exe"),
 	}
 	for _, bin := range candidates {
 		if bin == "" {
 			continue
 		}
 		if _, err := os.Stat(bin); err == nil {
-			cmd := exec.Command(bin, "--app="+url, "--window-size=1000,700", "--disable-features=Translate")
+			cmd := exec.Command(bin, "--app="+url, "--window-size=1040,740")
 			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 			if err := cmd.Start(); err == nil {
 				return

@@ -323,7 +323,6 @@
             <label class="toggle"><input id="setReadOnly" type="checkbox" /> 只读模式（禁止执行命令与写入/删除）</label>
             <label class="toggle"><input id="setConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="setInsecure" type="checkbox" /> 信任自签 TLS 证书</label>
-            <label class="toggle"><input id="setBackground" type="checkbox" /> 关闭窗口后保持后台运行</label>
           </div>
           <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px">
             <button class="btn btn-primary" onclick="saveSettings()">保存并应用</button>
@@ -579,7 +578,6 @@
         document.getElementById('setReadOnly').checked = !!s.read_only;
         document.getElementById('setConfirm').checked = !!s.require_confirm;
         document.getElementById('setInsecure').checked = !!s.insecure_tls;
-        document.getElementById('setBackground').checked = !!s.keep_background;
         if (!document.getElementById('ctrlServer').value) {
           document.getElementById('ctrlServer').value = s.server || '';
         }
@@ -629,7 +627,6 @@
         read_only: document.getElementById('setReadOnly').checked,
         require_confirm: document.getElementById('setConfirm').checked,
         insecure_tls: document.getElementById('setInsecure').checked,
-        keep_background: document.getElementById('setBackground').checked,
       };
       try {
         render(await api('/api/agent/settings', { method: 'POST', json: payload }));

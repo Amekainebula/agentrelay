@@ -12,7 +12,7 @@
 
 ## 核心特性
 
-- **单文件统一应用 (`AgentRelay.exe`)**：内嵌图标、图形界面（独立 `--app` 窗口、无黑框）、命令行 CLI 与 stdio **MCP Server**。
+- **单文件统一应用 (`AgentRelay.exe`)**：内嵌图标、**原生独立 WebView2 桌面窗口**（纯 Go 零 CGO、无需外部 DLL、独立任务栏图标与标题栏、不打开浏览器）、命令行 CLI 与 stdio **MCP Server**。
 - **开箱可配、无硬编码地址**：首次打开界面直接填写你自己的中继服务器地址（保存在 `%APPDATA%\AgentRelay\settings.json`），远程控制页也可按次切换不同中继服务器。
 - **命令执行**：支持 `pwsh` / `powershell` / `cmd` / `bash` / `sh`，UTF-8 输出、超时控制、取消任务与进程树清理。
 - **文件读写与传输**：浏览目录、查看/编辑文本、原子写入/追加、创建目录、删除、分块上传下载（256 KiB 分块 + SHA-256 校验）。
@@ -146,4 +146,4 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 
 ## 开源协议
 
-[MIT License](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）—— 基于 MIT 条款，额外排除了 Anthropic / Claude 相关主体与用途（属于 source-available 自定义许可，非 OSI 标准开源协议）。
