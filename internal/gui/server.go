@@ -1265,6 +1265,37 @@ func (a *App) handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	mux.HandleFunc("/api/ctrl/download/dir", api(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		p := strings.TrimSpace(body.Path)
+		if p != "" {
+			info, err := os.Stat(p)
+			if err != nil || !info.IsDir() {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "下载目录不存在或不是文件夹"})
+				return
+			}
+		}
+		a.mu.Lock()
+		next := a.settings
+		next.DownloadDir = p
+		if err := saveSettings(next); err != nil {
+			a.mu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		a.settings = next
+		eff := next.effectiveDownloadDir()
+		a.mu.Unlock()
+		a.broadcastState()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "download_dir": eff})
+	}))
+
 	mux.HandleFunc("/api/ctrl/download", api(func(w http.ResponseWriter, r *http.Request) {
 		remotePath := strings.TrimSpace(r.URL.Query().Get("path"))
 		if remotePath == "" {

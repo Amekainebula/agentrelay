@@ -916,9 +916,14 @@
                 <span id="downloadSummaryBadge" class="badge badge-muted">暂无任务</span>
               </div>
               <div class="file-section-actions">
+                <button class="btn btn-sm" onclick="pickDownloadDir()">选择目录…</button>
                 <button class="btn btn-sm" onclick="openDownloadDir()">打开下载目录</button>
                 <button id="btnClearDownloads" class="btn btn-sm hidden" onclick="clearFinishedDownloads()">清空已完成</button>
               </div>
+            </div>
+            <div class="audit-path-row" style="margin-top:-2px">
+              <span>保存到：</span>
+              <code id="downloadDirText">-</code>
             </div>
             <div id="downloadEmptyHint" style="font-size:12px;color:var(--muted)">在上方点击文件「下载」或右键文件夹选择「下载文件夹…」，任务会在这里显示进度与速度</div>
             <div id="downloadList" class="upload-list hidden"></div>
@@ -1583,6 +1588,12 @@
       }
       const auditPathEl = document.getElementById('auditLogPathText');
       if (auditPathEl) auditPathEl.textContent = next.audit_log_path || '-';
+      const dlDirEl = document.getElementById('downloadDirText');
+      if (dlDirEl) dlDirEl.textContent = next.download_dir || '-';
+      const setDlEl = document.getElementById('setDownloadDir');
+      if (setDlEl && document.activeElement !== setDlEl && next.settings) {
+        setDlEl.value = next.settings.download_dir || '';
+      }
       const openLogBtn = document.getElementById('btnOpenLogDir');
       if (openLogBtn) openLogBtn.classList.toggle('hidden', !next.audit_log_path);
 
@@ -2584,6 +2595,23 @@
       const dir = (state.download_dir || '').trim();
       if (!dir) return toast('未配置下载目录', true);
       openLocalDir(dir);
+    }
+
+    async function pickDownloadDir() {
+      try {
+        const picked = await api('/api/dialog/pick-folder?title=' + encodeURIComponent('选择本机下载保存目录'));
+        if (!picked.path) return;
+        const res = await api('/api/ctrl/download/dir', { method: 'POST', json: { path: picked.path } });
+        state.download_dir = res.download_dir;
+        if (state.settings) state.settings.download_dir = picked.path;
+        const dlDirEl = document.getElementById('downloadDirText');
+        if (dlDirEl) dlDirEl.textContent = res.download_dir || picked.path;
+        const setDlEl = document.getElementById('setDownloadDir');
+        if (setDlEl) setDlEl.value = picked.path;
+        toast('下载目录已更新');
+      } catch (e) {
+        toast(e.message, true);
+      }
     }
 
     function downloadFile(p, knownSize) {
