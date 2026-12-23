@@ -135,16 +135,39 @@
     .toggle input { width: 15px; height: 15px; accent-color: var(--accent); }
 
     /* Logs */
+    .log-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+    .chip {
+      border: 1px solid var(--border); background: var(--surface-soft); color: var(--muted);
+      padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .chip.active { background: var(--navy); border-color: var(--navy); color: #fff; }
+    .log-search { width: 170px !important; padding: 4px 9px !important; font-size: 12px !important; }
+    .log-wrap { position: relative; }
     .log-box {
       font-family: var(--mono); font-size: 12px; background: #0f172a; color: #e2e8f0;
-      border-radius: 10px; padding: 12px; height: 220px; overflow-y: auto; line-height: 1.65;
+      border-radius: 10px; padding: 12px; height: 240px; overflow-y: auto; line-height: 1.65;
     }
-    .log-row { display: flex; gap: 8px; align-items: baseline; }
+    .log-row { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; word-break: break-word; }
+    .log-row:hover { background: rgba(255,255,255,.04); border-radius: 4px; }
     .log-time { color: #64748b; flex-shrink: 0; }
     .log-kind { font-weight: 700; min-width: 68px; flex-shrink: 0; color: #38bdf8; }
     .log-kind.SAFE { color: #f87171; }
     .log-kind.WRITE, .log-kind.UPLOAD, .log-kind.MKDIR { color: #34d399; }
     .log-kind.DELETE { color: #fb923c; }
+    .log-kind.INFO { color: #94a3b8; }
+    .jump-bottom {
+      position: absolute; right: 14px; bottom: 12px; background: #0ea5e9; color: #fff;
+      border: 0; border-radius: 999px; padding: 4px 12px; font-size: 11.5px; font-weight: 600;
+      cursor: pointer; box-shadow: 0 4px 12px rgba(14,165,233,.4);
+    }
+
+    /* Disconnect alert */
+    .disconnect-banner {
+      max-width: 960px; margin: 0 auto 14px;
+      background: #fef2f2; border: 1.5px solid #ef4444; border-radius: 12px;
+      padding: 13px 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      box-shadow: 0 4px 14px rgba(239,68,68,.12);
+    }
 
     /* Remote Control */
     .pair-bar { display: grid; grid-template-columns: 1.1fr 1fr auto; gap: 10px; align-items: end; }
@@ -156,11 +179,30 @@
     .subtabs button.active { background: #0f172a; color: #fff; }
     .term-out {
       font-family: var(--mono); font-size: 12.5px; background: #0f172a; color: #e2e8f0;
-      border-radius: 10px; padding: 12px; min-height: 210px; max-height: 360px; overflow-y: auto;
-      white-space: pre-wrap; word-break: break-word; line-height: 1.55;
+      border-radius: 10px; padding: 12px; min-height: 230px; max-height: 390px; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 12px;
     }
+    .term-empty { color: #64748b; padding: 8px 2px; }
+    .term-entry { border-left: 3px solid #38bdf8; padding-left: 10px; }
+    .term-entry.err { border-left-color: #f87171; }
+    .term-entry.pending { border-left-color: #fbbf24; }
+    .term-cmd { color: #5eead4; font-weight: 700; display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; white-space: pre-wrap; word-break: break-word; }
+    .term-cmd button { background: rgba(255,255,255,.1); border: 0; color: #cbd5e1; border-radius: 4px; font-size: 11px; padding: 1px 7px; cursor: pointer; flex-shrink: 0; height: 20px; }
+    .term-cmd button:hover { background: rgba(255,255,255,.22); color: #fff; }
+    .term-body { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
     .term-err { color: #fda4af; }
-    .term-meta { color: #94a3b8; font-size: 11px; margin-top: 8px; }
+    .term-meta { color: #94a3b8; font-size: 11px; margin-top: 5px; }
+    .cmd-composer { display: flex; gap: 8px; align-items: flex-end; margin-bottom: 8px; }
+    .cmd-composer textarea {
+      flex: 1; font-family: var(--mono); font-size: 13px; min-height: 38px; max-height: 130px;
+      resize: none; line-height: 1.45; overflow-y: auto;
+    }
+    .cmd-hints { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; font-size: 11.5px; color: var(--muted); }
+    .quick-cmd {
+      font-family: var(--mono); font-size: 11px; background: #f1f5f9; border: 1px solid var(--border);
+      color: var(--text); padding: 2px 8px; border-radius: 6px; cursor: pointer;
+    }
+    .quick-cmd:hover { border-color: var(--accent); color: var(--accent-dark); }
     .file-bar { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
     .file-bar input { flex: 1; min-width: 220px; font-family: var(--mono); }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -227,6 +269,17 @@
   </header>
 
   <main>
+    <div id="disconnectBanner" class="disconnect-banner hidden">
+      <div>
+        <strong style="color:#b91c1c">已解除远程控制</strong>
+        <div id="disconnectText" style="font-size:13px;color:#7f1d1d;margin-top:2px"></div>
+      </div>
+      <div style="display:flex;gap:8px;flex-shrink:0">
+        <button class="btn btn-primary btn-sm" onclick="focusReconnect()">重新连接</button>
+        <button class="btn btn-sm" onclick="clearDisconnectNotice()">知道了</button>
+      </div>
+    </div>
+
     <!-- AGENT TAB -->
     <section id="tabAgent" class="container">
       <div id="setupBanner" class="confirm-box hidden" style="background:#f0f9ff;border-color:#0ea5e9">
@@ -280,8 +333,23 @@
           <span>实时操作日志</span>
           <span id="pairedBadge" class="badge badge-muted">等待主控连接</span>
         </div>
-        <div id="logBox" class="log-box">
-          <div class="log-row"><span class="log-time">--:--:--</span><span class="log-kind">INFO</span><span>等待远程操作记录...</span></div>
+        <div class="log-toolbar">
+          <button class="chip active" data-filter="ALL" onclick="setLogFilter('ALL')">全部</button>
+          <button class="chip" data-filter="EXEC" onclick="setLogFilter('EXEC')">命令</button>
+          <button class="chip" data-filter="FILE" onclick="setLogFilter('FILE')">文件</button>
+          <button class="chip" data-filter="SAFE" onclick="setLogFilter('SAFE')">安全</button>
+          <button class="chip" data-filter="INFO" onclick="setLogFilter('INFO')">系统</button>
+          <input id="logSearch" class="log-search" type="text" placeholder="搜索日志..." oninput="renderLogs(true)" />
+          <div style="margin-left:auto;display:flex;gap:6px">
+            <button class="btn btn-sm" onclick="copyAllLogs()">复制</button>
+            <button class="btn btn-sm" onclick="clearLogView()">清空</button>
+          </div>
+        </div>
+        <div class="log-wrap">
+          <div id="logBox" class="log-box">
+            <div class="log-row"><span class="log-time">--:--:--</span><span class="log-kind INFO">INFO</span><span>等待远程操作记录...</span></div>
+          </div>
+          <button id="logJumpBtn" class="jump-bottom hidden" onclick="scrollLogsBottom()">↓ 最新日志</button>
         </div>
       </div>
 
@@ -368,7 +436,7 @@
 
         <!-- EXEC SUBTAB -->
         <div id="subExec">
-          <div class="form-grid" style="margin-bottom:10px;grid-template-columns:160px 1fr 110px">
+          <div class="form-grid" style="margin-bottom:10px;grid-template-columns:150px 1fr 100px">
             <div class="field">
               <label>Shell</label>
               <select id="execShell">
@@ -377,6 +445,7 @@
                 <option value="powershell">powershell</option>
                 <option value="cmd">cmd</option>
                 <option value="bash">bash</option>
+                <option value="sh">sh</option>
               </select>
             </div>
             <div class="field">
@@ -388,12 +457,21 @@
               <input id="execTimeout" type="number" value="30" min="1" max="300" />
             </div>
           </div>
-          <div style="display:flex;gap:8px;margin-bottom:10px">
-            <input id="execCmd" type="text" style="font-family:var(--mono)" placeholder="输入命令，按 Ctrl+Enter 或回车运行，例如 whoami" onkeydown="if(event.key==='Enter') runExec()" />
-            <button class="btn btn-primary" onclick="runExec()">运行</button>
+          <div class="cmd-composer">
+            <textarea id="execCmd" rows="1" placeholder="输入命令（Enter 运行 / Shift+Enter 换行 / ↑↓ 翻阅历史）" oninput="autoGrow(this)" onkeydown="handleCmdKey(event)"></textarea>
+            <button id="btnExecRun" class="btn btn-primary" onclick="runExec()">运行</button>
+            <button id="btnExecCancel" class="btn btn-danger hidden" onclick="cancelExec()">取消</button>
           </div>
-          <div id="execOut" class="term-out">连接目标机后，在此运行远程命令...</div>
-          <div id="execMeta" class="term-meta"></div>
+          <div class="cmd-hints">
+            <span id="quickCmds" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center"></span>
+            <span style="margin-left:auto;display:flex;gap:6px">
+              <button class="btn btn-sm" onclick="copyTranscript()">复制输出</button>
+              <button class="btn btn-sm" onclick="clearTranscript()">清空输出</button>
+            </span>
+          </div>
+          <div id="execOut" class="term-out">
+            <div class="term-empty">连接目标机后，在此输入命令运行（会保留本次会话的命令记录）...</div>
+          </div>
         </div>
 
         <!-- FILES SUBTAB -->
@@ -461,6 +539,25 @@
     let settingsLoaded = false;
     let currentDir = '';
     let editingPath = '';
+
+    // Smart log viewer state
+    let logFilter = 'ALL';
+    let clearedLogCount = 0;
+    let lastLogKey = '';
+    let allRawLogs = [];
+
+    // Disconnect notice dedupe
+    let lastNoticeKey = '';
+    let wasCtrlConnected = false;
+
+    // Terminal transcript & command history
+    const HIST_KEY = 'agentrelay_cmd_history_v1';
+    let cmdHistory = [];
+    try { cmdHistory = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { cmdHistory = []; }
+    let histIdx = -1;
+    let histDraft = '';
+    let execBusy = false;
+    let transcript = [];
 
     function toast(msg, isErr) {
       const el = document.getElementById('toast');
@@ -558,14 +655,9 @@
         cb.classList.add('hidden');
       }
 
-      const logBox = document.getElementById('logBox');
-      const logs = a.logs || [];
-      if (logs.length) {
-        logBox.innerHTML = logs.map(l =>
-          `<div class="log-row"><span class="log-time">${esc(l.time)}</span><span class="log-kind ${esc(l.kind)}">${esc(l.kind)}</span><span>${esc(l.message)}</span></div>`
-        ).join('');
-        logBox.scrollTop = logBox.scrollHeight;
-      }
+      allRawLogs = a.logs || [];
+      if (allRawLogs.length < clearedLogCount) clearedLogCount = 0;
+      renderLogs(false);
 
       if (!settingsLoaded && next.settings) {
         settingsLoaded = true;
@@ -589,14 +681,125 @@
       const badge = document.getElementById('ctrlBadge');
       document.getElementById('btnCtrlConnect').classList.toggle('hidden', !!cc.connected);
       document.getElementById('btnCtrlDisconnect').classList.toggle('hidden', !cc.connected);
+      document.getElementById('btnExecRun').disabled = !cc.connected || execBusy;
+
+      // Disconnect notice banner + instant toast
+      const db = document.getElementById('disconnectBanner');
+      if (!cc.connected && cc.notice) {
+        const n = cc.notice;
+        const who = n.target ? `${n.target}${n.device_id ? ' (' + n.device_id + ')' : ''}` : (n.device_id || '目标机');
+        document.getElementById('disconnectText').textContent = `${who} — ${n.reason} (${n.time})`;
+        db.classList.remove('hidden');
+        const nk = `${n.time}|${n.reason}|${n.device_id}`;
+        if (nk !== lastNoticeKey) {
+          lastNoticeKey = nk;
+          toast(`已解除控制：${n.reason}`, true);
+          if (execBusy) {
+            execBusy = false;
+            document.getElementById('btnExecCancel').classList.add('hidden');
+          }
+        }
+      } else {
+        db.classList.add('hidden');
+      }
+
       if (cc.connected && cc.target) {
+        wasCtrlConnected = true;
         badge.className = 'badge badge-ok';
         badge.textContent = `已连接: ${cc.target.hostname} (${cc.target.os}/${cc.target.arch})`;
+        renderQuickCmds(cc.target.os);
       } else {
+        wasCtrlConnected = false;
         badge.className = 'badge badge-muted';
-        badge.textContent = '未连接';
+        badge.textContent = cc.notice ? '已解除控制' : '未连接';
         document.getElementById('ctrlSysInfo').classList.add('hidden');
+        renderQuickCmds('');
       }
+    }
+
+    // ---- Smart log viewer ----
+    function isLogMatch(entry) {
+      if (logFilter === 'EXEC' && entry.kind !== 'EXEC') return false;
+      if (logFilter === 'FILE' && !['READ','WRITE','UPLOAD','DOWNLOAD','DELETE','MKDIR'].includes(entry.kind)) return false;
+      if (logFilter === 'SAFE' && entry.kind !== 'SAFE') return false;
+      if (logFilter === 'INFO' && entry.kind !== 'INFO') return false;
+      const q = (document.getElementById('logSearch').value || '').trim().toLowerCase();
+      if (q && !(entry.message || '').toLowerCase().includes(q) && !(entry.kind || '').toLowerCase().includes(q)) return false;
+      return true;
+    }
+
+    function setLogFilter(f) {
+      logFilter = f;
+      document.querySelectorAll('.log-toolbar .chip').forEach(el => {
+        el.classList.toggle('active', el.getAttribute('data-filter') === f);
+      });
+      renderLogs(true);
+    }
+
+    function getVisibleLogs() {
+      return allRawLogs.slice(clearedLogCount).filter(isLogMatch);
+    }
+
+    function renderLogs(force) {
+      const box = document.getElementById('logBox');
+      const jump = document.getElementById('logJumpBtn');
+      const visible = getVisibleLogs();
+      const q = (document.getElementById('logSearch').value || '').trim();
+      const key = `${logFilter}|${clearedLogCount}|${q}|${visible.length}|${visible.length ? visible[visible.length - 1].time + visible[visible.length - 1].message : ''}`;
+      if (!force && key === lastLogKey) return;
+      lastLogKey = key;
+
+      const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 48;
+      if (!visible.length) {
+        box.innerHTML = '<div class="log-row"><span class="log-time">--:--:--</span><span class="log-kind INFO">INFO</span><span>暂无匹配日志</span></div>';
+        jump.classList.add('hidden');
+        return;
+      }
+      box.innerHTML = visible.map(l =>
+        `<div class="log-row"><span class="log-time">${esc(l.time)}</span><span class="log-kind ${esc(l.kind)}">${esc(l.kind)}</span><span>${esc(l.message)}</span></div>`
+      ).join('');
+      if (nearBottom || force) {
+        box.scrollTop = box.scrollHeight;
+        jump.classList.add('hidden');
+      } else {
+        jump.classList.remove('hidden');
+      }
+    }
+
+    document.getElementById('logBox').addEventListener('scroll', function() {
+      const nearBottom = (this.scrollHeight - this.scrollTop - this.clientHeight) < 48;
+      if (nearBottom) document.getElementById('logJumpBtn').classList.add('hidden');
+    });
+
+    function scrollLogsBottom() {
+      const box = document.getElementById('logBox');
+      box.scrollTop = box.scrollHeight;
+      document.getElementById('logJumpBtn').classList.add('hidden');
+    }
+
+    function clearLogView() {
+      clearedLogCount = allRawLogs.length;
+      renderLogs(true);
+    }
+
+    function copyAllLogs() {
+      const visible = getVisibleLogs();
+      if (!visible.length) return toast('没有可复制的日志', true);
+      copyText(visible.map(l => `[${l.time}] [${l.kind}] ${l.message}`).join('\n'), `已复制 ${visible.length} 条日志`);
+    }
+
+    // ---- Disconnect notice helpers ----
+    async function clearDisconnectNotice() {
+      try { await api('/api/ctrl/notice/clear', { method: 'POST' }); } catch {}
+      document.getElementById('disconnectBanner').classList.add('hidden');
+    }
+
+    function focusReconnect() {
+      switchTab('ctrl');
+      clearDisconnectNotice();
+      const el = document.getElementById('ctrlCode');
+      el.value = '';
+      el.focus();
     }
 
     async function refreshCode() {
@@ -647,10 +850,13 @@
         const el = document.getElementById('ctrlSysInfo');
         el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${info.read_only ? ' | 只读' : ''}`;
         el.classList.remove('hidden');
+        document.getElementById('execCwd').placeholder = info.cwd ? `默认: ${info.cwd}` : '留空使用目标默认目录';
         currentDir = info.cwd || '';
         document.getElementById('filePath').value = currentDir;
+        lastNoticeKey = '';
         toast('配对连接成功');
         render(await api('/api/state'));
+        document.getElementById('execCmd').focus();
       } catch (e) {
         toast(e.message, true);
       } finally {
@@ -667,13 +873,137 @@
       } catch (e) { toast(e.message, true); }
     }
 
-    async function runExec() {
-      const cmd = document.getElementById('execCmd').value.trim();
+    // ---- Enhanced terminal & command history ----
+    function renderQuickCmds(osName) {
+      const box = document.getElementById('quickCmds');
+      if (!box) return;
+      const cmds = osName === 'windows'
+        ? ['whoami', 'Get-Location', 'Get-ChildItem', 'ipconfig']
+        : ['id', 'pwd', 'ls -la', 'uname -a'];
+      box.innerHTML = '<span>快捷命令:</span>' + cmds.map(c =>
+        `<button class="quick-cmd" onclick="fillAndFocusCmd(${jq(c)})">${esc(c)}</button>`
+      ).join('');
+    }
+    renderQuickCmds('');
+
+    function fillAndFocusCmd(cmd) {
+      const el = document.getElementById('execCmd');
+      el.value = cmd;
+      autoGrow(el);
+      el.focus();
+    }
+
+    function autoGrow(el) {
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 130) + 'px';
+    }
+
+    function handleCmdKey(e) {
+      const el = e.target;
+      if (e.key === 'Enter' && (e.ctrlKey || !e.shiftKey)) {
+        e.preventDefault();
+        runExec();
+        return;
+      }
+      // History navigation only when single-line or cursor on first/last line
+      if (e.key === 'ArrowUp' && el.selectionStart === 0 && !el.value.includes('\n')) {
+        if (!cmdHistory.length) return;
+        e.preventDefault();
+        if (histIdx === -1) histDraft = el.value;
+        if (histIdx < cmdHistory.length - 1) histIdx++;
+        el.value = cmdHistory[cmdHistory.length - 1 - histIdx];
+        autoGrow(el);
+        return;
+      }
+      if (e.key === 'ArrowDown' && el.selectionEnd === el.value.length && !el.value.includes('\n')) {
+        if (histIdx === -1) return;
+        e.preventDefault();
+        histIdx--;
+        el.value = histIdx === -1 ? histDraft : cmdHistory[cmdHistory.length - 1 - histIdx];
+        autoGrow(el);
+      }
+    }
+
+    function pushHistory(cmd) {
       if (!cmd) return;
+      if (cmdHistory[cmdHistory.length - 1] !== cmd) {
+        cmdHistory.push(cmd);
+        if (cmdHistory.length > 50) cmdHistory = cmdHistory.slice(-50);
+        try { localStorage.setItem(HIST_KEY, JSON.stringify(cmdHistory)); } catch {}
+      }
+      histIdx = -1;
+      histDraft = '';
+    }
+
+    function renderTranscript() {
       const out = document.getElementById('execOut');
-      const meta = document.getElementById('execMeta');
-      out.textContent = '执行中...';
-      meta.textContent = '';
+      if (!transcript.length) {
+        out.innerHTML = '<div class="term-empty">连接目标机后，在此输入命令运行（会保留本次会话的命令记录）...</div>';
+        return;
+      }
+      out.innerHTML = transcript.map((t, idx) => {
+        const cls = t.pending ? 'pending' : (t.isErr ? 'err' : '');
+        let body = '';
+        if (t.pending) {
+          body = '<div class="term-body" style="color:#fbbf24">正在执行...</div>';
+        } else {
+          const s = esc(t.stdout || '') + (t.stderr ? `<span class="term-err">${esc(t.stderr)}</span>` : '');
+          body = `<div class="term-body">${s || '<span style="color:#64748b">(无输出)</span>'}</div>`;
+        }
+        const meta = t.meta ? `<div class="term-meta">${esc(t.meta)}</div>` : '';
+        return `<div class="term-entry ${cls}">
+          <div class="term-cmd"><span>$ ${esc(t.cmd)}</span><button onclick="copyOneTranscript(${idx})">复制</button></div>
+          ${body}${meta}
+        </div>`;
+      }).join('');
+      out.scrollTop = out.scrollHeight;
+    }
+
+    function copyOneTranscript(idx) {
+      const t = transcript[idx];
+      if (!t) return;
+      copyText(`$ ${t.cmd}\n${t.stdout || ''}${t.stderr || ''}`.trimEnd(), '已复制该条输出');
+    }
+
+    function copyTranscript() {
+      if (!transcript.length) return toast('没有可复制的输出', true);
+      copyText(transcript.map(t => `$ ${t.cmd}\n${t.stdout || ''}${t.stderr || ''}`).join('\n\n').trimEnd(), '已复制全部输出');
+    }
+
+    function clearTranscript() {
+      transcript = [];
+      renderTranscript();
+    }
+
+    async function cancelExec() {
+      try {
+        await api('/api/ctrl/cancel', { method: 'POST' });
+        toast('已发送取消指令');
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function runExec() {
+      if (!state.controller.connected) return toast('请先连接目标机', true);
+      if (execBusy) return;
+      const el = document.getElementById('execCmd');
+      const cmd = el.value.trim();
+      if (!cmd) return;
+      pushHistory(cmd);
+      el.value = '';
+      autoGrow(el);
+
+      execBusy = true;
+      const btnRun = document.getElementById('btnExecRun');
+      const btnCancel = document.getElementById('btnExecCancel');
+      btnRun.disabled = true;
+      btnRun.textContent = '运行中...';
+      btnCancel.classList.remove('hidden');
+
+      const entry = { cmd, pending: true, stdout: '', stderr: '', isErr: false, meta: '' };
+      transcript.push(entry);
+      if (transcript.length > 40) transcript = transcript.slice(-40);
+      renderTranscript();
+
       try {
         const res = await api('/api/ctrl/exec', {
           method: 'POST',
@@ -684,13 +1014,23 @@
             timeout_sec: parseInt(document.getElementById('execTimeout').value, 10) || 30
           }
         });
-        let html = esc(res.stdout || '');
-        if (res.stderr) html += `<span class="term-err">${esc(res.stderr)}</span>`;
-        if (!html) html = '<span style="color:#64748b">(无输出)</span>';
-        out.innerHTML = html;
-        meta.textContent = `Shell: ${res.shell} | 目录: ${res.cwd} | 退出码: ${res.exit_code} | 耗时: ${res.duration_ms}ms${res.timed_out ? ' | 已超时' : ''}${res.truncated ? ' | 输出已截断' : ''}`;
+        entry.pending = false;
+        entry.stdout = res.stdout || '';
+        entry.stderr = res.stderr || '';
+        entry.isErr = res.exit_code !== 0 || !!res.timed_out || !!res.canceled;
+        entry.meta = `${res.shell} · ${res.cwd} · exit=${res.exit_code} · ${res.duration_ms}ms${res.timed_out ? ' · 已超时' : ''}${res.canceled ? ' · 已取消' : ''}${res.truncated ? ' · 输出已截断' : ''}`;
       } catch (e) {
-        out.innerHTML = `<span class="term-err">${esc(e.message)}</span>`;
+        entry.pending = false;
+        entry.stderr = e.message;
+        entry.isErr = true;
+        entry.meta = '执行失败';
+      } finally {
+        execBusy = false;
+        btnRun.disabled = !state.controller.connected;
+        btnRun.textContent = '运行';
+        btnCancel.classList.add('hidden');
+        renderTranscript();
+        el.focus();
       }
     }
 

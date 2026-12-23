@@ -3,6 +3,10 @@ dist/
 release/
 *.exe
 *.out
+*.apk
+*.jks
+*.keystore
+android/lib/
 
 # Secrets, keys, and certificates
 *.pem

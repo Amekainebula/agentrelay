@@ -25,15 +25,25 @@ import (
 
 // Client maintains a paired WebSocket session to a target agent through the relay.
 type Client struct {
-	mu      sync.Mutex
-	conn    *wsutil.Conn
-	done    chan struct{}
-	target  protocol.PairOKPayload
-	profile Profile
-	seq     atomic.Uint64
+	mu           sync.Mutex
+	conn         *wsutil.Conn
+	done         chan struct{}
+	target       protocol.PairOKPayload
+	profile      Profile
+	seq          atomic.Uint64
+	manualClose  bool
+	onDisconnect func(reason string)
 
 	pendMu  sync.Mutex
 	pending map[string]chan protocol.Envelope
+}
+
+// SetOnDisconnect registers a callback invoked when the remote session ends unexpectedly
+// (including when the target machine kicks or disconnects).
+func (c *Client) SetOnDisconnect(fn func(reason string)) {
+	c.mu.Lock()
+	c.onDisconnect = fn
+	c.mu.Unlock()
 }
 
 // New creates a new un-connected controller Client.
@@ -152,6 +162,7 @@ func (c *Client) Connect(ctx context.Context, p Profile) (protocol.PairOKPayload
 	c.conn = conn
 	c.done = done
 	c.target = target
+	c.manualClose = false
 	p.DeviceID = id
 	p.AccessCode = code
 	c.profile = p
@@ -175,11 +186,14 @@ func (c *Client) Target() protocol.PairOKPayload {
 	return c.target
 }
 
-// Close disconnects the current session.
+// Close disconnects the current session intentionally (does not trigger unexpected disconnect callback).
 func (c *Client) Close() {
 	c.mu.Lock()
 	conn := c.conn
 	c.conn = nil
+	if conn != nil {
+		c.manualClose = true
+	}
 	c.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
@@ -188,14 +202,23 @@ func (c *Client) Close() {
 }
 
 func (c *Client) readLoop(conn *wsutil.Conn, done chan struct{}) {
+	var unpairReason string
 	defer func() {
 		close(done)
 		c.mu.Lock()
-		if c.conn == conn {
+		isCurrent := c.conn == conn
+		if isCurrent {
 			c.conn = nil
 		}
+		manual := c.manualClose
+		cb := c.onDisconnect
 		c.mu.Unlock()
-		c.failAllPending(errors.New("connection lost"))
+
+		reason := localizeDisconnectReason(unpairReason)
+		c.failAllPending(errors.New(reason))
+		if isCurrent && !manual && cb != nil {
+			cb(reason)
+		}
 	}()
 	for {
 		var msg protocol.Envelope
@@ -214,13 +237,23 @@ func (c *Client) readLoop(conn *wsutil.Conn, done chan struct{}) {
 				ch <- msg
 			}
 		case protocol.TypeUnpaired:
-			reason := msg.Error
-			if reason == "" {
-				reason = "unpaired by remote"
-			}
-			c.failAllPending(errors.New(reason))
+			unpairReason = msg.Error
 			return
 		}
+	}
+}
+
+func localizeDisconnectReason(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.Contains(s, "target user"), strings.Contains(s, "disconnected by target"):
+		return "被控端已主动解除控制"
+	case strings.Contains(s, "went offline"), strings.Contains(s, "offline"):
+		return "被控端已离线，控制已解除"
+	case raw != "":
+		return "连接已解除：" + raw
+	default:
+		return "与被控端的连接已断开，控制已解除"
 	}
 }
 

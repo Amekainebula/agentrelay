@@ -92,6 +92,14 @@ func saveSettings(s Settings) error {
 	return os.WriteFile(p, data, 0o600)
 }
 
+// DisconnectNotice informs the controller UI that remote control has ended.
+type DisconnectNotice struct {
+	Reason   string `json:"reason"`
+	Target   string `json:"target,omitempty"`
+	Time     string `json:"time"`
+	DeviceID string `json:"device_id,omitempty"`
+}
+
 // App coordinates the local loopback UI server, target agent, and remote controller.
 type App struct {
 	token   string
@@ -103,6 +111,10 @@ type App struct {
 	agentCancel  context.CancelFunc
 	agentRunning bool
 	ctrlClient   *controller.Client
+	ctrlNotice   *DisconnectNotice
+	ctrlLastID   string
+	ctrlLastHost string
+	execCancel   context.CancelFunc
 	sseClients   map[chan []byte]struct{}
 	activeSSE    int
 	shuttingDown bool
@@ -128,7 +140,7 @@ func New(opts Options) *App {
 	if exe == "" {
 		exe = "AgentRelay.exe"
 	}
-	return &App{
+	app := &App{
 		token:      hex.EncodeToString(buf),
 		exePath:    exe,
 		settings:   loadSettings(),
@@ -137,6 +149,24 @@ func New(opts Options) *App {
 		shutdownCh: make(chan struct{}),
 		noAutoExit: opts.NoAutoExit,
 	}
+	app.ctrlClient.SetOnDisconnect(func(reason string) {
+		app.mu.Lock()
+		id := app.ctrlLastID
+		host := app.ctrlLastHost
+		if app.execCancel != nil {
+			app.execCancel()
+			app.execCancel = nil
+		}
+		app.ctrlNotice = &DisconnectNotice{
+			Reason:   reason,
+			Target:   host,
+			DeviceID: protocol.FormatDeviceID(id),
+			Time:     time.Now().Format("15:04:05"),
+		}
+		app.mu.Unlock()
+		app.broadcastState()
+	})
+	return app
 }
 
 // Run starts the loopback HTTP server, launches the app window, starts the agent, and blocks until shutdown.
@@ -326,13 +356,21 @@ func (a *App) buildState() map[string]any {
 	mcpJSON, _ := json.MarshalIndent(mcpObj, "", "  ")
 
 	var ctrlInfo map[string]any
+	a.mu.Lock()
+	notice := a.ctrlNotice
+	a.mu.Unlock()
 	if a.ctrlClient.Connected() {
 		ctrlInfo = map[string]any{
 			"connected": true,
 			"target":    a.ctrlClient.Target(),
 		}
 	} else {
-		ctrlInfo = map[string]any{"connected": false}
+		ctrlInfo = map[string]any{
+			"connected": false,
+		}
+		if notice != nil {
+			ctrlInfo["notice"] = notice
+		}
 	}
 
 	return map[string]any{
@@ -548,6 +586,11 @@ func (a *App) handler() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		a.mu.Lock()
+		a.ctrlNotice = nil
+		a.ctrlLastID = target.DeviceID
+		a.ctrlLastHost = target.Hostname
+		a.mu.Unlock()
 		infoCtx, icancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer icancel()
 		info, _ := a.ctrlClient.SysInfo(infoCtx)
@@ -559,8 +602,33 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/ctrl/disconnect", api(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		a.ctrlNotice = nil
+		if a.execCancel != nil {
+			a.execCancel()
+			a.execCancel = nil
+		}
+		a.mu.Unlock()
 		a.ctrlClient.Close()
 		a.broadcastState()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/ctrl/notice/clear", api(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		a.ctrlNotice = nil
+		a.mu.Unlock()
+		a.broadcastState()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/ctrl/cancel", api(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		fn := a.execCancel
+		a.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
@@ -586,7 +654,15 @@ func (a *App) handler() http.Handler {
 			t = protocol.DefaultExecTimeoutSec
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(t+10)*time.Second)
-		defer cancel()
+		a.mu.Lock()
+		a.execCancel = cancel
+		a.mu.Unlock()
+		defer func() {
+			cancel()
+			a.mu.Lock()
+			a.execCancel = nil
+			a.mu.Unlock()
+		}()
 		resp, err := a.ctrlClient.Exec(ctx, req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})

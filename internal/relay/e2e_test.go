@@ -158,4 +158,19 @@ func TestEndToEndPairingExecAndFileTransfer(t *testing.T) {
 	if err != nil || st.Exists {
 		t.Fatalf("expected deleted file not to exist: %+v err=%v", st, err)
 	}
+
+	// Verify target kick triggers controller disconnect callback with clear notice.
+	reasonCh := make(chan string, 1)
+	ctrl.SetOnDisconnect(func(reason string) {
+		reasonCh <- reason
+	})
+	ag.Kick()
+	select {
+	case reason := <-reasonCh:
+		if !strings.Contains(reason, "解除") {
+			t.Fatalf("expected localized disconnect notice, got %q", reason)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected controller disconnect callback when target kicks")
+	}
 }

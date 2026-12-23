@@ -1,0 +1,403 @@
+package com.agentrelay.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class AgentRelayService extends Service {
+    public static final String CHANNEL_ID = "agentrelay_channel";
+    public static final int NOTIF_ID = 1001;
+    public static final String PREFS = "agentrelay_prefs";
+
+    public static final String ACTION_START = "com.agentrelay.app.START";
+    public static final String ACTION_STOP = "com.agentrelay.app.STOP";
+
+    private static final Pattern PAT_ID = Pattern.compile("识别码\\s*\\(ID\\)\\s*:\\s*([0-9 ]+)");
+    private static final Pattern PAT_CODE = Pattern.compile("验证码\\s*:\\s*([A-Z0-9-]+)");
+    private static final Pattern PAT_LOG = Pattern.compile("^\\[(\\d\\d:\\d\\d:\\d\\d)\\]\\s*(.*)$");
+    private static final Pattern PAT_CONFIRM = Pattern.compile("\\[确认\\]\\s*主控端\\s*(.+?)\\s*请求连接");
+
+    private static final Object LOCK = new Object();
+    private static volatile boolean sRunning = false;
+    private static volatile String sDeviceId = "";
+    private static volatile String sAccessCode = "";
+    private static volatile String sPaired = "";
+    private static volatile String sPendingConfirm = "";
+    private static volatile String sLastError = "";
+    private static final List<JSONObject> sLogs = new ArrayList<>();
+    private static volatile BufferedWriter sStdin = null;
+    private static volatile Process sProcess = null;
+    private static volatile AgentRelayService sInstance = null;
+
+    private PowerManager.WakeLock wakeLock;
+    private Thread workerThread;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        sInstance = this;
+        createChannel();
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm != null) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AgentRelay::AgentWakeLock");
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : ACTION_START;
+        if (ACTION_STOP.equals(action)) {
+            stopAgentProcess();
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        startForeground(NOTIF_ID, buildNotification("正在启动..."));
+        startAgentProcess();
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        stopAgentProcess();
+        if (sInstance == this) {
+            sInstance = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void startAgentProcess() {
+        synchronized (LOCK) {
+            if (sRunning && sProcess != null) {
+                return;
+            }
+            SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            final String server = sp.getString("server", "").trim();
+            final String serverKey = sp.getString("server_key", "").trim();
+            final String rootDir = sp.getString("root_dir", "").trim();
+            final String staticCode = sp.getString("static_code", "").trim();
+            final boolean insecure = sp.getBoolean("insecure_tls", false);
+            final boolean readOnly = sp.getBoolean("read_only", false);
+            final boolean confirm = sp.getBoolean("require_confirm", false);
+            final boolean rootMode = sp.getBoolean("root_mode", false);
+
+            if (server.isEmpty()) {
+                sLastError = "请先填写中继服务器地址";
+                stopForeground(true);
+                stopSelf();
+                return;
+            }
+
+            final String binPath = new File(getApplicationInfo().nativeLibraryDir, "libagentrelay.so").getAbsolutePath();
+            final List<String> args = new ArrayList<>();
+            args.add(binPath);
+            args.add("-server");
+            args.add(server);
+            if (!serverKey.isEmpty()) {
+                args.add("-server-key");
+                args.add(serverKey);
+            }
+            if (!rootDir.isEmpty()) {
+                args.add("-root");
+                args.add(rootDir);
+            }
+            if (!staticCode.isEmpty()) {
+                args.add("-code");
+                args.add(staticCode);
+            }
+            if (insecure) args.add("-insecure");
+            if (readOnly) args.add("-readonly");
+            if (confirm) args.add("-confirm");
+
+            sRunning = true;
+            sDeviceId = "";
+            sAccessCode = "";
+            sPaired = "";
+            sPendingConfirm = "";
+            sLastError = "";
+            appendLog("INFO", "启动 AgentRelay (" + (rootMode ? "Root" : "普通") + "模式)...");
+
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire();
+            }
+
+            workerThread = new Thread(() -> {
+                try {
+                    ProcessBuilder pb;
+                    if (rootMode) {
+                        StringBuilder cmd = new StringBuilder();
+                        for (int i = 0; i < args.size(); i++) {
+                            if (i > 0) cmd.append(' ');
+                            cmd.append(shellQuote(args.get(i)));
+                        }
+                        pb = new ProcessBuilder("su", "-c", cmd.toString());
+                    } else {
+                        pb = new ProcessBuilder(args);
+                    }
+                    pb.environment().put("HOME", getFilesDir().getAbsolutePath());
+                    pb.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
+                    pb.directory(getFilesDir());
+                    pb.redirectErrorStream(true);
+                    Process p = pb.start();
+                    synchronized (LOCK) {
+                        sProcess = p;
+                        sStdin = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), "UTF-8"));
+                    }
+
+                    BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"));
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        parseLine(line);
+                    }
+                    int code = p.waitFor();
+                    if (rootMode && code == 13) {
+                        appendLog("SAFE", "Root 授权被拒绝，请在 Magisk/KernelSU 中授权 AgentRelay");
+                    } else {
+                        appendLog("INFO", "进程已退出 (code=" + code + ")");
+                    }
+                } catch (Exception e) {
+                    synchronized (LOCK) {
+                        sLastError = e.getMessage() != null ? e.getMessage() : e.toString();
+                    }
+                    appendLog("SAFE", "启动失败: " + sLastError);
+                } finally {
+                    synchronized (LOCK) {
+                        sRunning = false;
+                        sProcess = null;
+                        sStdin = null;
+                        sPaired = "";
+                        sPendingConfirm = "";
+                    }
+                    if (wakeLock != null && wakeLock.isHeld()) {
+                        try { wakeLock.release(); } catch (Exception ignored) {}
+                    }
+                    updateNotification("已停止");
+                }
+            }, "AgentRelayWorker");
+            workerThread.start();
+        }
+    }
+
+    private void parseLine(String raw) {
+        String line = raw.trim();
+        if (line.isEmpty()) return;
+
+        Matcher mid = PAT_ID.matcher(line);
+        if (mid.find()) {
+            sDeviceId = mid.group(1).trim();
+            updateNotification();
+            return;
+        }
+        Matcher mcode = PAT_CODE.matcher(line);
+        if (mcode.find()) {
+            sAccessCode = mcode.group(1).trim();
+            updateNotification();
+            return;
+        }
+        Matcher mconf = PAT_CONFIRM.matcher(line);
+        if (mconf.find()) {
+            sPendingConfirm = mconf.group(1).trim();
+            appendLog("SAFE", line);
+            return;
+        }
+        Matcher mlog = PAT_LOG.matcher(line);
+        if (mlog.find()) {
+            String ts = mlog.group(1);
+            String msg = mlog.group(2);
+            if (msg.startsWith("已连接主控端:")) {
+                sPaired = msg.replace("已连接主控端:", "").trim();
+                sPendingConfirm = "";
+                updateNotification();
+            } else if (msg.startsWith("主控端已断开")) {
+                sPaired = "";
+                updateNotification();
+            } else if (msg.startsWith("连接断开:")) {
+                sPaired = "";
+                sLastError = msg;
+                updateNotification("重连中...");
+            }
+            String kind = classifyLog(msg);
+            appendLogAt(ts, kind, msg);
+            return;
+        }
+        // Surface any unexpected stderr/error lines instead of hiding them silently.
+        if (!line.startsWith("=") && !line.startsWith("-") && !line.startsWith("操作:")
+                && !line.startsWith("AgentRelay") && !line.startsWith("中继服务器")
+                && !line.startsWith("权限模式") && !line.startsWith("目录限制")
+                && !line.startsWith("默认 Shell")) {
+            appendLog("INFO", line);
+        }
+    }
+
+    private static String classifyLog(String msg) {
+        if (msg.startsWith("EXEC ")) return "EXEC";
+        if (msg.startsWith("READ ")) return "READ";
+        if (msg.startsWith("WRITE ")) return "WRITE";
+        if (msg.startsWith("UPLOAD ")) return "UPLOAD";
+        if (msg.startsWith("DOWNLOAD ")) return "DOWNLOAD";
+        if (msg.startsWith("DELETE ")) return "DELETE";
+        if (msg.startsWith("MKDIR ")) return "MKDIR";
+        if (msg.startsWith("[安全]")) return "SAFE";
+        return "INFO";
+    }
+
+    private static void appendLog(String kind, String msg) {
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+        appendLogAt(ts, kind, msg);
+    }
+
+    private static void appendLogAt(String ts, String kind, String msg) {
+        synchronized (LOCK) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("time", ts);
+                o.put("kind", kind);
+                o.put("message", msg);
+                sLogs.add(o);
+                if (sLogs.size() > 150) {
+                    sLogs.remove(0);
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void stopAgentProcess() {
+        Process p;
+        synchronized (LOCK) {
+            p = sProcess;
+            sRunning = false;
+            sendLineLocked("q");
+            sProcess = null;
+            sStdin = null;
+            sPaired = "";
+            sPendingConfirm = "";
+        }
+        if (p != null) {
+            try { p.destroy(); } catch (Exception ignored) {}
+        }
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try { wakeLock.release(); } catch (Exception ignored) {}
+        }
+    }
+
+    public static void sendCommand(String cmd) {
+        synchronized (LOCK) {
+            sendLineLocked(cmd);
+        }
+    }
+
+    private static void sendLineLocked(String line) {
+        if (sStdin == null) return;
+        final BufferedWriter bw = sStdin;
+        new Thread(() -> {
+            try {
+                bw.write(line + "\n");
+                bw.flush();
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    public static String getStateJson(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, MODE_PRIVATE);
+        JSONObject out = new JSONObject();
+        synchronized (LOCK) {
+            try {
+                out.put("running", sRunning);
+                out.put("device_id", sDeviceId);
+                out.put("access_code", sAccessCode);
+                out.put("paired", sPaired);
+                out.put("pending_confirm", sPendingConfirm);
+                out.put("last_error", sLastError);
+
+                JSONArray arr = new JSONArray();
+                for (JSONObject o : sLogs) arr.put(o);
+                out.put("logs", arr);
+
+                JSONObject st = new JSONObject();
+                st.put("server", sp.getString("server", ""));
+                st.put("server_key", sp.getString("server_key", ""));
+                st.put("root_dir", sp.getString("root_dir", ""));
+                st.put("static_code", sp.getString("static_code", ""));
+                st.put("insecure_tls", sp.getBoolean("insecure_tls", false));
+                st.put("read_only", sp.getBoolean("read_only", false));
+                st.put("require_confirm", sp.getBoolean("require_confirm", false));
+                st.put("root_mode", sp.getBoolean("root_mode", false));
+                out.put("settings", st);
+            } catch (Exception ignored) {}
+        }
+        return out.toString();
+    }
+
+    private void updateNotification() {
+        String text = sDeviceId.isEmpty()
+                ? "正在连接中继..."
+                : "识别码: " + sDeviceId + "  |  验证码: " + sAccessCode;
+        if (!sPaired.isEmpty()) {
+            text = "已连接: " + sPaired;
+        }
+        updateNotification(text);
+    }
+
+    private void updateNotification(String text) {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.notify(NOTIF_ID, buildNotification(text));
+        }
+    }
+
+    private Notification buildNotification(String text) {
+        Intent open = new Intent(this, MainActivity.class);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open, piFlags);
+
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+        b.setContentTitle("AgentRelay")
+                .setContentText(text)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentIntent(pi)
+                .setOngoing(true);
+        return b.build();
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(
+                    CHANNEL_ID, "AgentRelay 服务", NotificationManager.IMPORTANCE_LOW);
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.createNotificationChannel(ch);
+        }
+    }
+
+    private static String shellQuote(String s) {
+        return "'" + s.replace("'", "'\\''") + "'";
+    }
+}
