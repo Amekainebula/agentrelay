@@ -39,6 +39,7 @@ public class AgentRelayService extends Service {
     private static final Pattern PAT_CONFIRM = Pattern.compile("\\[确认\\]\\s*主控端\\s*(.+?)\\s*请求连接");
 
     private static final Object LOCK = new Object();
+    private static long sRunGen = 0;
     private static volatile boolean sRunning = false;
     private static volatile String sDeviceId = "";
     private static volatile String sAccessCode = "";
@@ -69,8 +70,12 @@ public class AgentRelayService extends Service {
         String action = intent != null ? intent.getAction() : ACTION_START;
         if (ACTION_STOP.equals(action)) {
             stopAgentProcess();
-            stopForeground(true);
-            stopSelf();
+            boolean stillRunning;
+            synchronized (LOCK) { stillRunning = sRunning; }
+            if (!stillRunning) {
+                stopForeground(true);
+                stopSelf(startId);
+            }
             return START_NOT_STICKY;
         }
         startForeground(NOTIF_ID, buildNotification("正在启动..."));
@@ -135,6 +140,12 @@ public class AgentRelayService extends Service {
             if (readOnly) args.add("-readonly");
             if (confirm) args.add("-confirm");
 
+            final long myGen = ++sRunGen;
+            final Process prevProc = sProcess;
+            final BufferedWriter prevIn = sStdin;
+            sProcess = null;
+            sStdin = null;
+
             sRunning = true;
             sDeviceId = "";
             sAccessCode = "";
@@ -148,6 +159,13 @@ public class AgentRelayService extends Service {
             }
 
             workerThread = new Thread(() -> {
+                // Ensure any previous process is terminated before spawning the new one.
+                if (prevIn != null || prevProc != null) {
+                    terminatePair(prevIn, prevProc);
+                }
+                synchronized (LOCK) {
+                    if (sRunGen != myGen) return;
+                }
                 try {
                     ProcessBuilder pb;
                     if (rootMode) {
@@ -165,41 +183,62 @@ public class AgentRelayService extends Service {
                     pb.directory(getFilesDir());
                     pb.redirectErrorStream(true);
                     Process p = pb.start();
+                    BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), "UTF-8"));
                     synchronized (LOCK) {
+                        if (sRunGen != myGen) {
+                            terminatePair(bw, p);
+                            return;
+                        }
                         sProcess = p;
-                        sStdin = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), "UTF-8"));
+                        sStdin = bw;
                     }
 
                     BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"));
                     String line;
                     while ((line = br.readLine()) != null) {
+                        synchronized (LOCK) {
+                            if (sRunGen != myGen) break;
+                        }
                         parseLine(line);
                     }
                     int code = p.waitFor();
-                    if (rootMode && code == 13) {
-                        appendLog("SAFE", "Root 授权被拒绝，请在 Magisk/KernelSU 中授权 AgentRelay");
-                    } else {
-                        appendLog("INFO", "进程已退出 (code=" + code + ")");
+                    boolean isCurrent;
+                    synchronized (LOCK) { isCurrent = (sRunGen == myGen); }
+                    if (isCurrent) {
+                        if (rootMode && code == 13) {
+                            appendLog("SAFE", "Root 授权被拒绝，请在 Magisk/KernelSU 中授权 AgentRelay");
+                        } else {
+                            appendLog("INFO", "进程已退出 (code=" + code + ")");
+                        }
                     }
                 } catch (Exception e) {
-                    synchronized (LOCK) {
-                        sLastError = e.getMessage() != null ? e.getMessage() : e.toString();
+                    boolean isCurrent;
+                    synchronized (LOCK) { isCurrent = (sRunGen == myGen); }
+                    if (isCurrent) {
+                        String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+                        synchronized (LOCK) { sLastError = msg; }
+                        appendLog("SAFE", "启动失败: " + msg);
                     }
-                    appendLog("SAFE", "启动失败: " + sLastError);
                 } finally {
+                    boolean shouldClear = false;
                     synchronized (LOCK) {
-                        sRunning = false;
-                        sProcess = null;
-                        sStdin = null;
-                        sPaired = "";
-                        sPendingConfirm = "";
+                        if (sRunGen == myGen) {
+                            sRunning = false;
+                            sProcess = null;
+                            sStdin = null;
+                            sPaired = "";
+                            sPendingConfirm = "";
+                            shouldClear = true;
+                        }
                     }
-                    if (wakeLock != null && wakeLock.isHeld()) {
-                        try { wakeLock.release(); } catch (Exception ignored) {}
+                    if (shouldClear) {
+                        if (wakeLock != null && wakeLock.isHeld()) {
+                            try { wakeLock.release(); } catch (Exception ignored) {}
+                        }
+                        updateNotification("已停止");
                     }
-                    updateNotification("已停止");
                 }
-            }, "AgentRelayWorker");
+            }, "AgentRelayWorker-" + myGen);
             workerThread.start();
         }
     }
@@ -293,21 +332,36 @@ public class AgentRelayService extends Service {
     }
 
     private void stopAgentProcess() {
-        Process p;
+        final Process oldProc;
+        final BufferedWriter oldIn;
         synchronized (LOCK) {
-            p = sProcess;
+            sRunGen++;
+            oldProc = sProcess;
+            oldIn = sStdin;
             sRunning = false;
-            sendLineLocked("q");
             sProcess = null;
             sStdin = null;
             sPaired = "";
             sPendingConfirm = "";
+            sLastError = "";
         }
-        if (p != null) {
-            try { p.destroy(); } catch (Exception ignored) {}
+        if (oldIn != null || oldProc != null) {
+            new Thread(() -> terminatePair(oldIn, oldProc), "AgentRelayStopper").start();
         }
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static void terminatePair(BufferedWriter bw, Process p) {
+        if (bw != null) {
+            try { bw.write("q\n"); bw.flush(); } catch (Exception ignored) {}
+            try { bw.close(); } catch (Exception ignored) {}
+        }
+        if (p != null) {
+            try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+            try { p.destroy(); } catch (Exception ignored) {}
+            try { p.destroyForcibly(); } catch (Exception ignored) {}
         }
     }
 

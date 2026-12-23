@@ -303,18 +303,28 @@
     function copyCode() {
       if (cur.access_code) AndroidBridge.copyText(cur.access_code, '已复制验证码');
     }
+    let toggleBusy = false;
     function toggleRun() {
+      if (toggleBusy) return;
+      const btn = document.getElementById('btnToggle');
+      toggleBusy = true;
+      btn.disabled = true;
       if (cur.running) {
+        btn.textContent = '停止中...';
         AndroidBridge.stopService();
       } else {
         saveSettingsOnly();
         if (!document.getElementById('server').value.trim()) {
+          toggleBusy = false;
+          btn.disabled = false;
           document.getElementById('settingsBody').classList.remove('hidden');
-          alert('请先填写中继服务器地址');
+          showAlert('warn', '未配置中继', '请先填写中继服务器地址', 2600);
           return;
         }
+        btn.textContent = '启动中...';
         AndroidBridge.startService();
       }
+      setTimeout(() => { toggleBusy = false; btn.disabled = false; poll(); }, 900);
     }
     function saveSettingsOnly() {
       AndroidBridge.saveSettings(JSON.stringify({
@@ -329,9 +339,14 @@
       }));
     }
     function saveAndApply() {
+      if (toggleBusy) return;
+      toggleBusy = true;
       saveSettingsOnly();
       AndroidBridge.stopService();
-      setTimeout(() => AndroidBridge.startService(), 400);
+      setTimeout(() => {
+        AndroidBridge.startService();
+        setTimeout(() => { toggleBusy = false; poll(); }, 600);
+      }, 450);
     }
     function esc(s) {
       return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -352,8 +367,10 @@
         else { st.textContent = '未启动'; }
 
         const btn = document.getElementById('btnToggle');
-        btn.textContent = cur.running ? '停止被控' : '启动被控';
-        btn.className = cur.running ? 'btn btn-danger' : 'btn btn-primary';
+        if (!toggleBusy) {
+          btn.textContent = cur.running ? '停止被控' : '启动被控';
+          btn.className = cur.running ? 'btn btn-danger' : 'btn btn-primary';
+        }
         document.getElementById('btnKick').classList.toggle('hidden', !cur.paired);
 
         document.getElementById('pairedHint').textContent = cur.paired

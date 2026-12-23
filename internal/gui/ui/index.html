@@ -488,7 +488,7 @@
           <div class="pair-block">
             <div class="pair-label">
               <span>目标识别码 (ID)</span>
-              <span style="font-size:11px;color:#94a3b8">支持粘贴</span>
+              <button class="btn btn-sm btn-ghost-dark" onclick="pasteInto('id')">粘贴</button>
             </div>
             <div class="seg-group">
               <input id="idSeg0" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="0" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
@@ -499,7 +499,7 @@
           <div class="pair-block">
             <div class="pair-label">
               <span>目标验证码</span>
-              <span style="font-size:11px;color:#94a3b8">自动跳格</span>
+              <button class="btn btn-sm btn-ghost-dark" onclick="pasteInto('code')">粘贴</button>
             </div>
             <div class="seg-group">
               <input id="codeSeg0" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="3" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
@@ -552,12 +552,9 @@
             <button id="btnExecRun" class="btn btn-primary" onclick="runExec()">运行</button>
             <button id="btnExecCancel" class="btn btn-danger hidden" onclick="cancelExec()">取消</button>
           </div>
-          <div class="cmd-hints">
-            <span id="quickCmds" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center"></span>
-            <span style="margin-left:auto;display:flex;gap:6px">
-              <button class="btn btn-sm" onclick="copyTranscript()">复制输出</button>
-              <button class="btn btn-sm" onclick="clearTranscript()">清空输出</button>
-            </span>
+          <div class="cmd-hints" style="justify-content:flex-end">
+            <button class="btn btn-sm" onclick="copyTranscript()">复制输出</button>
+            <button class="btn btn-sm" onclick="clearTranscript()">清空输出</button>
           </div>
           <div id="execOut" class="term-out">
             <div class="term-empty">连接目标机后，在此输入命令运行（会保留本次会话的命令记录）...</div>
@@ -774,29 +771,48 @@
       }
     }
 
-    function onSegPaste(e) {
-      const txt = (e.clipboardData || window.clipboardData).getData('text') || '';
-      if (!txt) return;
-      e.preventDefault();
-
-      // Support pasting the full snippet copied by "复制配对文本":
-      // 识别码: 482 917 305\n验证码: K7M9-P4X2
+    function applyPastedPair(txt, fallbackStartIdx) {
+      if (!txt) return false;
       const mID = txt.match(/识别码[^0-9]*([0-9][0-9 \-]{5,14})/);
       const mCode = txt.match(/验证码[^A-Za-z0-9]*([A-Za-z0-9][A-Za-z0-9 \-]{4,12})/);
       if (mID && mCode) {
         distributeFrom(0, mID[1]);
         distributeFrom(3, mCode[1]);
-        return;
+        return true;
       }
-
-      const idx = parseInt(e.target.getAttribute('data-idx'), 10);
-      if (idx < 3) {
+      if (fallbackStartIdx < 3) {
         const digits = txt.replace(/\D/g, '');
-        distributeFrom(digits.length >= 7 ? 0 : idx, digits);
+        if (!digits) return false;
+        distributeFrom(digits.length >= 7 ? 0 : fallbackStartIdx, digits);
+        return true;
       } else {
         const code = txt.toUpperCase().replace(/[^A-Z0-9]/g, '');
-        distributeFrom(code.length >= 5 ? 3 : idx, code);
+        if (!code) return false;
+        distributeFrom(code.length >= 5 ? 3 : fallbackStartIdx, code);
+        return true;
       }
+    }
+
+    async function pasteInto(kind) {
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (!txt || !txt.trim()) return toast('剪贴板为空', true);
+        if (!applyPastedPair(txt, kind === 'id' ? 0 : 3)) {
+          toast(kind === 'id' ? '剪贴板里没有数字识别码' : '剪贴板里没有有效验证码', true);
+        } else {
+          toast('已粘贴');
+        }
+      } catch (e) {
+        toast('无法读取剪贴板，请直接按 Ctrl+V 粘贴', true);
+      }
+    }
+
+    function onSegPaste(e) {
+      const txt = (e.clipboardData || window.clipboardData).getData('text') || '';
+      if (!txt) return;
+      e.preventDefault();
+      const idx = parseInt(e.target.getAttribute('data-idx'), 10);
+      applyPastedPair(txt, idx);
     }
 
     function formatCodeInput(el) {
@@ -958,14 +974,12 @@
         wasCtrlConnected = true;
         badge.className = 'badge badge-ok';
         badge.textContent = `已连接: ${cc.target.hostname} (${cc.target.os}/${cc.target.arch})`;
-        renderQuickCmds(cc.target.os);
       } else {
         wasCtrlConnected = false;
         badge.className = 'badge badge-muted';
         badge.textContent = cc.notice ? '已解除控制' : '未连接';
         const sysEl = document.getElementById('ctrlSysInfo');
         sysEl.textContent = '填入目标机显示的识别码与验证码后点击连接';
-        renderQuickCmds('');
       }
     }
 
@@ -1181,25 +1195,6 @@
     }
 
     // ---- Enhanced terminal & command history ----
-    function renderQuickCmds(osName) {
-      const box = document.getElementById('quickCmds');
-      if (!box) return;
-      const cmds = osName === 'windows'
-        ? ['whoami', 'Get-Location', 'Get-ChildItem', 'ipconfig']
-        : ['id', 'pwd', 'ls -la', 'uname -a'];
-      box.innerHTML = '<span>快捷命令:</span>' + cmds.map(c =>
-        `<button class="quick-cmd" onclick="fillAndFocusCmd(${jq(c)})">${esc(c)}</button>`
-      ).join('');
-    }
-    renderQuickCmds('');
-
-    function fillAndFocusCmd(cmd) {
-      const el = document.getElementById('execCmd');
-      el.value = cmd;
-      autoGrow(el);
-      el.focus();
-    }
-
     function autoGrow(el) {
       el.style.height = 'auto';
       el.style.height = Math.min(el.scrollHeight, 130) + 'px';
