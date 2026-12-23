@@ -95,7 +95,16 @@
     .alert-pill.warn .alert-ic { background: rgba(245,158,11,.24); color: #fcd34d; }
     .alert-t { font-size: 12.5px; font-weight: 700; color: #f8fafc; line-height: 1.3; }
     .alert-d { font-size: 11.5px; color: #cbd5e1; line-height: 1.35; margin-top: 1px; word-break: break-word; }
-    .tx-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
+    .tabs { display: flex; gap: 6px; background: #e2e8f0; padding: 4px; border-radius: 11px; }
+    .tabs button {
+      flex: 1; border: 0; background: transparent; color: #475569; padding: 7px 10px;
+      border-radius: 8px; font-size: 13px; font-weight: 700;
+    }
+    .tabs button.active { background: #0f172a; color: #fff; box-shadow: 0 2px 6px rgba(15,23,42,.18); }
+    .dir-row { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
+    .dir-row input { flex: 1; min-width: 0; padding: 6px 9px; font-size: 12.5px; font-family: var(--mono); border: 1px solid var(--border); border-radius: 7px; }
+    .dir-save { border: 0; background: #0ea5e9; color: #fff; font-size: 12px; font-weight: 700; padding: 6px 11px; border-radius: 7px; flex-shrink: 0; }
+    .tx-list { display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto; }
     .tx-empty { font-size: 12.5px; color: var(--muted); text-align: center; padding: 14px 0; }
     .tx-item {
       display: flex; align-items: center; gap: 10px; padding: 9px 11px;
@@ -177,12 +186,16 @@
           <input id="server" type="text" placeholder="wss://relay.example.com:9443" />
         </div>
         <div class="field">
-          <label>私有中继密钥（可选）</label>
-          <input id="serverKey" type="text" placeholder="留空表示不启用" />
+          <label>默认传输目录（留空为 /sdcard/Download）</label>
+          <input id="defaultDir" type="text" placeholder="/sdcard/Download" />
         </div>
         <div class="field">
-          <label>目录限制（留空默认为 /sdcard/Download/）</label>
-          <input id="rootDir" type="text" placeholder="/sdcard/Download" />
+          <label>目录沙盒限制（可选，限制仅允许访问此目录）</label>
+          <input id="rootDir" type="text" placeholder="留空表示不限制" />
+        </div>
+        <div class="field">
+          <label>私有中继密钥（可选）</label>
+          <input id="serverKey" type="text" placeholder="留空表示不启用" />
         </div>
         <div class="field">
           <label>固定验证码（可选）</label>
@@ -199,34 +212,44 @@
     </div>
 
     <div class="card">
-      <div class="title">
-        <span>已传输文件</span>
-        <div style="display:flex;gap:10px;align-items:center">
-          <button style="border:0;background:none;color:#0284c7;font-weight:600;font-size:12px" onclick="AndroidBridge.openDownloads()">打开下载目录</button>
-          <button style="border:0;background:none;color:#64748b;font-weight:600;font-size:12px" onclick="clearTx()">清空</button>
-        </div>
+      <div class="tabs" style="margin-bottom:12px">
+        <button id="mTabLog" class="active" onclick="switchMobileTab('log')">操作日志</button>
+        <button id="mTabTx" onclick="switchMobileTab('tx')">已传输文件</button>
       </div>
-      <div style="font-size:11.5px;color:#64748b;margin:-4px 0 8px">默认保存目录：<span style="font-family:var(--mono)">/sdcard/Download/</span></div>
-      <div id="txList" class="tx-list"><div class="tx-empty">暂无文件传输记录</div></div>
-    </div>
 
-    <div class="card">
-      <div class="title">
-        <span>实时操作日志</span>
-        <div style="display:flex;gap:8px">
-          <button style="border:0;background:none;color:#0284c7;font-weight:600;font-size:12px" onclick="copyLogs()">复制</button>
-          <button style="border:0;background:none;color:#64748b;font-weight:600;font-size:12px" onclick="clearLogs()">清空</button>
+      <div id="mPaneLog">
+        <div class="title" style="margin-bottom:8px">
+          <div class="log-bar" style="margin:0">
+            <button class="chip active" data-f="ALL" onclick="setFilter('ALL')">全部</button>
+            <button class="chip" data-f="EXEC" onclick="setFilter('EXEC')">命令</button>
+            <button class="chip" data-f="FILE" onclick="setFilter('FILE')">文件</button>
+            <button class="chip" data-f="SAFE" onclick="setFilter('SAFE')">安全</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-shrink:0">
+            <button style="border:0;background:none;color:#0284c7;font-weight:600;font-size:12px" onclick="copyLogs()">复制</button>
+            <button style="border:0;background:none;color:#64748b;font-weight:600;font-size:12px" onclick="clearLogs()">清空</button>
+          </div>
+        </div>
+        <div class="log-wrap">
+          <div id="logBox" class="logs">等待启动...</div>
+          <button id="jumpBtn" class="jump-btn hidden" onclick="scrollBottom()">↓ 最新</button>
         </div>
       </div>
-      <div class="log-bar">
-        <button class="chip active" data-f="ALL" onclick="setFilter('ALL')">全部</button>
-        <button class="chip" data-f="EXEC" onclick="setFilter('EXEC')">命令</button>
-        <button class="chip" data-f="FILE" onclick="setFilter('FILE')">文件</button>
-        <button class="chip" data-f="SAFE" onclick="setFilter('SAFE')">安全</button>
-      </div>
-      <div class="log-wrap">
-        <div id="logBox" class="logs">等待启动...</div>
-        <button id="jumpBtn" class="jump-btn hidden" onclick="scrollBottom()">↓ 最新</button>
+
+      <div id="mPaneTx" class="hidden">
+        <div style="font-size:11.5px;color:#64748b;margin-bottom:5px;font-weight:600">默认传输目录（点击保存自动应用）</div>
+        <div class="dir-row">
+          <input id="txDefaultDir" type="text" placeholder="/sdcard/Download" />
+          <button class="dir-save" onclick="applyDefaultDir()">保存</button>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <span style="font-size:12px;color:#64748b;font-weight:600">传输记录</span>
+          <div style="display:flex;gap:10px">
+            <button style="border:0;background:none;color:#0284c7;font-weight:600;font-size:12px" onclick="AndroidBridge.openDownloads()">打开下载目录</button>
+            <button style="border:0;background:none;color:#64748b;font-weight:600;font-size:12px" onclick="clearTx()">清空</button>
+          </div>
+        </div>
+        <div id="txList" class="tx-list"><div class="tx-empty">暂无文件传输记录</div></div>
       </div>
     </div>
   </main>
@@ -354,6 +377,24 @@
       const items = cur.transfers || [];
       if (items[i] && items[i].path) AndroidBridge.copyText(items[i].path, '已复制文件路径');
     }
+    function switchMobileTab(t) {
+      document.getElementById('mTabLog').classList.toggle('active', t === 'log');
+      document.getElementById('mTabTx').classList.toggle('active', t === 'tx');
+      document.getElementById('mPaneLog').classList.toggle('hidden', t !== 'log');
+      document.getElementById('mPaneTx').classList.toggle('hidden', t !== 'tx');
+    }
+    function applyDefaultDir() {
+      const dir = (document.getElementById('txDefaultDir').value || '').trim() || '/sdcard/Download';
+      document.getElementById('defaultDir').value = dir;
+      document.getElementById('txDefaultDir').value = dir;
+      AndroidBridge.saveDefaultDir(dir);
+      if (cur.running) {
+        saveAndApply();
+        showAlert('ok', '默认目录已更新', dir + '（正在重启生效）', 2600);
+      } else {
+        showAlert('ok', '默认目录已保存', dir, 2200);
+      }
+    }
     function clearTx() {
       AndroidBridge.clearTransfers();
       lastTxKey = '';
@@ -433,6 +474,7 @@
       AndroidBridge.saveSettings(JSON.stringify({
         server: document.getElementById('server').value.trim(),
         server_key: document.getElementById('serverKey').value.trim(),
+        default_dir: document.getElementById('defaultDir').value.trim() || '/sdcard/Download',
         root_dir: document.getElementById('rootDir').value.trim(),
         static_code: document.getElementById('staticCode').value.trim(),
         root_mode: document.getElementById('rootMode').checked,
@@ -494,6 +536,9 @@
           loaded = true;
           document.getElementById('server').value = cur.settings.server || '';
           document.getElementById('serverKey').value = cur.settings.server_key || '';
+          const dd = cur.settings.default_dir || '/sdcard/Download';
+          document.getElementById('defaultDir').value = dd;
+          document.getElementById('txDefaultDir').value = dd;
           document.getElementById('rootDir').value = cur.settings.root_dir || '';
           document.getElementById('staticCode').value = cur.settings.static_code || '';
           document.getElementById('rootMode').checked = !!cur.settings.root_mode;

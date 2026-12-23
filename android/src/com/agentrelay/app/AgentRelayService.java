@@ -115,6 +115,7 @@ public class AgentRelayService extends Service {
             final String server = sp.getString("server", "").trim();
             final String serverKey = sp.getString("server_key", "").trim();
             final String rootDir = sp.getString("root_dir", "").trim();
+            final String defaultDir = sp.getString("default_dir", DEFAULT_ANDROID_DIR).trim();
             final String staticCode = sp.getString("static_code", "").trim();
             final boolean insecure = sp.getBoolean("insecure_tls", false);
             final boolean readOnly = sp.getBoolean("read_only", false);
@@ -178,7 +179,7 @@ public class AgentRelayService extends Service {
                     if (sRunGen != myGen) return;
                 }
                 try {
-                    File defaultWorkDir = resolveDefaultDir(rootDir, rootMode);
+                    File defaultWorkDir = resolveDefaultDir(defaultDir, rootDir, rootMode);
                     ProcessBuilder pb;
                     if (rootMode) {
                         StringBuilder cmd = new StringBuilder();
@@ -439,6 +440,7 @@ public class AgentRelayService extends Service {
                 st.put("server", sp.getString("server", ""));
                 st.put("server_key", sp.getString("server_key", ""));
                 st.put("root_dir", sp.getString("root_dir", ""));
+                st.put("default_dir", sp.getString("default_dir", DEFAULT_ANDROID_DIR));
                 st.put("static_code", sp.getString("static_code", ""));
                 st.put("insecure_tls", sp.getBoolean("insecure_tls", false));
                 st.put("read_only", sp.getBoolean("read_only", false));
@@ -493,14 +495,27 @@ public class AgentRelayService extends Service {
         }
     }
 
-    private File resolveDefaultDir(String configuredRoot, boolean rootMode) {
+    private File resolveDefaultDir(String defaultDir, String configuredRoot, boolean rootMode) {
         if (configuredRoot != null && !configuredRoot.isEmpty()) {
             File f = new File(configuredRoot);
             if (f.isDirectory()) return f;
         }
-        File dl = new File(DEFAULT_ANDROID_DIR);
-        if (rootMode || (dl.isDirectory() && dl.canWrite())) {
+        String chosen = (defaultDir != null && !defaultDir.isEmpty()) ? defaultDir : DEFAULT_ANDROID_DIR;
+        File dl = new File(chosen);
+        if (rootMode) {
+            if (!dl.exists()) {
+                try {
+                    new ProcessBuilder("su", "-c", "mkdir -p " + shellQuote(chosen)).start().waitFor();
+                } catch (Exception ignored) {}
+            }
             return dl;
+        }
+        if (dl.isDirectory() && dl.canWrite()) {
+            return dl;
+        }
+        File fallback = new File(DEFAULT_ANDROID_DIR);
+        if (fallback.isDirectory() && fallback.canWrite()) {
+            return fallback;
         }
         return getFilesDir();
     }

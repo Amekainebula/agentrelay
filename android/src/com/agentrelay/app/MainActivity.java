@@ -57,6 +57,7 @@ public class MainActivity extends Activity {
                 ed.putString("server", o.optString("server", "").trim());
                 ed.putString("server_key", o.optString("server_key", "").trim());
                 ed.putString("root_dir", o.optString("root_dir", "").trim());
+                ed.putString("default_dir", o.optString("default_dir", "/sdcard/Download").trim());
                 ed.putString("static_code", o.optString("static_code", "").trim());
                 ed.putBoolean("insecure_tls", o.optBoolean("insecure_tls", false));
                 ed.putBoolean("read_only", o.optBoolean("read_only", false));
@@ -97,6 +98,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void respondConfirm(boolean allow) {
             AgentRelayService.respondConfirm(allow);
+        }
+
+        @JavascriptInterface
+        public void saveDefaultDir(String dir) {
+            String clean = dir == null ? "" : dir.trim();
+            if (clean.isEmpty()) clean = "/sdcard/Download";
+            getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).edit()
+                    .putString("default_dir", clean).apply();
         }
 
         @JavascriptInterface
