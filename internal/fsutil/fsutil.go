@@ -29,15 +29,15 @@ type Manager struct {
 }
 
 type uploadSession struct {
+	mu         sync.Mutex
 	id         string
 	targetPath string
 	tmpFile    *os.File
 	tmpPath    string
 	expectedSz int64
 	received   int64
+	chunks     map[int64]int64
 	shaHint    string
-	hasher     io.Writer
-	sum        interface{ Sum([]byte) []byte }
 	createdAt  time.Time
 }
 
@@ -372,6 +372,7 @@ func (m *Manager) Mkdir(req protocol.MkdirReq) (protocol.MkdirResp, error) {
 }
 
 // Delete removes a file or directory.
+// On supported Windows builds, it moves targets to the Recycle Bin unless req.Permanent is true.
 func (m *Manager) Delete(req protocol.DeleteReq) (protocol.DeleteResp, error) {
 	if m.readOnly {
 		return protocol.DeleteResp{}, errors.New("agent is running in read-only mode")
@@ -383,18 +384,44 @@ func (m *Manager) Delete(req protocol.DeleteReq) (protocol.DeleteResp, error) {
 	if err != nil {
 		return protocol.DeleteResp{}, err
 	}
-	if m.rootDir != "" && filepath.Clean(target) == m.rootDir {
+	clean := filepath.Clean(target)
+	if filepath.Dir(clean) == clean {
+		return protocol.DeleteResp{}, errors.New("refusing to delete filesystem root directory")
+	}
+	if m.rootDir != "" && clean == m.rootDir {
 		return protocol.DeleteResp{}, errors.New("refusing to delete sandbox root directory")
 	}
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return protocol.DeleteResp{}, err
+	}
+	if info.IsDir() && !req.Recursive {
+		entries, rerr := os.ReadDir(clean)
+		if rerr != nil {
+			return protocol.DeleteResp{}, rerr
+		}
+		if len(entries) > 0 {
+			return protocol.DeleteResp{}, errors.New("directory is not empty (use recursive=true)")
+		}
+	}
+	if !req.Permanent {
+		trashed, terr := moveToTrash(clean)
+		if terr != nil {
+			return protocol.DeleteResp{}, terr
+		}
+		if trashed {
+			return protocol.DeleteResp{Path: clean, Trashed: true}, nil
+		}
+	}
 	if req.Recursive {
-		err = os.RemoveAll(target)
+		err = os.RemoveAll(clean)
 	} else {
-		err = os.Remove(target)
+		err = os.Remove(clean)
 	}
 	if err != nil {
 		return protocol.DeleteResp{}, err
 	}
-	return protocol.DeleteResp{Path: target}, nil
+	return protocol.DeleteResp{Path: clean, Trashed: false}, nil
 }
 
 // UploadBegin initializes a chunked binary upload.
@@ -424,7 +451,6 @@ func (m *Manager) UploadBegin(req protocol.UploadBeginReq) (protocol.UploadBegin
 		_ = os.Remove(tmp.Name())
 		return protocol.UploadBeginResp{}, err
 	}
-	h := sha256.New()
 	m.mu.Lock()
 	m.uploads[id] = &uploadSession{
 		id:         id,
@@ -432,9 +458,8 @@ func (m *Manager) UploadBegin(req protocol.UploadBeginReq) (protocol.UploadBegin
 		tmpFile:    tmp,
 		tmpPath:    tmp.Name(),
 		expectedSz: req.Size,
+		chunks:     make(map[int64]int64),
 		shaHint:    strings.ToLower(strings.TrimSpace(req.SHA256)),
-		hasher:     h,
-		sum:        h,
 		createdAt:  time.Now(),
 	}
 	m.mu.Unlock()
@@ -442,11 +467,12 @@ func (m *Manager) UploadBegin(req protocol.UploadBeginReq) (protocol.UploadBegin
 	return protocol.UploadBeginResp{
 		TransferID: id,
 		Path:       target,
-		ChunkSize:  protocol.DefaultChunkBytes,
+		ChunkSize:  protocol.FastChunkBytes,
+		Parallel:   true,
 	}, nil
 }
 
-// UploadChunk appends one sequential chunk to an active upload.
+// UploadChunk writes one chunk (sequential or out-of-order parallel) to an active upload.
 func (m *Manager) UploadChunk(req protocol.UploadChunkReq) (protocol.UploadChunkResp, error) {
 	m.mu.Lock()
 	sess, ok := m.uploads[req.TransferID]
@@ -454,21 +480,29 @@ func (m *Manager) UploadChunk(req protocol.UploadChunkReq) (protocol.UploadChunk
 	if !ok {
 		return protocol.UploadChunkResp{}, fmt.Errorf("unknown upload transfer id: %s", req.TransferID)
 	}
-	if req.Offset != sess.received {
-		return protocol.UploadChunkResp{}, fmt.Errorf("unexpected chunk offset %d (expected %d)", req.Offset, sess.received)
+	if req.Offset < 0 {
+		return protocol.UploadChunkResp{}, fmt.Errorf("invalid negative chunk offset: %d", req.Offset)
 	}
 	data, err := base64.StdEncoding.DecodeString(req.DataBase64)
 	if err != nil {
 		return protocol.UploadChunkResp{}, fmt.Errorf("decode base64 chunk: %w", err)
 	}
-	if _, err := sess.tmpFile.Write(data); err != nil {
+	if _, err := sess.tmpFile.WriteAt(data, req.Offset); err != nil {
 		return protocol.UploadChunkResp{}, err
 	}
-	_, _ = sess.hasher.Write(data)
-	sess.received += int64(len(data))
+	sess.mu.Lock()
+	if prev, seen := sess.chunks[req.Offset]; !seen {
+		sess.chunks[req.Offset] = int64(len(data))
+		sess.received += int64(len(data))
+	} else if prev != int64(len(data)) {
+		sess.mu.Unlock()
+		return protocol.UploadChunkResp{}, fmt.Errorf("conflicting duplicate chunk at offset %d", req.Offset)
+	}
+	received := sess.received
+	sess.mu.Unlock()
 	return protocol.UploadChunkResp{
 		TransferID: req.TransferID,
-		Received:   sess.received,
+		Received:   received,
 	}, nil
 }
 
@@ -483,15 +517,22 @@ func (m *Manager) UploadCommit(req protocol.UploadCommitReq) (protocol.UploadCom
 	if !ok {
 		return protocol.UploadCommitResp{}, fmt.Errorf("unknown upload transfer id: %s", req.TransferID)
 	}
+	sess.mu.Lock()
+	received := sess.received
+	sess.mu.Unlock()
 	if err := sess.tmpFile.Close(); err != nil {
 		_ = os.Remove(sess.tmpPath)
 		return protocol.UploadCommitResp{}, err
 	}
-	if sess.expectedSz >= 0 && sess.received != sess.expectedSz {
+	if sess.expectedSz >= 0 && received != sess.expectedSz {
 		_ = os.Remove(sess.tmpPath)
-		return protocol.UploadCommitResp{}, fmt.Errorf("size mismatch: got %d, expected %d", sess.received, sess.expectedSz)
+		return protocol.UploadCommitResp{}, fmt.Errorf("size mismatch: got %d, expected %d", received, sess.expectedSz)
 	}
-	gotSHA := hex.EncodeToString(sess.sum.Sum(nil))
+	gotSHA, err := fileSHA256(sess.tmpPath)
+	if err != nil {
+		_ = os.Remove(sess.tmpPath)
+		return protocol.UploadCommitResp{}, err
+	}
 	expectedSHA := strings.ToLower(strings.TrimSpace(req.SHA256))
 	if expectedSHA == "" {
 		expectedSHA = sess.shaHint
@@ -506,7 +547,7 @@ func (m *Manager) UploadCommit(req protocol.UploadCommitReq) (protocol.UploadCom
 	}
 	return protocol.UploadCommitResp{
 		Path:   sess.targetPath,
-		Size:   sess.received,
+		Size:   received,
 		SHA256: gotSHA,
 	}, nil
 }
@@ -565,11 +606,12 @@ func (m *Manager) DownloadBegin(req protocol.DownloadBeginReq) (protocol.Downloa
 		TransferID: id,
 		Path:       target,
 		Size:       info.Size(),
-		ChunkSize:  protocol.DefaultChunkBytes,
+		ChunkSize:  protocol.FastChunkBytes,
+		Parallel:   true,
 	}, nil
 }
 
-// DownloadChunk reads a chunk from an active download session.
+// DownloadChunk reads a chunk at req.Offset (safe for concurrent ReadAt calls).
 func (m *Manager) DownloadChunk(req protocol.DownloadChunkReq) (protocol.DownloadChunkResp, error) {
 	m.mu.Lock()
 	sess, ok := m.downloads[req.TransferID]
@@ -578,15 +620,12 @@ func (m *Manager) DownloadChunk(req protocol.DownloadChunkReq) (protocol.Downloa
 		return protocol.DownloadChunkResp{}, fmt.Errorf("unknown download transfer id: %s", req.TransferID)
 	}
 	limit := req.Limit
-	if limit <= 0 || limit > protocol.DefaultChunkBytes {
-		limit = protocol.DefaultChunkBytes
-	}
-	if _, err := sess.file.Seek(req.Offset, io.SeekStart); err != nil {
-		return protocol.DownloadChunkResp{}, err
+	if limit <= 0 || limit > protocol.FastChunkBytes {
+		limit = protocol.FastChunkBytes
 	}
 	buf := make([]byte, limit)
-	n, err := io.ReadFull(sess.file, buf)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+	n, err := sess.file.ReadAt(buf, req.Offset)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return protocol.DownloadChunkResp{}, err
 	}
 	eof := req.Offset+int64(n) >= sess.size

@@ -19,8 +19,16 @@ const (
 	// MaxFrameBytes bounds individual WebSocket JSON messages.
 	MaxFrameBytes = 2 << 20 // 2 MiB
 
-	// DefaultChunkBytes is the raw file payload chunk size for uploads/downloads.
+	// DefaultChunkBytes is the legacy raw file payload chunk size for uploads/downloads.
 	DefaultChunkBytes = 256 << 10 // 256 KiB
+
+	// FastChunkBytes is used by parallel-capable agents (still fits well inside MaxFrameBytes after base64).
+	FastChunkBytes = 512 << 10 // 512 KiB
+
+	// DefaultTransferWindow is the default number of concurrent chunks in flight.
+	// Keeping 1 avoids TCP bufferbloat on lossy cross-border relays; users on clean links can raise it (up to 16).
+	DefaultTransferWindow = 1
+	MaxTransferWindow     = 16
 
 	// DefaultExecTimeoutSec is used when an exec request omits timeout.
 	DefaultExecTimeoutSec = 30
@@ -275,15 +283,17 @@ type MkdirResp struct {
 	Path string `json:"path"`
 }
 
-// DeleteReq removes a file or directory.
+// DeleteReq removes a file or directory (moves to Recycle Bin by default on Windows).
 type DeleteReq struct {
 	Path      string `json:"path"`
 	Recursive bool   `json:"recursive,omitempty"`
+	Permanent bool   `json:"permanent,omitempty"`
 }
 
 // DeleteResp confirms deletion.
 type DeleteResp struct {
-	Path string `json:"path"`
+	Path    string `json:"path"`
+	Trashed bool   `json:"trashed,omitempty"`
 }
 
 // UploadBeginReq initializes a chunked file upload to the target.
@@ -299,6 +309,7 @@ type UploadBeginResp struct {
 	TransferID string `json:"transfer_id"`
 	Path       string `json:"path"`
 	ChunkSize  int    `json:"chunk_size"`
+	Parallel   bool   `json:"parallel,omitempty"`
 }
 
 // UploadChunkReq sends one base64-encoded chunk.
@@ -343,6 +354,7 @@ type DownloadBeginResp struct {
 	Path       string `json:"path"`
 	Size       int64  `json:"size"`
 	ChunkSize  int    `json:"chunk_size"`
+	Parallel   bool   `json:"parallel,omitempty"`
 }
 
 // DownloadChunkReq requests the next chunk at offset.

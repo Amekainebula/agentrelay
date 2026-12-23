@@ -8,12 +8,16 @@ import (
 
 // Profile stores default connection details for the host CLI/MCP client.
 type Profile struct {
-	Server      string `json:"server"`
-	DeviceID    string `json:"device_id"`
-	AccessCode  string `json:"access_code"`
-	ServerKey   string `json:"server_key,omitempty"`
-	InsecureTLS bool   `json:"insecure_tls,omitempty"`
-	ClientName  string `json:"client_name,omitempty"`
+	Server         string `json:"server"`
+	DeviceID       string `json:"device_id"`
+	AccessCode     string `json:"access_code"`
+	ServerKey      string `json:"server_key,omitempty"`
+	InsecureTLS    bool   `json:"insecure_tls,omitempty"`
+	ClientName     string `json:"client_name,omitempty"`
+	ProxyMode      string `json:"proxy_mode,omitempty"`
+	ProxyURL       string `json:"proxy_url,omitempty"`
+	LocalAddr      string `json:"local_addr,omitempty"`
+	TransferWindow int    `json:"transfer_window,omitempty"`
 }
 
 // ConfigPath returns ~/.agentrelay/config.json.

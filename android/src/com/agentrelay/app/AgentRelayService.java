@@ -41,6 +41,7 @@ public class AgentRelayService extends Service {
     private static final Pattern PAT_UPLOAD_DONE = Pattern.compile("^UPLOAD DONE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
     private static final Pattern PAT_WRITE = Pattern.compile("^WRITE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
     private static final Pattern PAT_DOWNLOAD = Pattern.compile("^DOWNLOAD START\\s+(.+)$");
+    private static final Pattern PAT_DELETE = Pattern.compile("^DELETE\\s+(?:\\[([^\\]]+)\\]\\s+)?(.+?)(?:\\s+\\(recursive=(true|false)\\))?$");
     private static final String DEFAULT_ANDROID_DIR = "/sdcard/Download";
     private static final String PREF_TRANSFERS = "transfers_json";
 
@@ -433,7 +434,21 @@ public class AgentRelayService extends Service {
                 out.put("logs", arr);
 
                 JSONArray tarr = new JSONArray();
-                for (JSONObject t : sTransfers) tarr.put(t);
+                for (JSONObject t : sTransfers) {
+                    JSONObject copy = new JSONObject(t.toString());
+                    if ("recv".equals(copy.optString("dir")) && !copy.optBoolean("deleted", false)) {
+                        String p = copy.optString("path", "");
+                        if (!p.isEmpty()) {
+                            File f = new File(p);
+                            File parent = f.getParentFile();
+                            if (parent != null && parent.exists() && parent.canRead() && !f.exists()) {
+                                copy.put("deleted", true);
+                                copy.put("delete_mode", "已删除");
+                            }
+                        }
+                    }
+                    tarr.put(copy);
+                }
                 out.put("transfers", tarr);
 
                 JSONObject st = new JSONObject();
@@ -535,6 +550,45 @@ public class AgentRelayService extends Service {
     }
 
     private void trackTransfer(String msg) {
+        Matcher mdel = PAT_DELETE.matcher(msg);
+        if (mdel.find()) {
+            String tag = mdel.group(1) != null ? mdel.group(1).trim() : "";
+            if ("失败".equals(tag)) return;
+            String delPath = normalizeAndroidPath(mdel.group(2));
+            boolean rec = "true".equals(mdel.group(3));
+            String mode = "回收站".equals(tag) ? "回收站" : "已删除";
+            JSONArray snapshot = null;
+            synchronized (LOCK) {
+                boolean changed = false;
+                for (JSONObject t : sTransfers) {
+                    if (!"recv".equals(t.optString("dir")) || t.optBoolean("deleted", false)) continue;
+                    String tp = normalizeAndroidPath(t.optString("path", ""));
+                    if (tp.equals(delPath) || (rec && !delPath.isEmpty() && tp.startsWith(delPath + "/"))) {
+                        try {
+                            t.put("deleted", true);
+                            t.put("delete_mode", mode);
+                            changed = true;
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (changed) {
+                    snapshot = new JSONArray();
+                    for (JSONObject t : sTransfers) snapshot.put(t);
+                }
+            }
+            if (snapshot != null) {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(PREF_TRANSFERS, snapshot.toString()).apply();
+            }
+            String rawDel = mdel.group(2).trim();
+            if (rawDel.startsWith("/sdcard/") || rawDel.startsWith("/storage/")) {
+                try {
+                    MediaScannerConnection.scanFile(this, new String[]{rawDel}, null, null);
+                } catch (Exception ignored) {}
+            }
+            return;
+        }
+
         String dir = null;
         String path = null;
         long size = -1;
@@ -592,6 +646,17 @@ public class AgentRelayService extends Service {
             sTransfers.clear();
         }
         ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_TRANSFERS).apply();
+    }
+
+    private static String normalizeAndroidPath(String p) {
+        String s = p == null ? "" : p.trim().replace('\\', '/');
+        while (s.endsWith("/") && s.length() > 1) {
+            s = s.substring(0, s.length() - 1);
+        }
+        if (s.startsWith("/storage/emulated/0/")) {
+            s = "/sdcard/" + s.substring("/storage/emulated/0/".length());
+        }
+        return s;
     }
 
     private static String shellQuote(String s) {

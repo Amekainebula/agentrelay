@@ -193,12 +193,27 @@ func (s *MCPServer) callTool(ctx context.Context, name string, raw json.RawMessa
 		defer cancel()
 		target, err := s.client.Connect(cctx, p)
 		if err != nil {
-			return err.Error(), true
+			msg := err.Error()
+			if strings.Contains(strings.ToLower(msg), "already has an active controller session") {
+				msg += "（提示：同一时间仅允许一个主控端接入，请先在 AgentRelay 桌面窗口点击「断开连接」或使用「断开并复制接管指令」释放会话后再试）"
+			}
+			return msg, true
 		}
+		AppendMCPEvent(MCPEvent{
+			Kind:   "connect",
+			Target: target.Hostname,
+			Cmd:    fmt.Sprintf("[已连接] %s (%s/%s, ID %s)", target.Hostname, target.OS, target.Arch, protocol.FormatDeviceID(target.DeviceID)),
+		})
 		return toJSON(target), false
 
 	case "remote_disconnect":
+		t := s.client.Target()
 		s.client.Close()
+		AppendMCPEvent(MCPEvent{
+			Kind:   "disconnect",
+			Target: t.Hostname,
+			Cmd:    "[已断开] AI MCP 会话已断开",
+		})
 		return "disconnected", false
 
 	case "remote_status":
@@ -224,10 +239,34 @@ func (s *MCPServer) callTool(ctx context.Context, name string, raw json.RawMessa
 		}
 		cctx, cancel := context.WithTimeout(ctx, timeout+10*time.Second)
 		defer cancel()
+		t := s.client.Target()
 		resp, err := s.client.Exec(cctx, req)
 		if err != nil {
+			AppendMCPEvent(MCPEvent{
+				Kind:     "exec",
+				Target:   t.Hostname,
+				Cmd:      req.Command,
+				Shell:    req.Shell,
+				Cwd:      req.Cwd,
+				ExitCode: -1,
+				Stderr:   err.Error(),
+			})
 			return err.Error(), true
 		}
+		AppendMCPEvent(MCPEvent{
+			Kind:       "exec",
+			Target:     t.Hostname,
+			Cmd:        req.Command,
+			Shell:      resp.Shell,
+			Cwd:        resp.Cwd,
+			ExitCode:   resp.ExitCode,
+			DurationMs: resp.DurationMs,
+			Stdout:     resp.Stdout,
+			Stderr:     resp.Stderr,
+			TimedOut:   resp.TimedOut,
+			Canceled:   resp.Canceled,
+			Truncated:  resp.Truncated,
+		})
 		return toJSON(resp), false
 
 	case "remote_list_dir":

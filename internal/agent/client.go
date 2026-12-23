@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 
 	"agentrelay/internal/executil"
 	"agentrelay/internal/fsutil"
+	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
 	"agentrelay/internal/wsutil"
 )
@@ -34,7 +36,13 @@ type Config struct {
 	Shell          string
 	InsecureTLS    bool
 	NoInteractive  bool
+	LogFile        string // optional path for persistent audit log
+	ProxyMode      string // "" / "default" | "direct" | "custom"
+	ProxyURL       string // e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:1080
+	LocalAddr      string // optional local outbound bind IP or ip:port
 }
+
+const maxAuditLogBytes = 5 << 20 // 5 MiB rotation cap
 
 // ConfirmRequest describes a pending interactive pairing approval.
 type ConfirmRequest struct {
@@ -67,6 +75,7 @@ type Snapshot struct {
 	HasStaticCode  bool            `json:"has_static_code"`
 	LastError      string          `json:"last_error,omitempty"`
 	PendingConfirm *ConfirmRequest `json:"pending_confirm,omitempty"`
+	LogFile        string          `json:"log_file,omitempty"`
 	Logs           []LogEntry      `json:"logs"`
 }
 
@@ -94,9 +103,10 @@ type Client struct {
 	confirmCh      chan bool
 	waitingYes     bool
 
-	quitCh chan struct{}
-	once   sync.Once
-	out    io.Writer
+	quitCh    chan struct{}
+	once      sync.Once
+	out       io.Writer
+	logFileMu sync.Mutex
 }
 
 // New creates a new target agent Client.
@@ -204,6 +214,7 @@ func (c *Client) Snapshot() Snapshot {
 		HasStaticCode:  c.cfg.StaticCode != "",
 		LastError:      c.lastError,
 		PendingConfirm: pend,
+		LogFile:        c.cfg.LogFile,
 		Logs:           logs,
 	}
 }
@@ -345,6 +356,13 @@ func (c *Client) runOnce(ctx context.Context) error {
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: c.cfg.InsecureTLS,
 		},
+	}
+	if err := netutil.ConfigureWSDialer(&dialer, netutil.OutboundOptions{
+		ProxyMode: c.cfg.ProxyMode,
+		ProxyURL:  c.cfg.ProxyURL,
+		LocalAddr: c.cfg.LocalAddr,
+	}); err != nil {
+		return err
 	}
 	raw, _, err := dialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
@@ -614,9 +632,17 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	case protocol.ActionDeletePath:
 		var req protocol.DeleteReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
-			res, err = c.fs.Delete(req)
+			var delResp protocol.DeleteResp
+			delResp, err = c.fs.Delete(req)
+			res = delResp
 			if err == nil {
-				c.logf("DELETE %s (recursive=%v)", req.Path, req.Recursive)
+				mode := "永久"
+				if delResp.Trashed {
+					mode = "回收站"
+				}
+				c.logf("DELETE [%s] %s (recursive=%v)", mode, delResp.Path, req.Recursive)
+			} else {
+				c.logf("DELETE [失败] %s: %v", req.Path, err)
 			}
 		}
 
@@ -808,9 +834,30 @@ func (c *Client) logf(format string, args ...any) {
 		c.logs = c.logs[len(c.logs)-200:]
 	}
 	out := c.out
+	logFile := c.cfg.LogFile
 	c.mu.Unlock()
 	fmt.Fprintf(out, "[%s] %s\n", ts, msg)
+	if logFile != "" {
+		c.appendAuditLog(logFile, kind, msg)
+	}
 	c.notify()
+}
+
+func (c *Client) appendAuditLog(path, kind, msg string) {
+	c.logFileMu.Lock()
+	defer c.logFileMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	if info, err := os.Stat(path); err == nil && info.Size() >= maxAuditLogBytes {
+		_ = os.Rename(path, path+".old")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s [%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), kind, msg)
 }
 
 func normalizeAgentURL(raw string) string {

@@ -3,22 +3,24 @@ package gui
 import (
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"agentrelay/internal/agent"
 	"agentrelay/internal/controller"
+	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
 )
 
@@ -43,14 +45,72 @@ type Settings struct {
 	RequireConfirm bool   `json:"require_confirm,omitempty"`
 	Shell          string `json:"shell,omitempty"`
 	KeepBackground bool   `json:"keep_background,omitempty"`
+	AuditLog       *bool  `json:"audit_log,omitempty"`
+	DownloadDir    string `json:"download_dir,omitempty"`
+	ProxyMode      string `json:"proxy_mode,omitempty"`
+	ProxyURL       string `json:"proxy_url,omitempty"`
+	LocalAddr      string `json:"local_addr,omitempty"`
+	TransferWindow int    `json:"transfer_window,omitempty"`
+	UIPort         int    `json:"ui_port,omitempty"`
+}
+
+func (s Settings) effectiveWindow() int {
+	if s.TransferWindow <= 0 {
+		return protocol.DefaultTransferWindow
+	}
+	if s.TransferWindow > protocol.MaxTransferWindow {
+		return protocol.MaxTransferWindow
+	}
+	return s.TransferWindow
+}
+
+func (s Settings) outboundOptions() netutil.OutboundOptions {
+	return netutil.OutboundOptions{
+		ProxyMode: s.ProxyMode,
+		ProxyURL:  s.ProxyURL,
+		LocalAddr: s.LocalAddr,
+	}
+}
+
+func (s Settings) auditLogEnabled() bool {
+	if s.AuditLog == nil {
+		return true
+	}
+	return *s.AuditLog
+}
+
+func defaultDownloadDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "."
+	}
+	return filepath.Join(home, "Downloads")
+}
+
+func (s Settings) effectiveDownloadDir() string {
+	if d := strings.TrimSpace(s.DownloadDir); d != "" {
+		return d
+	}
+	return defaultDownloadDir()
+}
+
+func defaultAuditLogPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		home, _ := os.UserHomeDir()
+		dir = home
+	}
+	return filepath.Join(dir, "AgentRelay", "audit.log")
 }
 
 func defaultSettings() Settings {
+	auditOn := true
 	return Settings{
 		Server:         DefaultServerURL,
 		InsecureTLS:    strings.EqualFold(DefaultInsecureTLS, "true"),
 		Shell:          "auto",
 		KeepBackground: false,
+		AuditLog:       &auditOn,
 	}
 }
 
@@ -101,6 +161,66 @@ type DisconnectNotice struct {
 	DeviceID string `json:"device_id,omitempty"`
 }
 
+// UploadTask tracks one queued, active, or completed local-to-remote upload.
+type UploadTask struct {
+	ID         string `json:"id"`
+	TargetID   string `json:"target_id,omitempty"`
+	Name       string `json:"name"`
+	RelPath    string `json:"rel_path,omitempty"`
+	RemotePath string `json:"remote_path"`
+	Size       int64  `json:"size"`
+	Sent       int64  `json:"sent"`
+	Percent    int    `json:"percent"`
+	SpeedBps   int64  `json:"speed_bps"`
+	Status     string `json:"status"` // queued, uploading, done, canceled, deleted, error
+	Error      string `json:"error,omitempty"`
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at,omitempty"`
+}
+
+type uploadEntry struct {
+	task       UploadTask
+	tmpPath    string
+	cancel     context.CancelFunc
+	lastPush   time.Time
+	startedAtT time.Time
+	lastSpeedT time.Time
+	lastSpeedB int64
+}
+
+// DownloadTask tracks one queued, active, or completed remote-to-local download.
+type DownloadTask struct {
+	ID         string `json:"id"`
+	TargetID   string `json:"target_id,omitempty"`
+	Name       string `json:"name"`
+	RemotePath string `json:"remote_path"`
+	LocalPath  string `json:"local_path"`
+	Size       int64  `json:"size"`
+	Received   int64  `json:"received"`
+	Percent    int    `json:"percent"`
+	SpeedBps   int64  `json:"speed_bps"`
+	Status     string `json:"status"` // queued, downloading, done, canceled, error
+	Error      string `json:"error,omitempty"`
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at,omitempty"`
+}
+
+type downloadEntry struct {
+	task       DownloadTask
+	cancel     context.CancelFunc
+	lastPush   time.Time
+	startedAtT time.Time
+	lastSpeedT time.Time
+	lastSpeedB int64
+}
+
+const (
+	maxUploadHistory   = 50
+	maxDownloadHistory = 50
+	maxScanFiles       = 500
+	maxScanDepth       = 12
+)
+
 // App coordinates the local loopback UI server, target agent, and remote controller.
 type App struct {
 	token   string
@@ -116,6 +236,10 @@ type App struct {
 	ctrlLastID   string
 	ctrlLastHost string
 	execCancel   context.CancelFunc
+	uploads      []*uploadEntry
+	uploadBusy   bool
+	downloads    []*downloadEntry
+	downloadBusy bool
 	sseClients   map[chan []byte]struct{}
 	activeSSE    int
 	shuttingDown bool
@@ -164,7 +288,12 @@ func New(opts Options) *App {
 			DeviceID: protocol.FormatDeviceID(id),
 			Time:     time.Now().Format("15:04:05"),
 		}
+		cancels := app.cancelAllUploadsLocked("连接已断开")
+		cancels = append(cancels, app.cancelAllDownloadsLocked("连接已断开")...)
 		app.mu.Unlock()
+		for _, fn := range cancels {
+			fn()
+		}
 		app.broadcastState()
 	})
 	return app
@@ -174,7 +303,14 @@ func New(opts Options) *App {
 func (a *App) Run(ctx context.Context, opts Options) error {
 	addr := opts.ListenAddr
 	if addr == "" {
-		addr = "127.0.0.1:0"
+		a.mu.Lock()
+		p := a.settings.UIPort
+		a.mu.Unlock()
+		if p >= 1024 && p <= 65535 {
+			addr = fmt.Sprintf("127.0.0.1:%d", p)
+		} else {
+			addr = "127.0.0.1:0"
+		}
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -199,6 +335,9 @@ func (a *App) Run(ctx context.Context, opts Options) error {
 			fmt.Fprintf(os.Stderr, "start agent warning: %v\n", err)
 		}
 	}
+
+	// Watch shared MCP command history file so AI-executed commands appear live in the terminal.
+	go a.watchMCPHistory()
 
 	// Ensure OS signals trigger clean shutdown even when WebView2 owns the main thread.
 	go func() {
@@ -231,6 +370,8 @@ func (a *App) Run(ctx context.Context, opts Options) error {
 	}
 
 	a.stopAgent()
+	a.cancelAllUploads("应用已退出")
+	a.cancelAllDownloads("应用已退出")
 	a.ctrlClient.Close()
 	shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -260,6 +401,10 @@ func (a *App) startAgent() error {
 	if strings.TrimSpace(s.Server) == "" {
 		return fmt.Errorf("请先配置中继服务器地址")
 	}
+	logFile := ""
+	if s.auditLogEnabled() {
+		logFile = defaultAuditLogPath()
+	}
 	ag, err := agent.New(agent.Config{
 		ServerURL:      s.Server,
 		ServerKey:      s.ServerKey,
@@ -270,6 +415,10 @@ func (a *App) startAgent() error {
 		Shell:          s.Shell,
 		InsecureTLS:    s.InsecureTLS,
 		NoInteractive:  true,
+		LogFile:        logFile,
+		ProxyMode:      s.ProxyMode,
+		ProxyURL:       s.ProxyURL,
+		LocalAddr:      s.LocalAddr,
 	})
 	if err != nil {
 		return err
@@ -375,12 +524,19 @@ func (a *App) buildState() map[string]any {
 	}
 
 	return map[string]any{
-		"agent_running": running,
-		"agent":         snap,
-		"settings":      s,
-		"controller":    ctrlInfo,
-		"exe_path":      a.exePath,
-		"mcp_config":    string(mcpJSON),
+		"agent_running":     running,
+		"agent":             snap,
+		"agent_transfers":   buildAgentTransfers(snap.Logs),
+		"settings":          s,
+		"audit_log_enabled": s.auditLogEnabled(),
+		"audit_log_path":    defaultAuditLogPath(),
+		"download_dir":      s.effectiveDownloadDir(),
+		"controller":        ctrlInfo,
+		"uploads":           a.uploadSnapshots(),
+		"downloads":         a.downloadSnapshots(),
+		"mcp_events":        controller.LoadMCPEvents(40),
+		"exe_path":          a.exePath,
+		"mcp_config":        string(mcpJSON),
 	}
 }
 
@@ -523,6 +679,22 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		s.RootDir = strings.TrimSpace(s.RootDir)
+		s.DownloadDir = strings.TrimSpace(s.DownloadDir)
+		s.ProxyMode = netutil.NormalizeProxyMode(s.ProxyMode)
+		s.ProxyURL = strings.TrimSpace(s.ProxyURL)
+		s.LocalAddr = strings.TrimSpace(s.LocalAddr)
+		if s.TransferWindow < 0 || s.TransferWindow > protocol.MaxTransferWindow {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("传输并发窗口须在 1–%d 之间", protocol.MaxTransferWindow)})
+			return
+		}
+		if s.UIPort != 0 && (s.UIPort < 1024 || s.UIPort > 65535) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "本机 UI 端口须为 0（自动随机）或 1024–65535"})
+			return
+		}
+		if err := s.outboundOptions().Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 		s.StaticCode = protocol.NormalizeAccessCode(s.StaticCode)
 		if strings.TrimSpace(s.Shell) == "" {
 			s.Shell = "auto"
@@ -577,11 +749,15 @@ func (a *App) handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 		defer cancel()
 		target, err := a.ctrlClient.Connect(ctx, controller.Profile{
-			Server:      srv,
-			ServerKey:   s.ServerKey,
-			InsecureTLS: insecure,
-			DeviceID:    body.ID,
-			AccessCode:  body.Code,
+			Server:         srv,
+			ServerKey:      s.ServerKey,
+			InsecureTLS:    insecure,
+			DeviceID:       body.ID,
+			AccessCode:     body.Code,
+			ProxyMode:      s.ProxyMode,
+			ProxyURL:       s.ProxyURL,
+			LocalAddr:      s.LocalAddr,
+			TransferWindow: s.effectiveWindow(),
 		})
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -609,7 +785,12 @@ func (a *App) handler() http.Handler {
 			a.execCancel()
 			a.execCancel = nil
 		}
+		cancels := a.cancelAllUploadsLocked("已断开连接")
+		cancels = append(cancels, a.cancelAllDownloadsLocked("已断开连接")...)
 		a.mu.Unlock()
+		for _, fn := range cancels {
+			fn()
+		}
 		a.ctrlClient.Close()
 		a.broadcastState()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -619,6 +800,15 @@ func (a *App) handler() http.Handler {
 		a.mu.Lock()
 		a.ctrlNotice = nil
 		a.mu.Unlock()
+		a.broadcastState()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/mcp/events/clear", api(func(w http.ResponseWriter, r *http.Request) {
+		if err := controller.ClearMCPEvents(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 		a.broadcastState()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
@@ -646,8 +836,10 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		healthURL := relayHealthURL(raw)
-		tr := &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: s.InsecureTLS},
+		tr, err := netutil.NewHTTPTransport(s.outboundOptions(), s.InsecureTLS)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "latency_ms": 0})
+			return
 		}
 		client := &http.Client{Transport: tr, Timeout: 6 * time.Second}
 		start := time.Now()
@@ -737,6 +929,7 @@ func (a *App) handler() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		a.reconcileUploadsWithDir(resp.Path, resp.Entries)
 		writeJSON(w, http.StatusOK, resp)
 	}))
 
@@ -793,6 +986,7 @@ func (a *App) handler() http.Handler {
 		var body struct {
 			Path      string `json:"path"`
 			Recursive bool   `json:"recursive"`
+			Permanent bool   `json:"permanent"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -800,15 +994,28 @@ func (a *App) handler() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		resp, err := a.ctrlClient.Delete(ctx, body.Path, body.Recursive)
+		resp, err := a.ctrlClient.DeleteWithOptions(ctx, protocol.DeleteReq{
+			Path:      body.Path,
+			Recursive: body.Recursive,
+			Permanent: body.Permanent,
+		})
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		mode := "已从目标机删除"
+		if resp.Trashed {
+			mode = "已移入目标机回收站"
+		}
+		a.markUploadsDeletedByPath(resp.Path, body.Recursive, mode)
 		writeJSON(w, http.StatusOK, resp)
 	}))
 
 	mux.HandleFunc("/api/ctrl/upload", api(func(w http.ResponseWriter, r *http.Request) {
+		if !a.ctrlClient.Connected() {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未连接目标机"})
+			return
+		}
 		if err := r.ParseMultipartForm(64 << 20); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -822,15 +1029,21 @@ func (a *App) handler() http.Handler {
 
 		remoteDir := strings.TrimSpace(r.FormValue("remote_dir"))
 		remotePath := strings.TrimSpace(r.FormValue("remote_path"))
+		relPath := sanitizeRelUploadPath(r.FormValue("rel_path"))
 		if remotePath == "" {
+			leaf := header.Filename
+			if relPath != "" {
+				leaf = relPath
+			}
 			if remoteDir != "" {
 				sep := "\\"
 				if strings.Contains(remoteDir, "/") && !strings.Contains(remoteDir, "\\") {
 					sep = "/"
 				}
-				remotePath = strings.TrimRight(remoteDir, "\\/") + sep + header.Filename
+				leaf = strings.ReplaceAll(leaf, "/", sep)
+				remotePath = strings.TrimRight(remoteDir, "\\/") + sep + leaf
 			} else {
-				remotePath = header.Filename
+				remotePath = leaf
 			}
 		}
 
@@ -840,22 +1053,216 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		tmpPath := tmp.Name()
-		defer os.Remove(tmpPath)
-		if _, err := io.Copy(tmp, file); err != nil {
-			_ = tmp.Close()
+		written, err := io.Copy(tmp, file)
+		_ = tmp.Close()
+		if err != nil {
+			_ = os.Remove(tmpPath)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		_ = tmp.Close()
 
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		buf := make([]byte, 8)
+		_, _ = rand.Read(buf)
+		taskID := hex.EncodeToString(buf)
+		displayName := header.Filename
+		if relPath != "" {
+			displayName = relPath
+		}
+		a.mu.Lock()
+		targetID := a.ctrlLastID
+		entry := &uploadEntry{
+			task: UploadTask{
+				ID:         taskID,
+				TargetID:   targetID,
+				Name:       displayName,
+				RelPath:    relPath,
+				RemotePath: remotePath,
+				Size:       written,
+				Status:     "queued",
+				StartedAt:  time.Now().Format("15:04:05"),
+			},
+			tmpPath: tmpPath,
+		}
+		a.uploads = append(a.uploads, entry)
+		a.pruneUploadsLocked()
+		startWorker := !a.uploadBusy
+		if startWorker {
+			a.uploadBusy = true
+		}
+		snap := entry.task
+		a.mu.Unlock()
+
+		if startWorker {
+			go a.runUploadQueue()
+		}
+		a.broadcastState()
+		writeJSON(w, http.StatusAccepted, map[string]any{"id": taskID, "task": snap})
+	}))
+
+	mux.HandleFunc("/api/ctrl/upload/cancel", api(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		ok := a.cancelUpload(strings.TrimSpace(body.ID))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	}))
+
+	mux.HandleFunc("/api/ctrl/upload/delete", api(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		resp, err := a.ctrlClient.UploadFile(ctx, tmpPath, remotePath)
+		alreadyGone, err := a.deleteUploadedFile(ctx, strings.TrimSpace(body.ID))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, resp)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "already_gone": alreadyGone})
+	}))
+
+	mux.HandleFunc("/api/ctrl/upload/remove", api(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		ok := a.removeUploadRecord(strings.TrimSpace(body.ID))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	}))
+
+	mux.HandleFunc("/api/ctrl/upload/clear", api(func(w http.ResponseWriter, r *http.Request) {
+		a.clearFinishedUploads()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/ctrl/download/scan-dir", api(func(w http.ResponseWriter, r *http.Request) {
+		if !a.ctrlClient.Connected() {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未连接目标机"})
+			return
+		}
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		res, err := a.scanRemoteDirForDownload(ctx, strings.TrimSpace(body.Path))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("/api/ctrl/download/enqueue", api(func(w http.ResponseWriter, r *http.Request) {
+		if !a.ctrlClient.Connected() {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未连接目标机"})
+			return
+		}
+		var body struct {
+			Items []struct {
+				RemotePath string `json:"remote_path"`
+				RelPath    string `json:"rel_path"`
+				Size       int64  `json:"size"`
+			} `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if len(body.Items) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未指定要下载的文件"})
+			return
+		}
+		a.mu.Lock()
+		baseDir := a.settings.effectiveDownloadDir()
+		targetID := a.ctrlLastID
+		ids := make([]string, 0, len(body.Items))
+		now := time.Now().Format("15:04:05")
+		for _, it := range body.Items {
+			rp := strings.TrimSpace(it.RemotePath)
+			if rp == "" {
+				continue
+			}
+			rel := sanitizeRelUploadPath(it.RelPath)
+			name := filepath.Base(strings.ReplaceAll(rp, "\\", "/"))
+			localTarget := filepath.Join(baseDir, name)
+			if rel != "" {
+				name = rel
+				localTarget = filepath.Join(baseDir, filepath.FromSlash(rel))
+			}
+			buf := make([]byte, 8)
+			_, _ = rand.Read(buf)
+			id := hex.EncodeToString(buf)
+			a.downloads = append(a.downloads, &downloadEntry{
+				task: DownloadTask{
+					ID:         id,
+					TargetID:   targetID,
+					Name:       name,
+					RemotePath: rp,
+					LocalPath:  localTarget,
+					Size:       it.Size,
+					Status:     "queued",
+					StartedAt:  now,
+				},
+			})
+			ids = append(ids, id)
+		}
+		a.pruneDownloadsLocked()
+		startWorker := len(ids) > 0 && !a.downloadBusy
+		if startWorker {
+			a.downloadBusy = true
+		}
+		a.mu.Unlock()
+
+		if startWorker {
+			go a.runDownloadQueue()
+		}
+		a.broadcastState()
+		writeJSON(w, http.StatusAccepted, map[string]any{"queued": len(ids), "ids": ids, "download_dir": baseDir})
+	}))
+
+	mux.HandleFunc("/api/ctrl/download/cancel", api(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		ok := a.cancelDownload(strings.TrimSpace(body.ID))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	}))
+
+	mux.HandleFunc("/api/ctrl/download/remove", api(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		ok := a.removeDownloadRecord(strings.TrimSpace(body.ID))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	}))
+
+	mux.HandleFunc("/api/ctrl/download/clear", api(func(w http.ResponseWriter, r *http.Request) {
+		a.clearFinishedDownloads()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
 	mux.HandleFunc("/api/ctrl/download", api(func(w http.ResponseWriter, r *http.Request) {
@@ -984,6 +1391,899 @@ func (a *App) handleSSE(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func (a *App) uploadSnapshots() []UploadTask {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]UploadTask, 0, len(a.uploads))
+	// Return newest first so active/recent uploads appear at the top.
+	for i := len(a.uploads) - 1; i >= 0; i-- {
+		out = append(out, a.uploads[i].task)
+	}
+	return out
+}
+
+func (a *App) pruneUploadsLocked() {
+	if len(a.uploads) <= maxUploadHistory {
+		return
+	}
+	var kept []*uploadEntry
+	finished := 0
+	for i := len(a.uploads) - 1; i >= 0; i-- {
+		e := a.uploads[i]
+		if e.task.Status == "queued" || e.task.Status == "uploading" {
+			kept = append(kept, e)
+			continue
+		}
+		if finished < maxUploadHistory {
+			finished++
+			kept = append(kept, e)
+		}
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	a.uploads = kept
+}
+
+func (a *App) runUploadQueue() {
+	for {
+		a.mu.Lock()
+		var next *uploadEntry
+		for _, e := range a.uploads {
+			if e.task.Status == "queued" {
+				next = e
+				break
+			}
+		}
+		if next == nil {
+			a.uploadBusy = false
+			a.mu.Unlock()
+			return
+		}
+		if !a.ctrlClient.Connected() {
+			next.task.Status = "canceled"
+			next.task.Error = "连接已断开"
+			next.task.FinishedAt = time.Now().Format("15:04:05")
+			tmp := next.tmpPath
+			next.tmpPath = ""
+			a.mu.Unlock()
+			if tmp != "" {
+				_ = os.Remove(tmp)
+			}
+			a.broadcastState()
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		nowStart := time.Now()
+		next.task.Status = "uploading"
+		next.task.SpeedBps = 0
+		next.cancel = cancel
+		next.lastPush = time.Time{}
+		next.startedAtT = nowStart
+		next.lastSpeedT = nowStart
+		next.lastSpeedB = 0
+		tmpPath := next.tmpPath
+		remotePath := next.task.RemotePath
+		a.mu.Unlock()
+		a.broadcastState()
+
+		_, err := a.ctrlClient.UploadFileWithProgress(ctx, tmpPath, remotePath, func(sent, total int64) {
+			a.mu.Lock()
+			if next.task.Status != "uploading" {
+				a.mu.Unlock()
+				return
+			}
+			next.task.Sent = sent
+			if total > 0 {
+				pct := int(sent * 100 / total)
+				if pct > 100 {
+					pct = 100
+				}
+				next.task.Percent = pct
+			} else {
+				next.task.Percent = 100
+			}
+			now := time.Now()
+			if dt := now.Sub(next.lastSpeedT).Seconds(); dt >= 0.15 && sent >= next.lastSpeedB {
+				inst := float64(sent-next.lastSpeedB) / dt
+				if next.task.SpeedBps > 0 {
+					next.task.SpeedBps = int64(0.6*float64(next.task.SpeedBps) + 0.4*inst)
+				} else {
+					next.task.SpeedBps = int64(inst)
+				}
+				next.lastSpeedT = now
+				next.lastSpeedB = sent
+			}
+			push := sent == 0 || sent >= total || now.Sub(next.lastPush) >= 120*time.Millisecond
+			if push {
+				next.lastPush = now
+			}
+			a.mu.Unlock()
+			if push {
+				a.broadcastState()
+			}
+		})
+		cancel()
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+
+		a.mu.Lock()
+		next.cancel = nil
+		next.tmpPath = ""
+		if next.task.Status != "canceled" {
+			next.task.FinishedAt = time.Now().Format("15:04:05")
+			switch {
+			case err == nil:
+				next.task.Status = "done"
+				next.task.Sent = next.task.Size
+				next.task.Percent = 100
+				if el := time.Since(next.startedAtT).Seconds(); el > 0 && next.task.Size > 0 {
+					next.task.SpeedBps = int64(float64(next.task.Size) / el)
+				}
+			case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+				next.task.Status = "canceled"
+				next.task.SpeedBps = 0
+				next.task.Error = "已取消"
+			default:
+				next.task.Status = "error"
+				next.task.SpeedBps = 0
+				next.task.Error = err.Error()
+			}
+		} else {
+			next.task.SpeedBps = 0
+		}
+		a.pruneUploadsLocked()
+		a.mu.Unlock()
+		a.broadcastState()
+	}
+}
+
+func (a *App) cancelUpload(id string) bool {
+	if id == "" {
+		return false
+	}
+	var cancelFn context.CancelFunc
+	var rmPath string
+	found := false
+	a.mu.Lock()
+	for _, e := range a.uploads {
+		if e.task.ID != id {
+			continue
+		}
+		if e.task.Status == "queued" {
+			e.task.Status = "canceled"
+			e.task.Error = "已取消"
+			e.task.FinishedAt = time.Now().Format("15:04:05")
+			rmPath = e.tmpPath
+			e.tmpPath = ""
+			found = true
+		} else if e.task.Status == "uploading" {
+			e.task.Status = "canceled"
+			e.task.Error = "已取消"
+			e.task.FinishedAt = time.Now().Format("15:04:05")
+			cancelFn = e.cancel
+			found = true
+		}
+		break
+	}
+	a.mu.Unlock()
+	if rmPath != "" {
+		_ = os.Remove(rmPath)
+	}
+	if cancelFn != nil {
+		cancelFn()
+	}
+	if found {
+		a.broadcastState()
+	}
+	return found
+}
+
+func (a *App) cancelAllUploadsLocked(reason string) []context.CancelFunc {
+	var cancels []context.CancelFunc
+	now := time.Now().Format("15:04:05")
+	for _, e := range a.uploads {
+		if e.task.Status == "queued" {
+			e.task.Status = "canceled"
+			e.task.Error = reason
+			e.task.FinishedAt = now
+			if e.tmpPath != "" {
+				_ = os.Remove(e.tmpPath)
+				e.tmpPath = ""
+			}
+		} else if e.task.Status == "uploading" {
+			e.task.Status = "canceled"
+			e.task.Error = reason
+			e.task.FinishedAt = now
+			if e.cancel != nil {
+				cancels = append(cancels, e.cancel)
+			}
+		}
+	}
+	return cancels
+}
+
+func (a *App) cancelAllUploads(reason string) {
+	a.mu.Lock()
+	cancels := a.cancelAllUploadsLocked(reason)
+	a.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+func sanitizeRelUploadPath(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	s = strings.TrimLeft(s, "/")
+	if s == "" {
+		return ""
+	}
+	parts := strings.Split(s, "/")
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			continue
+		}
+		clean = append(clean, p)
+	}
+	return strings.Join(clean, "/")
+}
+
+var (
+	patLogUploadDone = regexp.MustCompile(`^UPLOAD DONE\s+(.+?)\s+\((\d+)\s+bytes\)$`)
+	patLogWrite      = regexp.MustCompile(`^WRITE\s+(.+?)\s+\((\d+)\s+bytes\)$`)
+	patLogDownload   = regexp.MustCompile(`^DOWNLOAD START\s+(.+)$`)
+	patLogDelete     = regexp.MustCompile(`^DELETE\s+(?:\[([^\]]+)\]\s+)?(.+?)(?:\s+\(recursive=(true|false)\))?$`)
+)
+
+// AgentTransfer summarizes a received or sent file with live deletion awareness.
+type AgentTransfer struct {
+	Dir        string `json:"dir"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	Time       string `json:"time"`
+	Deleted    bool   `json:"deleted,omitempty"`
+	DeleteMode string `json:"delete_mode,omitempty"`
+}
+
+func normRemotePath(p string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	s = strings.TrimRight(s, "/")
+	return strings.ToLower(s)
+}
+
+func parentOfRemotePath(p string) string {
+	s := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "/")
+	idx := strings.LastIndex(s, "/")
+	if idx < 0 {
+		return ""
+	}
+	if idx == 0 {
+		return "/"
+	}
+	return s[:idx]
+}
+
+func isNotExistErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "no such file") ||
+		strings.Contains(s, "cannot find the file") ||
+		strings.Contains(s, "cannot find the path") ||
+		strings.Contains(s, "file not found") ||
+		strings.Contains(s, "does not exist")
+}
+
+func buildAgentTransfers(logs []agent.LogEntry) []AgentTransfer {
+	out := make([]AgentTransfer, 0)
+	for _, l := range logs {
+		m := l.Message
+		if mu := patLogUploadDone.FindStringSubmatch(m); mu != nil {
+			var sz int64
+			_, _ = fmt.Sscanf(mu[2], "%d", &sz)
+			p := strings.TrimSpace(mu[1])
+			out = append(out, AgentTransfer{
+				Dir:  "recv",
+				Name: filepath.Base(p),
+				Path: p,
+				Size: sz,
+				Time: l.Time,
+			})
+			continue
+		}
+		if mw := patLogWrite.FindStringSubmatch(m); mw != nil {
+			var sz int64
+			_, _ = fmt.Sscanf(mw[2], "%d", &sz)
+			p := strings.TrimSpace(mw[1])
+			out = append(out, AgentTransfer{
+				Dir:  "recv",
+				Name: filepath.Base(p),
+				Path: p,
+				Size: sz,
+				Time: l.Time,
+			})
+			continue
+		}
+		if md := patLogDownload.FindStringSubmatch(m); md != nil {
+			p := strings.TrimSpace(md[1])
+			out = append(out, AgentTransfer{
+				Dir:  "send",
+				Name: filepath.Base(p),
+				Path: p,
+				Size: -1,
+				Time: l.Time,
+			})
+			continue
+		}
+		if mdel := patLogDelete.FindStringSubmatch(m); mdel != nil {
+			tag := strings.TrimSpace(mdel[1])
+			if tag == "失败" {
+				continue
+			}
+			delPath := normRemotePath(mdel[2])
+			rec := mdel[3] == "true"
+			mode := "已删除"
+			if tag == "回收站" {
+				mode = "回收站"
+			}
+			for i := range out {
+				if out[i].Dir != "recv" || out[i].Deleted {
+					continue
+				}
+				np := normRemotePath(out[i].Path)
+				if np == delPath || (rec && delPath != "" && strings.HasPrefix(np, delPath+"/")) {
+					out[i].Deleted = true
+					out[i].DeleteMode = mode
+				}
+			}
+		}
+	}
+	// Check disk existence for still-live received files (catches shell rm / manual deletion).
+	checked := make(map[string]bool)
+	for i := range out {
+		if out[i].Dir != "recv" || out[i].Deleted {
+			continue
+		}
+		p := out[i].Path
+		if gone, ok := checked[p]; ok {
+			if gone {
+				out[i].Deleted = true
+				out[i].DeleteMode = "已删除"
+			}
+			continue
+		}
+		_, err := os.Stat(p)
+		gone := errors.Is(err, os.ErrNotExist)
+		checked[p] = gone
+		if gone {
+			out[i].Deleted = true
+			out[i].DeleteMode = "已删除"
+		}
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+func (a *App) reconcileUploadsWithDir(dirPath string, entries []protocol.DirEntry) {
+	nd := normRemotePath(dirPath)
+	if nd == "" {
+		return
+	}
+	present := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		present[normRemotePath(e.Path)] = struct{}{}
+	}
+	changed := false
+	now := time.Now().Format("15:04:05")
+	a.mu.Lock()
+	curID := a.ctrlLastID
+	for _, e := range a.uploads {
+		if e.task.Status != "done" || e.task.TargetID == "" || e.task.TargetID != curID {
+			continue
+		}
+		if normRemotePath(parentOfRemotePath(e.task.RemotePath)) != nd {
+			continue
+		}
+		if _, ok := present[normRemotePath(e.task.RemotePath)]; !ok {
+			e.task.Status = "deleted"
+			e.task.Error = "目标机上已不存在"
+			e.task.FinishedAt = now
+			changed = true
+		}
+	}
+	a.mu.Unlock()
+	if changed {
+		a.broadcastState()
+	}
+}
+
+func (a *App) markUploadsDeletedByPath(delPath string, recursive bool, reason string) {
+	nd := normRemotePath(delPath)
+	if nd == "" {
+		return
+	}
+	changed := false
+	now := time.Now().Format("15:04:05")
+	a.mu.Lock()
+	curID := a.ctrlLastID
+	for _, e := range a.uploads {
+		if e.task.Status != "done" || e.task.TargetID == "" || e.task.TargetID != curID {
+			continue
+		}
+		np := normRemotePath(e.task.RemotePath)
+		if np == nd || (recursive && strings.HasPrefix(np, nd+"/")) {
+			e.task.Status = "deleted"
+			e.task.Error = reason
+			e.task.FinishedAt = now
+			changed = true
+		}
+	}
+	a.mu.Unlock()
+	if changed {
+		a.broadcastState()
+	}
+}
+
+func (a *App) removeUploadRecord(id string) bool {
+	if id == "" {
+		return false
+	}
+	removed := false
+	a.mu.Lock()
+	kept := make([]*uploadEntry, 0, len(a.uploads))
+	for _, e := range a.uploads {
+		if e.task.ID == id && e.task.Status != "queued" && e.task.Status != "uploading" {
+			removed = true
+			continue
+		}
+		kept = append(kept, e)
+	}
+	a.uploads = kept
+	a.mu.Unlock()
+	if removed {
+		a.broadcastState()
+	}
+	return removed
+}
+
+func (a *App) deleteUploadedFile(ctx context.Context, id string) (bool, error) {
+	if id == "" {
+		return false, fmt.Errorf("缺少上传任务 ID")
+	}
+	if !a.ctrlClient.Connected() {
+		return false, fmt.Errorf("未连接目标机")
+	}
+	a.mu.Lock()
+	var target *uploadEntry
+	for _, e := range a.uploads {
+		if e.task.ID == id {
+			target = e
+			break
+		}
+	}
+	if target == nil {
+		a.mu.Unlock()
+		return false, fmt.Errorf("未找到对应的上传记录")
+	}
+	if target.task.Status != "done" {
+		a.mu.Unlock()
+		return false, fmt.Errorf("仅支持直接删除已上传完成的文件")
+	}
+	if target.task.TargetID == "" || target.task.TargetID != a.ctrlLastID {
+		a.mu.Unlock()
+		return false, fmt.Errorf("当前连接的目标机与上传时不一致，已拒绝直接删除")
+	}
+	remotePath := target.task.RemotePath
+	a.mu.Unlock()
+
+	_, err := a.ctrlClient.DeleteWithOptions(ctx, protocol.DeleteReq{
+		Path:      remotePath,
+		Recursive: false,
+		Permanent: true,
+	})
+	alreadyGone := false
+	if err != nil {
+		if !isNotExistErr(err) {
+			return false, err
+		}
+		alreadyGone = true
+	}
+	a.mu.Lock()
+	if target.task.Status == "done" {
+		target.task.Status = "deleted"
+		if alreadyGone {
+			target.task.Error = "目标机上已不存在"
+		} else {
+			target.task.Error = "已直接删除远程文件"
+		}
+		target.task.FinishedAt = time.Now().Format("15:04:05")
+	}
+	a.mu.Unlock()
+	a.broadcastState()
+	return alreadyGone, nil
+}
+
+func (a *App) watchMCPHistory() {
+	path := controller.MCPHistoryPath()
+	var lastSig string
+	ticker := time.NewTicker(1200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.shutdownCh:
+			return
+		case <-ticker.C:
+			sig := ""
+			if info, err := os.Stat(path); err == nil {
+				sig = fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+			}
+			if sig != lastSig {
+				prev := lastSig
+				lastSig = sig
+				if prev != "" || sig != "" {
+					a.broadcastState()
+				}
+			}
+		}
+	}
+}
+
+func (a *App) clearFinishedUploads() {
+	a.mu.Lock()
+	var active []*uploadEntry
+	for _, e := range a.uploads {
+		if e.task.Status == "queued" || e.task.Status == "uploading" {
+			active = append(active, e)
+		}
+	}
+	a.uploads = active
+	a.mu.Unlock()
+	a.broadcastState()
+}
+
+type scanDownloadFile struct {
+	RemotePath string `json:"remote_path"`
+	RelPath    string `json:"rel_path"`
+	Size       int64  `json:"size"`
+}
+
+type scanDownloadResp struct {
+	Root        string             `json:"root"`
+	FolderCount int                `json:"folder_count"`
+	TotalSize   int64              `json:"total_size"`
+	Truncated   bool               `json:"truncated"`
+	Files       []scanDownloadFile `json:"files"`
+}
+
+func (a *App) scanRemoteDirForDownload(ctx context.Context, rootPath string) (scanDownloadResp, error) {
+	if rootPath == "" {
+		return scanDownloadResp{}, fmt.Errorf("缺少文件夹路径")
+	}
+	base := filepath.Base(strings.ReplaceAll(strings.TrimRight(rootPath, "\\/"), "\\", "/"))
+	if base == "" || base == "." || base == "/" {
+		base = "download"
+	}
+	res := scanDownloadResp{Root: rootPath, FolderCount: 1, Files: []scanDownloadFile{}}
+
+	var walk func(dir, relPrefix string, depth int) error
+	walk = func(dir, relPrefix string, depth int) error {
+		if depth > maxScanDepth {
+			res.Truncated = true
+			return nil
+		}
+		listing, err := a.ctrlClient.ListDir(ctx, dir)
+		if err != nil {
+			return err
+		}
+		for _, e := range listing.Entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			rel := e.Name
+			if relPrefix != "" {
+				rel = relPrefix + "/" + e.Name
+			}
+			if e.IsDir {
+				res.FolderCount++
+				if err := walk(e.Path, rel, depth+1); err != nil {
+					return err
+				}
+				if res.Truncated {
+					return nil
+				}
+				continue
+			}
+			if len(res.Files) >= maxScanFiles {
+				res.Truncated = true
+				return nil
+			}
+			res.Files = append(res.Files, scanDownloadFile{
+				RemotePath: e.Path,
+				RelPath:    rel,
+				Size:       e.Size,
+			})
+			res.TotalSize += e.Size
+		}
+		return nil
+	}
+	if err := walk(rootPath, base, 0); err != nil {
+		return scanDownloadResp{}, err
+	}
+	return res, nil
+}
+
+func uniqueLocalPath(p string) string {
+	if _, err := os.Stat(p); os.IsNotExist(err) {
+		return p
+	}
+	dir := filepath.Dir(p)
+	ext := filepath.Ext(p)
+	stem := strings.TrimSuffix(filepath.Base(p), ext)
+	for i := 1; i < 1000; i++ {
+		cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if _, err := os.Stat(cand); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return p
+}
+
+func (a *App) downloadSnapshots() []DownloadTask {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]DownloadTask, 0, len(a.downloads))
+	for i := len(a.downloads) - 1; i >= 0; i-- {
+		out = append(out, a.downloads[i].task)
+	}
+	return out
+}
+
+func (a *App) pruneDownloadsLocked() {
+	if len(a.downloads) <= maxDownloadHistory {
+		return
+	}
+	var kept []*downloadEntry
+	finished := 0
+	for i := len(a.downloads) - 1; i >= 0; i-- {
+		e := a.downloads[i]
+		if e.task.Status == "queued" || e.task.Status == "downloading" {
+			kept = append(kept, e)
+			continue
+		}
+		if finished < maxDownloadHistory {
+			finished++
+			kept = append(kept, e)
+		}
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	a.downloads = kept
+}
+
+func (a *App) runDownloadQueue() {
+	for {
+		a.mu.Lock()
+		var next *downloadEntry
+		for _, e := range a.downloads {
+			if e.task.Status == "queued" {
+				next = e
+				break
+			}
+		}
+		if next == nil {
+			a.downloadBusy = false
+			a.mu.Unlock()
+			return
+		}
+		if !a.ctrlClient.Connected() {
+			next.task.Status = "canceled"
+			next.task.SpeedBps = 0
+			next.task.Error = "连接已断开"
+			next.task.FinishedAt = time.Now().Format("15:04:05")
+			a.mu.Unlock()
+			a.broadcastState()
+			continue
+		}
+		dst := uniqueLocalPath(next.task.LocalPath)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		nowStart := time.Now()
+		next.task.Status = "downloading"
+		next.task.LocalPath = dst
+		next.task.SpeedBps = 0
+		next.cancel = cancel
+		next.lastPush = time.Time{}
+		next.startedAtT = nowStart
+		next.lastSpeedT = nowStart
+		next.lastSpeedB = 0
+		remotePath := next.task.RemotePath
+		a.mu.Unlock()
+		a.broadcastState()
+
+		committed, err := a.ctrlClient.DownloadFileWithProgress(ctx, remotePath, dst, func(got, total int64) {
+			a.mu.Lock()
+			if next.task.Status != "downloading" {
+				a.mu.Unlock()
+				return
+			}
+			next.task.Received = got
+			if total > 0 {
+				next.task.Size = total
+				pct := int(got * 100 / total)
+				if pct > 100 {
+					pct = 100
+				}
+				next.task.Percent = pct
+			} else if got == 0 {
+				next.task.Percent = 0
+			} else {
+				next.task.Percent = 100
+			}
+			now := time.Now()
+			if dt := now.Sub(next.lastSpeedT).Seconds(); dt >= 0.15 && got >= next.lastSpeedB {
+				inst := float64(got-next.lastSpeedB) / dt
+				if next.task.SpeedBps > 0 {
+					next.task.SpeedBps = int64(0.6*float64(next.task.SpeedBps) + 0.4*inst)
+				} else {
+					next.task.SpeedBps = int64(inst)
+				}
+				next.lastSpeedT = now
+				next.lastSpeedB = got
+			}
+			push := got == 0 || (total > 0 && got >= total) || now.Sub(next.lastPush) >= 120*time.Millisecond
+			if push {
+				next.lastPush = now
+			}
+			a.mu.Unlock()
+			if push {
+				a.broadcastState()
+			}
+		})
+		cancel()
+
+		a.mu.Lock()
+		next.cancel = nil
+		if next.task.Status != "canceled" {
+			next.task.FinishedAt = time.Now().Format("15:04:05")
+			switch {
+			case err == nil:
+				next.task.Status = "done"
+				next.task.Size = committed.Size
+				next.task.Received = committed.Size
+				next.task.Percent = 100
+				if el := time.Since(next.startedAtT).Seconds(); el > 0 && committed.Size > 0 {
+					next.task.SpeedBps = int64(float64(committed.Size) / el)
+				}
+			case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+				next.task.Status = "canceled"
+				next.task.SpeedBps = 0
+				next.task.Error = "已取消"
+			default:
+				next.task.Status = "error"
+				next.task.SpeedBps = 0
+				next.task.Error = err.Error()
+			}
+		} else {
+			next.task.SpeedBps = 0
+		}
+		a.pruneDownloadsLocked()
+		a.mu.Unlock()
+		a.broadcastState()
+	}
+}
+
+func (a *App) cancelDownload(id string) bool {
+	if id == "" {
+		return false
+	}
+	var cancelFn context.CancelFunc
+	found := false
+	a.mu.Lock()
+	for _, e := range a.downloads {
+		if e.task.ID != id {
+			continue
+		}
+		if e.task.Status == "queued" {
+			e.task.Status = "canceled"
+			e.task.SpeedBps = 0
+			e.task.Error = "已取消"
+			e.task.FinishedAt = time.Now().Format("15:04:05")
+			found = true
+		} else if e.task.Status == "downloading" {
+			e.task.Status = "canceled"
+			e.task.SpeedBps = 0
+			e.task.Error = "已取消"
+			e.task.FinishedAt = time.Now().Format("15:04:05")
+			cancelFn = e.cancel
+			found = true
+		}
+		break
+	}
+	a.mu.Unlock()
+	if cancelFn != nil {
+		cancelFn()
+	}
+	if found {
+		a.broadcastState()
+	}
+	return found
+}
+
+func (a *App) cancelAllDownloadsLocked(reason string) []context.CancelFunc {
+	var cancels []context.CancelFunc
+	now := time.Now().Format("15:04:05")
+	for _, e := range a.downloads {
+		if e.task.Status == "queued" {
+			e.task.Status = "canceled"
+			e.task.SpeedBps = 0
+			e.task.Error = reason
+			e.task.FinishedAt = now
+		} else if e.task.Status == "downloading" {
+			e.task.Status = "canceled"
+			e.task.SpeedBps = 0
+			e.task.Error = reason
+			e.task.FinishedAt = now
+			if e.cancel != nil {
+				cancels = append(cancels, e.cancel)
+			}
+		}
+	}
+	return cancels
+}
+
+func (a *App) cancelAllDownloads(reason string) {
+	a.mu.Lock()
+	cancels := a.cancelAllDownloadsLocked(reason)
+	a.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+func (a *App) removeDownloadRecord(id string) bool {
+	if id == "" {
+		return false
+	}
+	removed := false
+	a.mu.Lock()
+	kept := make([]*downloadEntry, 0, len(a.downloads))
+	for _, e := range a.downloads {
+		if e.task.ID == id && e.task.Status != "queued" && e.task.Status != "downloading" {
+			removed = true
+			continue
+		}
+		kept = append(kept, e)
+	}
+	a.downloads = kept
+	a.mu.Unlock()
+	if removed {
+		a.broadcastState()
+	}
+	return removed
+}
+
+func (a *App) clearFinishedDownloads() {
+	a.mu.Lock()
+	var active []*downloadEntry
+	for _, e := range a.downloads {
+		if e.task.Status == "queued" || e.task.Status == "downloading" {
+			active = append(active, e)
+		}
+	}
+	a.downloads = active
+	a.mu.Unlock()
+	a.broadcastState()
 }
 
 func relayHealthURL(raw string) string {

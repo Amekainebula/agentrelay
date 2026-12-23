@@ -19,7 +19,11 @@ var (
 	shell32                              = syscall.NewLazyDLL("shell32.dll")
 	user32                               = syscall.NewLazyDLL("user32.dll")
 	kernel32                             = syscall.NewLazyDLL("kernel32.dll")
+	gdi32                                = syscall.NewLazyDLL("gdi32.dll")
+	dwmapi                               = syscall.NewLazyDLL("dwmapi.dll")
 	procCoInitializeEx                   = ole32.NewProc("CoInitializeEx")
+	procCreateSolidBrush                 = gdi32.NewProc("CreateSolidBrush")
+	procDwmSetWindowAttribute            = dwmapi.NewProc("DwmSetWindowAttribute")
 	procSetCurrentProcessExplicitAppUMID = shell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
 	procSetProcessDpiAwarenessContext    = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware               = user32.NewProc("SetProcessDPIAware")
@@ -113,6 +117,12 @@ const (
 	lrShared                 = 0x00008000
 	idcArrow                 = 32512
 	colorWindow              = 5
+	navyColorRef             = uint32(0x002a170f) // #0f172a in BGR COLORREF
+	lightTextColorRef        = uint32(0x00fcfaf8) // #f8fafc in BGR COLORREF
+	dwmwaUseImmersiveDarkMode = uintptr(20)
+	dwmwaBorderColor         = uintptr(34)
+	dwmwaCaptionColor        = uintptr(35)
+	dwmwaTextColor           = uintptr(36)
 
 	wmDestroy       = 0x0002
 	wmSize          = 0x0005
@@ -231,13 +241,19 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 	}
 	hcursor, _, _ := procLoadCursorW.Call(0, idcArrow)
 
+	var bgBrush uintptr = colorWindow + 1
+	if procCreateSolidBrush.Find() == nil {
+		if b, _, _ := procCreateSolidBrush.Call(uintptr(navyColorRef)); b != 0 {
+			bgBrush = b
+		}
+	}
 	wc := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		lpfnWndProc:   syscall.NewCallback(wndProc),
 		hInstance:     hinst,
 		hIcon:         hicon,
 		hCursor:       hcursor,
-		hbrBackground: colorWindow + 1,
+		hbrBackground: bgBrush,
 		lpszClassName: className,
 		hIconSm:       hicon,
 	}
@@ -268,6 +284,7 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 		openFallbackBrowser(url)
 		return false
 	}
+	applyDarkWindowChrome(hwnd)
 
 	// Scale window cleanly for high-DPI monitors before embedding WebView2.
 	if procGetDpiForWindow.Find() == nil {
@@ -336,7 +353,7 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 		return false
 	}
 
-	chrom.SetBackgroundColour(244, 247, 250, 255)
+	chrom.SetBackgroundColour(15, 23, 42, 255)
 	_ = chrom.Show()
 	chrom.Resize()
 	chrom.Navigate(url)
@@ -366,6 +383,20 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 		onClose()
 	}
 	return true
+}
+
+func applyDarkWindowChrome(hwnd uintptr) {
+	if procDwmSetWindowAttribute.Find() != nil || hwnd == 0 {
+		return
+	}
+	dark := uint32(1)
+	caption := navyColorRef
+	border := navyColorRef
+	text := lightTextColorRef
+	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), unsafe.Sizeof(dark))
+	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaCaptionColor, uintptr(unsafe.Pointer(&caption)), unsafe.Sizeof(caption))
+	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&border)), unsafe.Sizeof(border))
+	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaTextColor, uintptr(unsafe.Pointer(&text)), unsafe.Sizeof(text))
 }
 
 func openFallbackBrowser(url string) {

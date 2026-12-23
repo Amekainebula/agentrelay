@@ -26,14 +26,14 @@
       --sans: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
     }
     * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; }
+    html, body { margin: 0; height: 100%; background: var(--navy); color: var(--text); font-family: var(--sans); font-size: 14px; }
     body { display: flex; flex-direction: column; overflow: hidden; }
 
     /* Header */
     .topbar {
       height: 58px; background: var(--navy); color: #f8fafc;
       display: flex; align-items: center; justify-content: space-between;
-      padding: 0 20px; flex-shrink: 0; box-shadow: 0 1px 4px rgba(15,23,42,.18);
+      padding: 0 20px; flex-shrink: 0; border-bottom: 1px solid rgba(255,255,255,.06);
     }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: .2px; }
     .brand img { width: 30px; height: 30px; border-radius: 7px; }
@@ -61,7 +61,7 @@
     .btn-quit:hover { background: rgba(239,68,68,.25); border-color: #f87171; color: #fff; }
 
     /* Main */
-    main { flex: 1; overflow-y: auto; padding: 20px; }
+    main { flex: 1; overflow-y: auto; padding: 20px; background: var(--bg); }
     .container { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
     .hidden { display: none !important; }
 
@@ -104,6 +104,59 @@
     .btn-primary:hover { filter: brightness(1.06); background: linear-gradient(135deg, #0ea5e9, #10b981); }
     .btn-danger { background: var(--red-bg); border-color: #fecaca; color: var(--red); }
     .btn-danger:hover { background: #fee2e2; }
+    .btn-del-quiet {
+      background: transparent; border-color: transparent; color: #94a3b8;
+      padding: 4px 9px; font-size: 12px; font-weight: 600;
+    }
+    .btn-del-quiet:hover { background: var(--red-bg); border-color: #fecaca; color: var(--red); }
+    .file-ops { display: flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+    .file-ops-primary { display: inline-flex; align-items: center; gap: 6px; }
+    .file-row-selectable { cursor: context-menu; }
+    .ctx-menu {
+      position: fixed; z-index: 150; min-width: 176px; padding: 6px;
+      background: #0f172a; color: #f8fafc; border: 1px solid rgba(255,255,255,.12);
+      border-radius: 10px; box-shadow: 0 14px 34px rgba(15,23,42,.38);
+      display: flex; flex-direction: column; gap: 2px; font-size: 12.5px;
+    }
+    .ctx-menu button {
+      border: 0; background: transparent; color: #e2e8f0; text-align: left;
+      padding: 7px 11px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
+      cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .ctx-menu button:hover { background: rgba(255,255,255,.1); color: #fff; }
+    .ctx-menu button.danger { color: #fca5a5; }
+    .ctx-menu button.danger:hover { background: rgba(239,68,68,.24); color: #fecaca; }
+    .ctx-sep { height: 1px; background: rgba(255,255,255,.1); margin: 4px 6px; }
+    .ctx-hint { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+    .del-path-box {
+      font-family: var(--mono); font-size: 12.5px; word-break: break-all;
+      background: #f8fafc; border: 1px solid var(--border); border-radius: 9px;
+      padding: 10px 12px; color: var(--text); margin: 8px 0 12px;
+    }
+    .del-warn {
+      border-radius: 9px; padding: 9px 12px; font-size: 12.5px; line-height: 1.5; margin-bottom: 12px;
+    }
+    .del-warn.safe { background: #f0f9ff; border: 1px solid #bae6fd; color: #0369a1; }
+    .del-warn.danger { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-weight: 600; }
+    .del-confirm-wrap { margin-top: 12px; }
+    .del-confirm-wrap label { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 6px; }
+    .del-confirm-wrap code { font-family: var(--mono); background: #f1f5f9; padding: 1px 6px; border-radius: 5px; font-weight: 700; color: #b91c1c; }
+    .audit-path-row {
+      margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      font-size: 12px; color: var(--muted);
+    }
+    .audit-path-row code { font-family: var(--mono); font-size: 11.5px; color: var(--text); word-break: break-all; }
+    .adv-box {
+      margin-top: 14px; border: 1px solid var(--border); border-radius: 10px;
+      background: var(--surface-soft); overflow: hidden;
+    }
+    .adv-head {
+      padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;
+      font-size: 12.5px; font-weight: 700; color: var(--text); cursor: pointer; user-select: none;
+    }
+    .adv-head:hover { background: #f1f5f9; }
+    .adv-body { padding: 12px 14px 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+    .adv-hint { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
     .btn-ghost-dark { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.2); color: #fff; }
     .btn-ghost-dark:hover { background: rgba(255,255,255,.22); }
 
@@ -150,6 +203,8 @@
     .tx-badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; flex-shrink: 0; }
     .tx-badge.recv { background: #ecfdf5; color: #059669; }
     .tx-badge.send { background: #e0f2fe; color: #0369a1; }
+    .tx-badge.del { background: #f1f5f9; color: #64748b; }
+    .tx-item.del .tx-name { text-decoration: line-through; color: #64748b; }
     .tx-main { min-width: 0; flex: 1; }
     .tx-name { font-size: 13px; font-weight: 600; color: var(--text); word-break: break-all; }
     .tx-meta { font-size: 11.5px; color: var(--muted); font-family: var(--mono); margin-top: 2px; word-break: break-all; }
@@ -258,6 +313,12 @@
     .term-entry { border-left: 3px solid #38bdf8; padding-left: 10px; }
     .term-entry.err { border-left-color: #f87171; }
     .term-entry.pending { border-left-color: #fbbf24; }
+    .term-entry.mcp { border-left-color: #a78bfa; }
+    .term-badge-mcp {
+      display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px;
+      border-radius: 999px; background: rgba(167,139,250,.22); color: #ddd6fe; margin-right: 6px;
+      vertical-align: middle;
+    }
     .term-cmd { color: #5eead4; font-weight: 700; display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; white-space: pre-wrap; word-break: break-word; }
     .term-cmd button { background: rgba(255,255,255,.1); border: 0; color: #cbd5e1; border-radius: 4px; font-size: 11px; padding: 1px 7px; cursor: pointer; flex-shrink: 0; height: 20px; }
     .term-cmd button:hover { background: rgba(255,255,255,.22); color: #fff; }
@@ -294,12 +355,73 @@
     }
     .file-drag-overlay small { font-weight: 500; font-size: 12px; color: #0c4a6e; font-family: var(--mono); }
     .drop-hint {
-      border: 2px dashed #7dd3fc; background: #f0f9ff; border-radius: 12px;
-      padding: 22px 16px; text-align: center; cursor: pointer;
-      font-size: 13px; font-weight: 600; color: #0369a1; margin-top: 12px; transition: .15s;
+      border: 2px dashed #7dd3fc; background: #f0f9ff; border-radius: 10px;
+      padding: 13px 16px; text-align: center; cursor: pointer;
+      font-size: 12.5px; font-weight: 600; color: #0369a1; transition: .15s;
     }
     .drop-hint:hover, .drop-hint.drag { border-color: #0284c7; background: #e0f2fe; color: #0c4a6e; }
-    .drop-hint small { display: block; font-weight: 400; font-size: 11.5px; color: #64748b; margin-top: 4px; }
+    .drop-hint small { display: block; font-weight: 400; font-size: 11px; color: #64748b; margin-top: 3px; }
+    .file-section {
+      border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+      background: var(--surface); display: flex; flex-direction: column; gap: 10px;
+    }
+    .file-section.upload-section { background: #f8fbff; border-color: #bae6fd; }
+    .file-section.download-section { background: #f8fefb; border-color: #a7f3d0; }
+    .file-section-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .file-section-title {
+      display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; color: var(--text);
+    }
+    .file-section-actions { display: flex; align-items: center; gap: 8px; }
+    .upload-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
+    .up-item {
+      background: #fff; border: 1px solid var(--border); border-radius: 10px;
+      padding: 9px 12px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .up-item.canceled { opacity: .72; }
+    .up-row-top { display: flex; align-items: center; gap: 8px; }
+    .up-name { font-size: 12.5px; font-weight: 700; color: var(--text); word-break: break-all; }
+    .up-dest { font-size: 11px; font-family: var(--mono); color: var(--muted); word-break: break-all; }
+    .up-main { min-width: 0; flex: 1; }
+    .up-badge {
+      font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; flex-shrink: 0;
+    }
+    .up-badge.uploading, .up-badge.downloading { background: #e0f2fe; color: #0369a1; }
+    .up-badge.queued { background: #fffbeb; color: #b45309; }
+    .up-badge.done { background: #ecfdf5; color: #059669; }
+    .up-badge.deleted { background: #f1f5f9; color: #64748b; }
+    .up-badge.canceled { background: #f1f5f9; color: #64748b; }
+    .up-badge.error { background: #fef2f2; color: #b91c1c; }
+    .tag-uploaded {
+      display: inline-block; margin-left: 6px; padding: 1px 6px; font-size: 10.5px; font-weight: 700;
+      border-radius: 999px; background: #e0f2fe; color: #0369a1; vertical-align: middle;
+    }
+    .up-preview-list {
+      max-height: 200px; overflow-y: auto; border: 1px solid var(--border); border-radius: 9px;
+      background: #f8fafc; padding: 8px 10px; font-family: var(--mono); font-size: 11.5px;
+      display: flex; flex-direction: column; gap: 4px; color: var(--text);
+    }
+    .up-preview-item { display: flex; justify-content: space-between; gap: 10px; word-break: break-all; }
+    .up-preview-item span:last-child { color: var(--muted); flex-shrink: 0; }
+    .up-bar {
+      width: 100%; height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden;
+    }
+    .up-bar-fill {
+      height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+      transition: width .15s linear;
+    }
+    .up-bar-fill.done { background: #10b981; }
+    .up-bar-fill.downloading { background: linear-gradient(90deg, #059669, #34d399); }
+    .up-bar-fill.deleted { background: #cbd5e1; }
+    .up-bar-fill.queued { background: #f59e0b; }
+    .up-bar-fill.canceled { background: #94a3b8; }
+    .up-bar-fill.error { background: #ef4444; }
+    .up-meta {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      font-size: 11px; font-family: var(--mono); color: var(--muted);
+    }
+    .up-meta .err { color: #b91c1c; font-family: var(--sans); }
     /* AI Handoff cards (Argus-style) */
     .ai-cards { display: flex; flex-direction: column; gap: 12px; }
     .ai-item {
@@ -484,6 +606,7 @@
             <button class="chip" data-filter="INFO" onclick="setLogFilter('INFO')">系统</button>
             <input id="logSearch" class="log-search" type="text" placeholder="搜索日志..." oninput="renderLogs(true)" />
             <div style="margin-left:auto;display:flex;gap:6px">
+              <button id="btnOpenLogDir" class="btn btn-sm hidden" onclick="openAuditLogDir()">日志目录</button>
               <button class="btn btn-sm" onclick="copyAllLogs()">复制</button>
               <button class="btn btn-sm" onclick="clearLogView()">清空</button>
             </div>
@@ -528,6 +651,13 @@
               </div>
             </div>
             <div class="field">
+              <label>默认下载目录（留空为系统 Downloads）</label>
+              <div class="input-with-btn">
+                <input id="setDownloadDir" type="text" placeholder="例如 C:\Users\...\Downloads" />
+                <button class="btn btn-sm" onclick="browseLocalFolder('setDownloadDir', '选择默认下载文件夹')">浏览…</button>
+              </div>
+            </div>
+            <div class="field">
               <label>固定验证码（留空每次随机）</label>
               <input id="setStaticCode" type="text" lang="en" inputmode="latin" autocapitalize="characters" spellcheck="false" autocomplete="off" style="font-family:var(--mono);text-transform:uppercase" placeholder="无人值守时可选填写" oninput="formatCodeInput(this)" onfocus="setIME('en')" onblur="setIME('restore')" />
             </div>
@@ -546,6 +676,75 @@
             <label class="toggle"><input id="setReadOnly" type="checkbox" /> 只读模式（禁止执行命令与写入/删除）</label>
             <label class="toggle"><input id="setConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="setInsecure" type="checkbox" /> 信任自签 TLS 证书</label>
+            <label class="toggle"><input id="setAuditLog" type="checkbox" /> 操作日志落盘保存（重启不丢失）</label>
+          </div>
+          <div class="audit-path-row">
+            <span>审计日志：</span>
+            <code id="auditLogPathText">-</code>
+            <button class="btn btn-sm" onclick="openAuditLogDir()">打开目录</button>
+          </div>
+          <div class="adv-box">
+            <div class="adv-head" onclick="toggleAdvanced()">
+              <span>高级设置（出口线路、端口与传输并发）</span>
+              <span id="advToggleTxt" style="font-size:12px;color:var(--accent-dark);font-weight:600">展开</span>
+            </div>
+            <div id="advPanel" class="adv-body hidden">
+              <div class="form-grid">
+                <div class="field">
+                  <label>出口线路（代理模式）</label>
+                  <select id="setProxyMode" onchange="onProxyModeChange()">
+                    <option value="default">默认（遵循系统环境变量，不变）</option>
+                    <option value="direct">直连（绕过代理）</option>
+                    <option value="custom">自定义代理（HTTP / SOCKS5）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>传输并发窗口（1–16，默认 1）</label>
+                  <input id="setTransferWindow" type="number" min="1" max="16" placeholder="1" />
+                </div>
+              </div>
+              <div id="proxyCustomFields" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+                <div class="form-grid" style="grid-template-columns:120px 1fr 110px">
+                  <div class="field">
+                    <label>代理协议</label>
+                    <select id="setProxyScheme">
+                      <option value="http">HTTP</option>
+                      <option value="socks5">SOCKS5</option>
+                      <option value="https">HTTPS</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>代理地址</label>
+                    <input id="setProxyHost" type="text" placeholder="127.0.0.1" />
+                  </div>
+                  <div class="field">
+                    <label>代理端口</label>
+                    <input id="setProxyPort" type="number" min="1" max="65535" placeholder="7897" />
+                  </div>
+                </div>
+                <div class="form-grid">
+                  <div class="field">
+                    <label>代理用户名（可选）</label>
+                    <input id="setProxyUser" type="text" autocomplete="off" placeholder="留空表示免认证" />
+                  </div>
+                  <div class="field">
+                    <label>代理密码（可选）</label>
+                    <input id="setProxyPass" type="text" autocomplete="off" placeholder="留空表示免认证" />
+                  </div>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label>本机出口绑定地址（可选，多网卡 IP）</label>
+                  <input id="setLocalAddr" type="text" placeholder="留空自动选择，如 192.168.1.10" />
+                </div>
+                <div class="field">
+                  <label>本机 UI 监听端口（0 = 自动随机，重启生效）</label>
+                  <input id="setUIPort" type="number" min="0" max="65535" placeholder="0" />
+                </div>
+              </div>
+              <div class="adv-hint">提示：保存后立即应用于「本机被控」、测速及下一次远程控制连接；跨境中继建议窗口保持 1（避免单 TCP 拥塞降速），局域网或优质专线可调至 4–8。</div>
+            </div>
           </div>
           <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px">
             <button class="btn btn-primary" onclick="saveSettings()">保存并应用</button>
@@ -640,9 +839,12 @@
             <button id="btnExecRun" class="btn btn-primary" onclick="runExec()">运行</button>
             <button id="btnExecCancel" class="btn btn-danger hidden" onclick="cancelExec()">取消</button>
           </div>
-          <div class="cmd-hints" style="justify-content:flex-end">
-            <button class="btn btn-sm" onclick="copyTranscript()">复制输出</button>
-            <button class="btn btn-sm" onclick="clearTranscript()">清空输出</button>
+          <div class="cmd-hints" style="justify-content:space-between">
+            <label class="toggle" style="font-size:12px;color:var(--muted)"><input id="showMCPEvents" type="checkbox" checked onchange="renderTranscript()" /> 显示 AI MCP 命令记录</label>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-sm" onclick="copyTranscript()">复制输出</button>
+              <button class="btn btn-sm" onclick="clearTranscript()">清空输出</button>
+            </div>
           </div>
           <div id="execOut" class="term-out">
             <div class="term-empty">连接目标机后，在此输入命令运行（会保留本次会话的命令记录）...</div>
@@ -650,34 +852,76 @@
         </div>
 
         <!-- FILES SUBTAB -->
-        <div id="subFiles" class="hidden">
+        <div id="subFiles" class="hidden" style="display:flex;flex-direction:column;gap:14px">
           <div id="fileDragOverlay" class="file-drag-overlay hidden">
-            <span>松开鼠标，立即上传文件</span>
+            <span>松开鼠标，立即加入上传队列</span>
             <small id="fileDragTarget"></small>
           </div>
-          <div class="file-bar">
-            <button class="btn btn-sm" onclick="fileUp()">↑ 上一级</button>
-            <input id="filePath" type="text" placeholder="远程路径（留空为默认目录）" onkeydown="if(event.key==='Enter') loadDir()" />
-            <button class="btn btn-sm" onclick="loadDir()">刷新</button>
-            <button class="btn btn-sm" onclick="promptMkdir()">新建文件夹</button>
-            <label class="btn btn-sm btn-primary" style="cursor:pointer">
-              上传文件
-              <input id="uploadInput" type="file" multiple style="display:none" onchange="handleUploadFiles(this.files);this.value=''" />
-            </label>
+
+          <div class="file-section upload-section">
+            <div class="file-section-head">
+              <div class="file-section-title">
+                <span>本机上传任务</span>
+                <span id="uploadSummaryBadge" class="badge badge-muted">暂无任务</span>
+              </div>
+              <div class="file-section-actions">
+                <button id="btnClearUploads" class="btn btn-sm hidden" onclick="clearFinishedUploads()">清空已完成</button>
+                <label class="btn btn-sm" style="cursor:pointer">
+                  上传文件夹
+                  <input id="uploadDirInput" type="file" webkitdirectory multiple style="display:none" onchange="handleSelectedFolders(this.files);this.value=''" />
+                </label>
+                <label class="btn btn-sm btn-primary" style="cursor:pointer">
+                  选择文件上传
+                  <input id="uploadInput" type="file" multiple style="display:none" onchange="handleUploadFiles(this.files);this.value=''" />
+                </label>
+              </div>
+            </div>
+            <div id="dropZone" class="drop-hint" onclick="document.getElementById('uploadInput').click()">
+              拖放本地文件或文件夹到此处（或整个文件区域任意位置），自动上传到下方当前远程目录
+              <small>支持多选排队 · 实时进度 · 随时取消 · 文件夹及 ≥ 50 MB 自动二次确认</small>
+            </div>
+            <div id="uploadList" class="upload-list hidden"></div>
           </div>
-          <div style="overflow-x:auto">
-            <table>
-              <thead>
-                <tr><th>名称</th><th style="width:110px">大小</th><th style="width:165px">修改时间</th><th style="width:170px">操作</th></tr>
-              </thead>
-              <tbody id="fileRows">
-                <tr><td colspan="4" style="color:var(--muted);text-align:center;padding:24px">连接目标机后点击“刷新”浏览文件</td></tr>
-              </tbody>
-            </table>
+
+          <div class="file-section">
+            <div class="file-section-head">
+              <div class="file-section-title">
+                <span>被控机文件</span>
+                <span id="remoteHostBadge" class="badge badge-muted">未连接</span>
+              </div>
+              <span class="ctx-hint">右键文件或文件夹可删除 / 复制路径</span>
+            </div>
+            <div class="file-bar" style="margin-bottom:0">
+              <button class="btn btn-sm" onclick="fileUp()">↑ 上一级</button>
+              <input id="filePath" type="text" placeholder="远程路径（留空为默认目录）" onkeydown="if(event.key==='Enter') loadDir()" />
+              <button class="btn btn-sm" onclick="loadDir()">刷新</button>
+              <button class="btn btn-sm" onclick="promptMkdir()">新建文件夹</button>
+            </div>
+            <div style="overflow-x:auto">
+              <table>
+                <thead>
+                  <tr><th>名称</th><th style="width:105px">大小</th><th style="width:160px">修改时间</th><th style="width:155px;text-align:right">操作</th></tr>
+                </thead>
+                <tbody id="fileRows">
+                  <tr><td colspan="4" style="color:var(--muted);text-align:center;padding:24px">连接目标机后点击“刷新”浏览文件</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
-          <div id="dropZone" class="drop-hint" onclick="document.getElementById('uploadInput').click()">
-            拖放本地文件到此处（或整个文件区域任意位置），自动上传到当前远程目录
-            <small>也可点击选择多个文件 · 分块传输并自动校验 SHA-256</small>
+
+          <div class="file-section download-section">
+            <div class="file-section-head">
+              <div class="file-section-title">
+                <span>本机下载任务</span>
+                <span id="downloadSummaryBadge" class="badge badge-muted">暂无任务</span>
+              </div>
+              <div class="file-section-actions">
+                <button class="btn btn-sm" onclick="openDownloadDir()">打开下载目录</button>
+                <button id="btnClearDownloads" class="btn btn-sm hidden" onclick="clearFinishedDownloads()">清空已完成</button>
+              </div>
+            </div>
+            <div id="downloadEmptyHint" style="font-size:12px;color:var(--muted)">在上方点击文件「下载」或右键文件夹选择「下载文件夹…」，任务会在这里显示进度与速度</div>
+            <div id="downloadList" class="upload-list hidden"></div>
           </div>
         </div>
 
@@ -685,28 +929,36 @@
         <div id="subMCP" class="hidden">
           <div class="ai-cards">
             <div class="ai-item">
-              <div class="ai-head">
+              <div class="ai-head" style="cursor:pointer;user-select:none" onclick="toggleAIBlock('aiPromptWrap', 'aiPromptToggleTxt')">
                 <div>
                   <div class="ai-title">交给 AI 配置 MCP</div>
                   <div class="ai-sub">复制以下指令发给可执行命令或编辑文件的 AI 客户端，由其自动写入 MCP 配置。</div>
                 </div>
-                <button class="btn btn-sm" onclick="copyText(buildAIPrompt(), '已复制配置指令')">复制指令</button>
+                <div class="ai-btns" onclick="event.stopPropagation()">
+                  <button class="btn btn-sm" onclick="toggleAIBlock('aiPromptWrap', 'aiPromptToggleTxt')"><span id="aiPromptToggleTxt">展开</span></button>
+                  <button class="btn btn-sm" onclick="copyText(buildAIPrompt(), '已复制配置指令')">复制指令</button>
+                </div>
               </div>
-              <div id="aiPromptBox" class="ai-code"></div>
+              <div id="aiPromptWrap" class="hidden">
+                <div id="aiPromptBox" class="ai-code"></div>
+              </div>
             </div>
             <div class="ai-item">
-              <div class="ai-head">
+              <div class="ai-head" style="cursor:pointer;user-select:none" onclick="toggleAIBlock('mcpCfgWrap', 'mcpCfgToggleTxt')">
                 <div>
                   <div class="ai-title">客户端配置（stdio）</div>
                   <div class="ai-sub">直接粘贴命令行或 JSON 配置到 AI 客户端的 MCP 设置中。</div>
                 </div>
-                <div class="ai-btns">
+                <div class="ai-btns" onclick="event.stopPropagation()">
+                  <button class="btn btn-sm" onclick="toggleAIBlock('mcpCfgWrap', 'mcpCfgToggleTxt')"><span id="mcpCfgToggleTxt">展开</span></button>
                   <button class="btn btn-sm" onclick="copyText(state.mcp_config, '已复制 MCP 配置')">复制配置</button>
                   <button class="btn btn-sm" onclick="copyText(buildMCPCmd(), '已复制启动命令')">复制命令</button>
                 </div>
               </div>
-              <div id="mcpCmdBox" class="ai-code"></div>
-              <pre id="mcpConfigBox" class="code-box"></pre>
+              <div id="mcpCfgWrap" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+                <div id="mcpCmdBox" class="ai-code"></div>
+                <pre id="mcpConfigBox" class="code-box"></pre>
+              </div>
             </div>
           </div>
         </div>
@@ -720,28 +972,43 @@
         </div>
         <div class="ai-cards">
           <div class="ai-item">
-            <div class="ai-head">
+            <div class="ai-head" style="cursor:pointer;user-select:none" onclick="toggleAIBlock('aiStripWrap', 'aiStripToggleTxt')">
               <div>
                 <div class="ai-title">交给 AI 配置</div>
                 <div class="ai-sub">首次使用复制以下指令发送给 AI 客户端，由其将 AgentRelay 写入自身的 MCP 配置。</div>
               </div>
-              <div class="ai-btns">
+              <div class="ai-btns" onclick="event.stopPropagation()">
+                <button class="btn btn-sm" onclick="toggleAIBlock('aiStripWrap', 'aiStripToggleTxt')"><span id="aiStripToggleTxt">展开</span></button>
                 <button class="btn btn-sm" onclick="copyText(buildAIPrompt(), '已复制配置指令')">复制指令</button>
                 <button class="btn btn-sm" onclick="copyText(state.mcp_config, '已复制 JSON 配置')">复制配置</button>
                 <button class="btn btn-sm" onclick="copyText(buildMCPCmd(), '已复制命令')">复制命令</button>
               </div>
             </div>
-            <div id="aiPromptStrip" class="ai-code"></div>
+            <div id="aiStripWrap" class="hidden">
+              <div id="aiPromptStrip" class="ai-code"></div>
+            </div>
           </div>
           <div class="ai-item">
-            <div class="ai-head">
+            <div class="ai-head" style="cursor:pointer;user-select:none" onclick="toggleAIBlock('aiTakeoverWrap', 'aiTakeoverToggleTxt')">
               <div>
-                <div class="ai-title">让 AI 接管目标机</div>
-                <div class="ai-sub">自动带入上方填写的识别码与验证码（未填写时保留占位符）。</div>
+                <div class="ai-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span>让 AI 接管目标机</span>
+                  <span id="aiOccupyBadge" class="badge badge-muted">未连接</span>
+                </div>
+                <div class="ai-sub">自动带入上方填写的识别码与验证码（未填写时保留占位符）；目标机同一时间只允许一个主控连接。</div>
               </div>
-              <button class="btn btn-primary btn-sm" onclick="copyText(buildAITakeoverPrompt(), '已复制接管指令')">复制接管指令</button>
+              <div class="ai-btns" onclick="event.stopPropagation()">
+                <button class="btn btn-sm" onclick="toggleAIBlock('aiTakeoverWrap', 'aiTakeoverToggleTxt')"><span id="aiTakeoverToggleTxt">展开</span></button>
+                <button id="btnCopyAITakeover" class="btn btn-primary btn-sm" onclick="copyAITakeover()">复制接管指令</button>
+              </div>
             </div>
-            <div id="aiTakeoverBox" class="ai-code"></div>
+            <label class="toggle" style="font-size:12px;color:var(--muted);margin-top:-2px">
+              <input id="aiAutoRelease" type="checkbox" checked onchange="refreshAIHandoffState()" />
+              <span>复制接管指令时，若本窗口占用该目标机则自动断开并释放给 AI（有传输或命令运行时不自动断开）</span>
+            </label>
+            <div id="aiTakeoverWrap" class="hidden">
+              <div id="aiTakeoverBox" class="ai-code"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -788,6 +1055,77 @@
     </div>
   </div>
 
+  <!-- DOWNLOAD CONFIRM MODAL -->
+  <div id="dlConfirmModal" class="modal-bg hidden" onclick="if(event.target===this) closeDlConfirm()">
+    <div class="modal" style="max-width:520px">
+      <div class="modal-head">
+        <span id="dlConfirmTitle" style="color:#047857">确认下载</span>
+        <button class="btn btn-sm" onclick="closeDlConfirm()">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="dlConfirmWarn" class="del-warn safe"></div>
+        <div style="font-size:12.5px;color:var(--muted)">保存到本机目录：</div>
+        <div id="dlConfirmDest" class="del-path-box"></div>
+        <div id="dlConfirmSummary" style="font-size:12.5px;font-weight:600;margin-bottom:8px"></div>
+        <div id="dlConfirmList" class="up-preview-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="btnDlConfirmCancel" class="btn" onclick="closeDlConfirm()">取消</button>
+        <button id="btnDlConfirmGo" class="btn btn-primary" onclick="confirmPendingDownload()">确认加入下载队列</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- UPLOAD CONFIRM MODAL -->
+  <div id="upConfirmModal" class="modal-bg hidden" onclick="if(event.target===this) closeUpConfirm()">
+    <div class="modal" style="max-width:520px">
+      <div class="modal-head">
+        <span id="upConfirmTitle" style="color:#0369a1">确认上传</span>
+        <button class="btn btn-sm" onclick="closeUpConfirm()">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="upConfirmWarn" class="del-warn safe"></div>
+        <div style="font-size:12.5px;color:var(--muted)">目标目录：</div>
+        <div id="upConfirmDest" class="del-path-box"></div>
+        <div id="upConfirmSummary" style="font-size:12.5px;font-weight:600;margin-bottom:8px"></div>
+        <div id="upConfirmList" class="up-preview-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="btnUpConfirmCancel" class="btn" onclick="closeUpConfirm()">取消</button>
+        <button id="btnUpConfirmGo" class="btn btn-primary" onclick="confirmPendingUpload()">确认加入上传队列</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DELETE CONFIRM MODAL -->
+  <div id="delModal" class="modal-bg hidden" onclick="if(event.target===this) closeDelModal()">
+    <div class="modal" style="max-width:480px">
+      <div class="modal-head">
+        <span id="delTitle" style="color:#b91c1c">确认删除</span>
+        <button class="btn btn-sm" onclick="closeDelModal()">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:12.5px;color:var(--muted)" id="delTypeLabel">目标路径：</div>
+        <div id="delPathBox" class="del-path-box"></div>
+        <div id="delWarnBox" class="del-warn safe"></div>
+        <label id="delPermRow" class="toggle" style="margin-top:4px;font-size:12.5px;color:var(--muted)">
+          <input id="delPermanent" type="checkbox" onchange="updateDelModalUI()" />
+          <span>永久删除（跳过回收站，不可恢复）</span>
+        </label>
+        <div id="delConfirmWrap" class="del-confirm-wrap hidden">
+          <label>请输入 <code id="delExpectedName"></code> 以确认操作：</label>
+          <input id="delConfirmInput" type="text" autocomplete="off" spellcheck="false" placeholder="手动输入上方完整名称" oninput="updateDelModalUI()" onkeydown="if(event.key==='Enter') event.preventDefault()" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btnDelCancel" class="btn" onclick="closeDelModal()">取消</button>
+        <button id="btnDelSubmit" class="btn btn-danger" onclick="confirmDelete()" disabled>确认移入回收站</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="fileCtxMenu" class="ctx-menu hidden" oncontextmenu="event.preventDefault()"></div>
+
   <div id="alertDock" class="alert-dock" onclick="closeAlert()" title="点击立即关闭">
     <div id="alertPill" class="alert-pill ok">
       <svg class="alert-border-svg" preserveAspectRatio="none">
@@ -809,7 +1147,9 @@
     let state = { agent: {}, settings: {}, controller: { connected: false }, mcp_config: '' };
     let settingsLoaded = false;
     let currentDir = '';
+    let hasLoadedFiles = false;
     let editingPath = '';
+    let pendingDel = null;
 
     // Smart log viewer state
     let logFilter = 'ALL';
@@ -822,6 +1162,16 @@
     let wasCtrlConnected = false;
     let seenAgentLogLen = -1;
     let alertTimer = null;
+    let seenUploadStatus = null;
+    let lastUploadKey = '';
+    let seenDownloadStatus = null;
+    let lastDownloadKey = '';
+    let lastMCPEventsKey = '';
+    let pendingUploadBatch = null;
+    let pendingDownloadBatch = null;
+    let lastDirEntries = [];
+    const LARGE_UPLOAD_BYTES = 50 * 1024 * 1024;
+    const MANY_UPLOAD_FILES = 20;
 
     function showAlert(kind, title, desc, autoCloseMs) {
       const dock = document.getElementById('alertDock');
@@ -1057,11 +1407,18 @@
     }
 
     function switchSubTab(t) {
-      ['exec', 'files', 'mcp'].forEach(k => {
-        document.getElementById('sub' + k.charAt(0).toUpperCase() + k.slice(1)).classList.toggle('hidden', k !== t);
-        document.getElementById('subBtn' + k.charAt(0).toUpperCase() + k.slice(1)).classList.toggle('active', k === t);
+      const map = {
+        exec: ['subExec', 'subBtnExec'],
+        files: ['subFiles', 'subBtnFiles'],
+        mcp: ['subMCP', 'subBtnMCP'],
+      };
+      Object.entries(map).forEach(([k, [paneId, btnId]]) => {
+        const pane = document.getElementById(paneId);
+        const btn = document.getElementById(btnId);
+        if (pane) pane.classList.toggle('hidden', k !== t);
+        if (btn) btn.classList.toggle('active', k === t);
       });
-      if (t === 'files' && state.controller.connected && !currentDir) loadDir();
+      if (t === 'files' && state.controller && state.controller.connected && !currentDir) loadDir();
     }
 
     function toggleSettings() {
@@ -1069,6 +1426,63 @@
       el.classList.toggle('hidden');
       const txt = document.getElementById('settingsToggleTxt');
       if (txt) txt.textContent = el.classList.contains('hidden') ? '展开' : '收起';
+    }
+
+    function toggleAdvanced() {
+      const el = document.getElementById('advPanel');
+      el.classList.toggle('hidden');
+      const txt = document.getElementById('advToggleTxt');
+      if (txt) txt.textContent = el.classList.contains('hidden') ? '展开' : '收起';
+    }
+
+    function toggleAIBlock(wrapId, txtId) {
+      const el = document.getElementById(wrapId);
+      if (!el) return;
+      el.classList.toggle('hidden');
+      const txt = document.getElementById(txtId);
+      if (txt) txt.textContent = el.classList.contains('hidden') ? '展开' : '收起';
+    }
+
+    function onProxyModeChange() {
+      const mode = document.getElementById('setProxyMode').value;
+      document.getElementById('proxyCustomFields').classList.toggle('hidden', mode !== 'custom');
+    }
+
+    function applyProxyURLToUI(raw) {
+      const schemeEl = document.getElementById('setProxyScheme');
+      const hostEl = document.getElementById('setProxyHost');
+      const portEl = document.getElementById('setProxyPort');
+      const userEl = document.getElementById('setProxyUser');
+      const passEl = document.getElementById('setProxyPass');
+      if (!raw) {
+        schemeEl.value = 'http'; hostEl.value = ''; portEl.value = ''; userEl.value = ''; passEl.value = '';
+        return;
+      }
+      try {
+        const u = new URL(raw.includes('://') ? raw : 'http://' + raw);
+        const sc = u.protocol.replace(':', '').toLowerCase();
+        schemeEl.value = ['http', 'https', 'socks5'].includes(sc) ? sc : 'http';
+        hostEl.value = u.hostname || '';
+        portEl.value = u.port || '';
+        userEl.value = decodeURIComponent(u.username || '');
+        passEl.value = decodeURIComponent(u.password || '');
+      } catch {
+        hostEl.value = raw;
+      }
+    }
+
+    function buildProxyURLFromUI() {
+      const mode = document.getElementById('setProxyMode').value;
+      if (mode !== 'custom') return '';
+      const scheme = document.getElementById('setProxyScheme').value || 'http';
+      const host = document.getElementById('setProxyHost').value.trim();
+      const port = document.getElementById('setProxyPort').value.trim();
+      const user = document.getElementById('setProxyUser').value;
+      const pass = document.getElementById('setProxyPass').value;
+      if (!host) return '';
+      const auth = user || pass ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : '';
+      const hostPart = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+      return `${scheme}://${auth}${hostPart}${port ? ':' + port : ''}`;
     }
 
     function render(next) {
@@ -1149,15 +1563,28 @@
         document.getElementById('setServer').value = s.server || '';
         document.getElementById('setServerKey').value = s.server_key || '';
         document.getElementById('setRoot').value = s.root_dir || '';
+        document.getElementById('setDownloadDir').value = s.download_dir || '';
         document.getElementById('setStaticCode').value = s.static_code || '';
         document.getElementById('setShell').value = s.shell || 'auto';
         document.getElementById('setReadOnly').checked = !!s.read_only;
         document.getElementById('setConfirm').checked = !!s.require_confirm;
         document.getElementById('setInsecure').checked = !!s.insecure_tls;
+        document.getElementById('setAuditLog').checked = next.audit_log_enabled !== false;
+        const pm = s.proxy_mode === 'direct' || s.proxy_mode === 'custom' ? s.proxy_mode : 'default';
+        document.getElementById('setProxyMode').value = pm;
+        applyProxyURLToUI(s.proxy_url || '');
+        onProxyModeChange();
+        document.getElementById('setLocalAddr').value = s.local_addr || '';
+        document.getElementById('setTransferWindow').value = s.transfer_window > 0 ? String(s.transfer_window) : '1';
+        document.getElementById('setUIPort').value = s.ui_port > 0 ? String(s.ui_port) : '0';
         if (!document.getElementById('ctrlServer').value) {
           document.getElementById('ctrlServer').value = s.server || '';
         }
       }
+      const auditPathEl = document.getElementById('auditLogPathText');
+      if (auditPathEl) auditPathEl.textContent = next.audit_log_path || '-';
+      const openLogBtn = document.getElementById('btnOpenLogDir');
+      if (openLogBtn) openLogBtn.classList.toggle('hidden', !next.audit_log_path);
 
       document.getElementById('mcpConfigBox').textContent = next.mcp_config || '';
       refreshAIPrompts();
@@ -1188,16 +1615,36 @@
         db.classList.add('hidden');
       }
 
+      const rHostBadge = document.getElementById('remoteHostBadge');
       if (cc.connected && cc.target) {
         wasCtrlConnected = true;
         badge.className = 'badge badge-ok';
         badge.textContent = `已连接: ${cc.target.hostname} (${cc.target.os}/${cc.target.arch})`;
+        if (rHostBadge) {
+          rHostBadge.className = 'badge badge-info';
+          rHostBadge.textContent = `${cc.target.hostname} (${cc.target.os})`;
+        }
       } else {
+        if (wasCtrlConnected || hasLoadedFiles || currentDir !== '') {
+          resetFileBrowser();
+        }
         wasCtrlConnected = false;
         badge.className = 'badge badge-muted';
         badge.textContent = cc.notice ? '已解除控制' : '未连接';
+        if (rHostBadge) {
+          rHostBadge.className = 'badge badge-muted';
+          rHostBadge.textContent = '未连接';
+        }
         const sysEl = document.getElementById('ctrlSysInfo');
         sysEl.textContent = '填入目标机显示的识别码与验证码后点击连接';
+      }
+      renderUploads(next.uploads || []);
+      renderDownloads(next.downloads || []);
+      const evs = next.mcp_events || [];
+      const mcpKey = evs.length + '|' + (evs.length ? evs[evs.length - 1].id : '');
+      if (mcpKey !== lastMCPEventsKey) {
+        lastMCPEventsKey = mcpKey;
+        renderTranscript();
       }
     }
 
@@ -1244,7 +1691,7 @@
     }
 
     // ---- Agent tabs & transfer list ----
-    let clearedTxCount = 0;
+    let clearedTxKeys = new Set();
     let lastAgentTxKey = '';
     function switchAgentTab(t) {
       document.getElementById('aTabLog').classList.toggle('active', t === 'log');
@@ -1252,29 +1699,13 @@
       document.getElementById('aPaneLog').classList.toggle('hidden', t !== 'log');
       document.getElementById('aPaneTx').classList.toggle('hidden', t !== 'tx');
     }
-    function extractTransfers(logs) {
-      const out = [];
-      for (const l of logs) {
-        const m = l.message || '';
-        let dir = '', path = '', size = -1;
-        let match;
-        if ((match = m.match(/^UPLOAD DONE\s+(.+?)\s+\((\d+)\s+bytes\)$/))) {
-          dir = 'recv'; path = match[1]; size = parseInt(match[2], 10);
-        } else if ((match = m.match(/^WRITE\s+(.+?)\s+\((\d+)\s+bytes\)$/))) {
-          dir = 'recv'; path = match[1]; size = parseInt(match[2], 10);
-        } else if ((match = m.match(/^DOWNLOAD START\s+(.+)$/))) {
-          dir = 'send'; path = match[1];
-        } else { continue; }
-        const name = path.split(/[\\/]/).pop() || path;
-        out.push({ dir, name, path, size, time: l.time });
-      }
-      return out.reverse();
-    }
+    function txKeyOf(t) { return `${t.dir}|${t.time}|${t.path}`; }
     function renderAgentTransfers() {
       const box = document.getElementById('agentTxList');
       if (!box) return;
-      const items = extractTransfers(allRawLogs.slice(clearedTxCount));
-      const key = items.length + '|' + (items.length ? items[0].time + items[0].path : '');
+      const raw = state.agent_transfers || [];
+      const items = raw.filter(t => !clearedTxKeys.has(txKeyOf(t)));
+      const key = items.map(t => `${t.dir}|${t.time}|${t.path}|${t.deleted ? 1 : 0}|${t.delete_mode || ''}`).join('||');
       if (key === lastAgentTxKey) return;
       lastAgentTxKey = key;
       if (!items.length) {
@@ -1282,14 +1713,20 @@
         return;
       }
       box.innerHTML = items.map(t => {
-        const badge = t.dir === 'recv' ? '<span class="tx-badge recv">收到</span>' : '<span class="tx-badge send">发给主控</span>';
+        let badge = '';
+        if (t.deleted) {
+          badge = `<span class="tx-badge del">${esc(t.delete_mode === '回收站' ? '回收站' : '已删除')}</span>`;
+        } else {
+          badge = t.dir === 'recv' ? '<span class="tx-badge recv">收到</span>' : '<span class="tx-badge send">发给主控</span>';
+        }
         const sz = t.size >= 0 ? ' · ' + fmtSize(t.size) : '';
         const parent = t.path.replace(/[\\/][^\\/]+$/, '');
-        return `<div class="tx-item">${badge}<div class="tx-main"><div class="tx-name">${esc(t.name)}</div><div class="tx-meta">${esc(t.time)}${sz} · ${esc(t.path)}</div></div><button class="btn btn-sm" onclick="openLocalDir(${jq(parent || t.path)})">打开目录</button><button class="btn btn-sm" onclick="copyText(${jq(t.path)}, '已复制路径')">复制</button></div>`;
+        const openBtn = t.deleted ? '' : `<button class="btn btn-sm" onclick="openLocalDir(${jq(parent || t.path)})">打开目录</button>`;
+        return `<div class="tx-item ${t.deleted ? 'del' : ''}">${badge}<div class="tx-main"><div class="tx-name">${esc(t.name)}</div><div class="tx-meta">${esc(t.time)}${sz} · ${esc(t.path)}</div></div>${openBtn}<button class="btn btn-sm" onclick="copyText(${jq(t.path)}, '已复制路径')">复制</button></div>`;
       }).join('');
     }
     function clearAgentTx() {
-      clearedTxCount = allRawLogs.length;
+      for (const t of (state.agent_transfers || [])) clearedTxKeys.add(txKeyOf(t));
       lastAgentTxKey = '';
       renderAgentTransfers();
     }
@@ -1305,6 +1742,12 @@
     async function openLocalDir(p) {
       try { await api('/api/local/open-folder', { method: 'POST', json: { path: p } }); }
       catch (e) { toast(e.message, true); }
+    }
+    function openAuditLogDir() {
+      const p = state.audit_log_path || '';
+      if (!p) return toast('未配置审计日志路径', true);
+      const dir = p.replace(/[\\/][^\\/]+$/, '');
+      openLocalDir(dir || p);
     }
 
     // ---- Remote folder picker modal ----
@@ -1474,6 +1917,80 @@
       return `请通过 agentrelay MCP 调用 remote_connect 连接目标机（识别码：${fmtID}，验证码：${fmtCode}），连接后先调用 remote_status 查看目标机信息并等待我的指令。`;
     }
 
+    function isTargetOccupiedByGUI() {
+      const cc = state.controller || {};
+      if (!cc.connected || !cc.target) return false;
+      const formID = getPairID();
+      const connID = String(cc.target.device_id || '').replace(/\D/g, '');
+      return !formID || formID === connID;
+    }
+
+    function hasActiveGUIOperation() {
+      if (execBusy) return true;
+      const upBusy = (state.uploads || []).some(u => u.status === 'uploading' || u.status === 'queued');
+      const dlBusy = (state.downloads || []).some(d => d.status === 'downloading' || d.status === 'queued');
+      return upBusy || dlBusy;
+    }
+
+    function refreshAIHandoffState() {
+      const badge = document.getElementById('aiOccupyBadge');
+      const btn = document.getElementById('btnCopyAITakeover');
+      const autoEl = document.getElementById('aiAutoRelease');
+      if (!badge || !btn) return;
+      const occ = isTargetOccupiedByGUI();
+      const autoRel = !autoEl || autoEl.checked;
+      if (occ) {
+        badge.className = 'badge badge-warn';
+        badge.textContent = '本窗口已占用连接';
+        btn.textContent = autoRel ? '断开并复制接管指令' : '复制接管指令';
+      } else {
+        badge.className = 'badge badge-ok';
+        badge.textContent = '未占用 · 可直接交给 AI';
+        btn.textContent = '复制接管指令';
+      }
+    }
+
+    async function copySilent(txt) {
+      if (!txt) return false;
+      try { await navigator.clipboard.writeText(txt); return true; } catch { return false; }
+    }
+
+    async function copyAITakeover() {
+      const prompt = buildAITakeoverPrompt();
+      const occ = isTargetOccupiedByGUI();
+      const autoEl = document.getElementById('aiAutoRelease');
+      const autoRel = !autoEl || autoEl.checked;
+
+      if (occ && autoRel) {
+        if (hasActiveGUIOperation()) {
+          await copySilent(prompt);
+          showAlert('warn', '已复制，但暂未断开连接', '当前有传输或命令正在运行，完成后请先点「断开连接」再发给 AI', 4600);
+          return;
+        }
+        try {
+          await api('/api/ctrl/disconnect', { method: 'POST' });
+          resetFileBrowser();
+          render(await api('/api/state'));
+          const ok = await copySilent(prompt);
+          showAlert(ok ? 'ok' : 'warn', ok ? '已释放连接并复制接管指令' : '已释放连接（请手动复制指令）', ok ? '直接粘贴发给 AI 即可接管目标机' : '', 3400);
+          return;
+        } catch (e) {
+          await copySilent(prompt);
+          showAlert('err', '自动断开失败，请手动断开', e.message || '', 4000);
+          return;
+        }
+      }
+
+      const ok = await copySilent(prompt);
+      if (!ok) {
+        showAlert('err', '复制失败', '请手动选中下方指令文本复制', 3200);
+      } else if (occ) {
+        showAlert('warn', '已复制接管指令', '本窗口仍占用连接，发给 AI 前请先点「断开连接」', 4200);
+      } else {
+        showAlert('ok', '已复制接管指令', '直接粘贴发给 AI 即可接管目标机', 2400);
+      }
+    }
+
     function refreshAIPrompts() {
       const p = buildAIPrompt();
       const c = buildMCPCmd();
@@ -1486,6 +2003,7 @@
       if (e2) e2.textContent = p;
       if (e3) e3.textContent = c;
       if (e4) e4.textContent = t;
+      refreshAIHandoffState();
     }
 
     async function refreshCode() {
@@ -1514,11 +2032,18 @@
         server: document.getElementById('setServer').value.trim(),
         server_key: document.getElementById('setServerKey').value.trim(),
         root_dir: document.getElementById('setRoot').value.trim(),
+        download_dir: document.getElementById('setDownloadDir').value.trim(),
         static_code: document.getElementById('setStaticCode').value.trim(),
         shell: document.getElementById('setShell').value,
         read_only: document.getElementById('setReadOnly').checked,
         require_confirm: document.getElementById('setConfirm').checked,
         insecure_tls: document.getElementById('setInsecure').checked,
+        audit_log: document.getElementById('setAuditLog').checked,
+        proxy_mode: document.getElementById('setProxyMode').value,
+        proxy_url: buildProxyURLFromUI(),
+        local_addr: document.getElementById('setLocalAddr').value.trim(),
+        transfer_window: parseInt(document.getElementById('setTransferWindow').value, 10) || 1,
+        ui_port: parseInt(document.getElementById('setUIPort').value, 10) || 0,
       };
       try {
         render(await api('/api/agent/settings', { method: 'POST', json: payload }));
@@ -1549,6 +2074,7 @@
         const info = res.sys_info || {};
         const el = document.getElementById('ctrlSysInfo');
         el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${info.read_only ? ' | 只读' : ''}`;
+        resetFileBrowser();
         document.getElementById('execCwd').placeholder = info.cwd ? `默认: ${info.cwd}` : '留空使用目标默认目录';
         currentDir = info.cwd || '';
         document.getElementById('filePath').value = currentDir;
@@ -1563,10 +2089,45 @@
       }
     }
 
+    function uploadedPathSet() {
+      const s = new Set();
+      const curID = (state.controller && state.controller.target && state.controller.target.device_id) || '';
+      for (const u of (state.uploads || [])) {
+        if (u.status === 'done' && (!u.target_id || !curID || u.target_id === curID)) {
+          s.add(normDirPath(u.remote_path));
+        }
+      }
+      return s;
+    }
+
+    function resetFileBrowser() {
+      currentDir = '';
+      hasLoadedFiles = false;
+      editingPath = '';
+      rdirCur = '';
+      pendingDel = null;
+      pendingUploadBatch = null;
+      lastDirEntries = [];
+      const fp = document.getElementById('filePath');
+      if (fp) fp.value = '';
+      const cwd = document.getElementById('execCwd');
+      if (cwd) cwd.placeholder = '留空使用目标默认目录';
+      const tbody = document.getElementById('fileRows');
+      if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:24px">连接目标机后点击“刷新”浏览文件</td></tr>';
+      }
+      ['editModal', 'rdirModal', 'delModal', 'upConfirmModal', 'dlConfirmModal'].forEach(id => {
+        const m = document.getElementById(id);
+        if (m) m.classList.add('hidden');
+      });
+      pendingDownloadBatch = null;
+      hideFileCtxMenu();
+    }
+
     async function ctrlDisconnect() {
       try {
         await api('/api/ctrl/disconnect', { method: 'POST' });
-        currentDir = '';
+        resetFileBrowser();
         render(await api('/api/state'));
         toast('已断开远程连接');
       } catch (e) { toast(e.message, true); }
@@ -1615,24 +2176,66 @@
       histDraft = '';
     }
 
+    function mergedTranscript() {
+      const showMCP = !document.getElementById('showMCPEvents') || document.getElementById('showMCPEvents').checked;
+      const items = transcript.map((t, idx) => Object.assign({ source: 'manual', manualIdx: idx, ts: t.ts || 0 }, t));
+      if (showMCP && Array.isArray(state.mcp_events)) {
+        for (const ev of state.mcp_events) {
+          const isInfo = ev.kind === 'connect' || ev.kind === 'disconnect';
+          const isErr = !isInfo && (ev.exit_code !== 0 || !!ev.timed_out || !!ev.canceled);
+          const metaParts = ['AI MCP'];
+          if (ev.target) metaParts.push(ev.target);
+          if (ev.time) metaParts.push(ev.time);
+          if (!isInfo) {
+            if (ev.shell) metaParts.push(ev.shell);
+            if (ev.cwd) metaParts.push(ev.cwd);
+            metaParts.push(`exit=${ev.exit_code}`);
+            if (ev.duration_ms) metaParts.push(`${ev.duration_ms}ms`);
+            if (ev.timed_out) metaParts.push('已超时');
+            if (ev.canceled) metaParts.push('已取消');
+            if (ev.truncated) metaParts.push('输出已截断');
+          }
+          items.push({
+            source: 'mcp',
+            kind: ev.kind,
+            ts: ev.ts || 0,
+            cmd: ev.cmd || '',
+            stdout: ev.stdout || '',
+            stderr: ev.stderr || '',
+            isErr,
+            isInfo,
+            pending: false,
+            meta: metaParts.join(' · '),
+          });
+        }
+      }
+      items.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+      return items;
+    }
+
     function renderTranscript() {
       const out = document.getElementById('execOut');
-      if (!transcript.length) {
-        out.innerHTML = '<div class="term-empty">连接目标机后，在此输入命令运行（会保留本次会话的命令记录）...</div>';
+      const items = mergedTranscript();
+      if (!items.length) {
+        out.innerHTML = '<div class="term-empty">连接目标机后，在此输入命令运行（也会实时显示 AI MCP 执行的命令记录）...</div>';
         return;
       }
-      out.innerHTML = transcript.map((t, idx) => {
-        const cls = t.pending ? 'pending' : (t.isErr ? 'err' : '');
+      window._lastMergedTerm = items;
+      out.innerHTML = items.map((t, idx) => {
+        const cls = t.pending ? 'pending' : (t.isErr ? 'err' : (t.source === 'mcp' ? 'mcp' : ''));
+        const badge = t.source === 'mcp' ? '<span class="term-badge-mcp">AI MCP</span>' : '';
         let body = '';
         if (t.pending) {
           body = '<div class="term-body" style="color:#fbbf24">正在执行...</div>';
+        } else if (t.isInfo) {
+          body = '';
         } else {
           const s = esc(t.stdout || '') + (t.stderr ? `<span class="term-err">${esc(t.stderr)}</span>` : '');
           body = `<div class="term-body">${s || '<span style="color:#64748b">(无输出)</span>'}</div>`;
         }
         const meta = t.meta ? `<div class="term-meta">${esc(t.meta)}</div>` : '';
         return `<div class="term-entry ${cls}">
-          <div class="term-cmd"><span>$ ${esc(t.cmd)}</span><button onclick="copyOneTranscript(${idx})">复制</button></div>
+          <div class="term-cmd"><span>${badge}${t.isInfo ? '' : '$ '}${esc(t.cmd)}</span><button onclick="copyOneTranscript(${idx})">复制</button></div>
           ${body}${meta}
         </div>`;
       }).join('');
@@ -1640,18 +2243,25 @@
     }
 
     function copyOneTranscript(idx) {
-      const t = transcript[idx];
+      const t = (window._lastMergedTerm || [])[idx];
       if (!t) return;
       copyText(`$ ${t.cmd}\n${t.stdout || ''}${t.stderr || ''}`.trimEnd(), '已复制该条输出');
     }
 
     function copyTranscript() {
-      if (!transcript.length) return toast('没有可复制的输出', true);
-      copyText(transcript.map(t => `$ ${t.cmd}\n${t.stdout || ''}${t.stderr || ''}`).join('\n\n').trimEnd(), '已复制全部输出');
+      const items = window._lastMergedTerm || mergedTranscript();
+      if (!items.length) return toast('没有可复制的输出', true);
+      copyText(items.map(t => `${t.source === 'mcp' ? '[AI MCP] ' : ''}$ ${t.cmd}\n${t.stdout || ''}${t.stderr || ''}`).join('\n\n').trimEnd(), '已复制全部输出');
     }
 
-    function clearTranscript() {
+    async function clearTranscript() {
       transcript = [];
+      const showMCP = !document.getElementById('showMCPEvents') || document.getElementById('showMCPEvents').checked;
+      if (showMCP && state.mcp_events && state.mcp_events.length) {
+        try { await api('/api/mcp/events/clear', { method: 'POST' }); } catch {}
+        state.mcp_events = [];
+        lastMCPEventsKey = '0|';
+      }
       renderTranscript();
     }
 
@@ -1679,7 +2289,7 @@
       btnRun.textContent = '运行中...';
       btnCancel.classList.remove('hidden');
 
-      const entry = { cmd, pending: true, stdout: '', stderr: '', isErr: false, meta: '' };
+      const entry = { cmd, ts: Date.now(), pending: true, stdout: '', stderr: '', isErr: false, meta: '' };
       transcript.push(entry);
       if (transcript.length > 40) transcript = transcript.slice(-40);
       renderTranscript();
@@ -1714,28 +2324,98 @@
       }
     }
 
+    let ctxTarget = null;
+
+    function hideFileCtxMenu() {
+      ctxTarget = null;
+      const m = document.getElementById('fileCtxMenu');
+      if (m) m.classList.add('hidden');
+    }
+
+    function openFileCtxMenu(e, idx) {
+      e.preventDefault();
+      e.stopPropagation();
+      const entry = lastDirEntries[idx];
+      if (!entry || !state.controller || !state.controller.connected) return;
+      const isMine = !entry.is_dir && uploadedPathSet().has(normDirPath(entry.path));
+      ctxTarget = { entry, isMine };
+      const m = document.getElementById('fileCtxMenu');
+      if (!m) return;
+      if (entry.is_dir) {
+        m.innerHTML = `<button onclick="ctxAction('open')">打开文件夹</button>`
+          + `<button onclick="ctxAction('downloadDir')">下载文件夹…</button>`
+          + `<button onclick="ctxAction('copy')">复制完整路径</button>`
+          + `<div class="ctx-sep"></div>`
+          + `<button class="danger" onclick="ctxAction('delete')">删除文件夹…</button>`;
+      } else {
+        m.innerHTML = `<button onclick="ctxAction('edit')">查看 / 编辑</button>`
+          + `<button onclick="ctxAction('download')">下载到本机</button>`
+          + `<button onclick="ctxAction('copy')">复制完整路径</button>`
+          + `<div class="ctx-sep"></div>`
+          + `<button class="danger" onclick="ctxAction('delete')">${isMine ? '直接删除（本机上传）…' : '删除文件…'}</button>`;
+      }
+      m.classList.remove('hidden');
+      const rect = m.getBoundingClientRect();
+      const x = Math.min(e.clientX, window.innerWidth - rect.width - 10);
+      const y = Math.min(e.clientY, window.innerHeight - rect.height - 10);
+      m.style.left = Math.max(8, x) + 'px';
+      m.style.top = Math.max(8, y) + 'px';
+    }
+
+    function ctxAction(act) {
+      const t = ctxTarget;
+      hideFileCtxMenu();
+      if (!t || !t.entry) return;
+      const p = t.entry.path;
+      if (act === 'open') loadDir(p);
+      else if (act === 'downloadDir') promptDownloadFolder(p);
+      else if (act === 'edit') editFile(p);
+      else if (act === 'download') downloadFile(p, t.entry.size || 0);
+      else if (act === 'copy') copyText(p, '已复制远程路径');
+      else if (act === 'delete') delPath(p, !!t.entry.is_dir, !!t.isMine);
+    }
+
+    document.addEventListener('click', e => {
+      const m = document.getElementById('fileCtxMenu');
+      if (m && !m.classList.contains('hidden') && !m.contains(e.target)) hideFileCtxMenu();
+    });
+    window.addEventListener('resize', hideFileCtxMenu);
+    window.addEventListener('scroll', hideFileCtxMenu, true);
+
+    function renderFileRows() {
+      const tbody = document.getElementById('fileRows');
+      if (!tbody || !hasLoadedFiles) return;
+      if (!lastDirEntries.length) {
+        tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:20px">目录为空</td></tr>';
+        return;
+      }
+      const upSet = uploadedPathSet();
+      tbody.innerHTML = lastDirEntries.map((e, idx) => {
+        const isMine = !e.is_dir && upSet.has(normDirPath(e.path));
+        const tag = isMine ? '<span class="tag-uploaded">本机上传</span>' : '';
+        const nameHtml = e.is_dir
+          ? `<span class="link" onclick="loadDir(${jq(e.path)})">📁 ${esc(e.name)}</span>`
+          : `<span>📄 ${esc(e.name)}${tag}</span>`;
+        const ops = e.is_dir
+          ? `<span style="font-size:11.5px;color:#94a3b8;float:right">右键操作</span>`
+          : `<div class="file-ops"><span class="file-ops-primary"><button class="btn btn-sm" onclick="editFile(${jq(e.path)})">查看/编辑</button><button class="btn btn-sm" onclick="downloadFile(${jq(e.path)}, ${Number(e.size || 0)})">下载</button></span></div>`;
+        return `<tr class="file-row-selectable" title="右键查看更多操作（含删除）" oncontextmenu="openFileCtxMenu(event, ${idx})"><td>${nameHtml}</td><td class="mono">${e.is_dir ? '-' : fmtSize(e.size)}</td><td class="mono">${esc((e.mod_time || '').replace('T',' ').replace('Z',''))}</td><td>${ops}</td></tr>`;
+      }).join('');
+    }
+
     async function loadDir(overridePath) {
+      if (!state.controller || !state.controller.connected) {
+        resetFileBrowser();
+        return toast('请先连接目标机', true);
+      }
       const p = overridePath !== undefined ? overridePath : document.getElementById('filePath').value.trim();
       try {
         const res = await api('/api/ctrl/ls?path=' + encodeURIComponent(p));
         currentDir = res.path;
+        hasLoadedFiles = true;
         document.getElementById('filePath').value = currentDir;
-        const tbody = document.getElementById('fileRows');
-        if (!res.entries || !res.entries.length) {
-          tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:20px">目录为空</td></tr>';
-          return;
-        }
-        tbody.innerHTML = res.entries.map(e => {
-          const nameHtml = e.is_dir
-            ? `<span class="link" onclick="loadDir(${jq(e.path)})">📁 ${esc(e.name)}</span>`
-            : `<span>📄 ${esc(e.name)}</span>`;
-          const ops = e.is_dir
-            ? `<button class="btn btn-sm btn-danger" onclick="delPath(${jq(e.path)}, true)">删除</button>`
-            : `<button class="btn btn-sm" onclick="editFile(${jq(e.path)})">查看/编辑</button> `
-              + `<button class="btn btn-sm" onclick="downloadFile(${jq(e.path)})">下载</button> `
-              + `<button class="btn btn-sm btn-danger" onclick="delPath(${jq(e.path)}, false)">删除</button>`;
-          return `<tr><td>${nameHtml}</td><td class="mono">${e.is_dir ? '-' : fmtSize(e.size)}</td><td class="mono">${esc((e.mod_time || '').replace('T',' ').replace('Z',''))}</td><td style="white-space:nowrap">${ops}</td></tr>`;
-        }).join('');
+        lastDirEntries = res.entries || [];
+        renderFileRows();
       } catch (e) {
         toast(e.message, true);
       }
@@ -1764,14 +2444,113 @@
       } catch (e) { toast(e.message, true); }
     }
 
-    async function delPath(p, rec) {
-      if (!confirm(`确定删除 ${p} ${rec ? '(含所有子内容)' : ''}？`)) return;
-      try {
-        await api('/api/ctrl/delete', { method: 'POST', json: { path: p, recursive: rec } });
-        toast('已删除');
-        loadDir(currentDir);
-      } catch (e) { toast(e.message, true); }
+    function pathBaseName(p) {
+      const clean = String(p || '').replace(/[\\/]+$/, '');
+      const parts = clean.split(/[\\/]/);
+      return parts[parts.length - 1] || clean;
     }
+
+    function targetIsWindows() {
+      const os = ((state.controller && state.controller.target && state.controller.target.os) || '').toLowerCase();
+      return os === 'windows';
+    }
+
+    function delPath(p, rec, isUploaded) {
+      if (!state.controller || !state.controller.connected) {
+        resetFileBrowser();
+        return toast('当前未连接目标机', true);
+      }
+      const isWin = targetIsWindows();
+      const base = pathBaseName(p);
+      pendingDel = { path: p, recursive: !!rec, baseName: base, isWin, isUploaded: !!isUploaded && !rec };
+      document.getElementById('delTitle').textContent = rec ? '确认删除文件夹' : (pendingDel.isUploaded ? '直接删除本机上传文件' : '确认删除文件');
+      document.getElementById('delTypeLabel').textContent = rec ? '目标文件夹（含全部子内容）：' : (pendingDel.isUploaded ? '本机上传的远程文件：' : '目标文件：');
+      document.getElementById('delPathBox').textContent = p;
+      const permEl = document.getElementById('delPermanent');
+      const permRow = document.getElementById('delPermRow');
+      permEl.checked = !isWin || pendingDel.isUploaded;
+      permRow.classList.toggle('hidden', !isWin);
+      document.getElementById('delExpectedName').textContent = base;
+      document.getElementById('delConfirmInput').value = '';
+      updateDelModalUI();
+      document.getElementById('delModal').classList.remove('hidden');
+      // Default focus stays on Cancel so accidental Enter/Space cannot trigger deletion.
+      setTimeout(() => document.getElementById('btnDelCancel').focus(), 20);
+    }
+
+    function updateDelModalUI() {
+      if (!pendingDel) return;
+      const perm = !pendingDel.isWin || document.getElementById('delPermanent').checked;
+      const warn = document.getElementById('delWarnBox');
+      const wrap = document.getElementById('delConfirmWrap');
+      const input = document.getElementById('delConfirmInput');
+      const btn = document.getElementById('btnDelSubmit');
+
+      if (perm) {
+        warn.className = 'del-warn danger';
+        warn.textContent = pendingDel.isUploaded
+          ? '该文件由本机上传：将直接从目标机永久删除，不进入回收站。'
+          : (pendingDel.isWin
+            ? '警告：将永久删除，跳过 Windows 回收站，删除后无法常规恢复。'
+            : '警告：目标系统不是 Windows，将永久删除，不会进入回收站，无法撤销。');
+        btn.textContent = pendingDel.isUploaded ? '确认直接删除' : '确认永久删除';
+      } else {
+        warn.className = 'del-warn safe';
+        warn.textContent = pendingDel.recursive
+          ? '默认将整个文件夹移入目标机 Windows 回收站（可从回收站恢复）。'
+          : '默认移入目标机 Windows 回收站（可从回收站恢复）。';
+        btn.textContent = '确认移入回收站';
+      }
+
+      const needType = pendingDel.recursive || (perm && !pendingDel.isUploaded);
+      wrap.classList.toggle('hidden', !needType);
+      const matched = !needType || input.value.trim() === pendingDel.baseName;
+      btn.disabled = !matched;
+    }
+
+    function closeDelModal() {
+      pendingDel = null;
+      document.getElementById('delModal').classList.add('hidden');
+    }
+
+    async function confirmDelete() {
+      if (!pendingDel) return;
+      if (!state.controller || !state.controller.connected) {
+        closeDelModal();
+        resetFileBrowser();
+        return toast('当前未连接目标机', true);
+      }
+      const perm = !pendingDel.isWin || document.getElementById('delPermanent').checked;
+      const needType = pendingDel.recursive || (perm && !pendingDel.isUploaded);
+      if (needType && document.getElementById('delConfirmInput').value.trim() !== pendingDel.baseName) {
+        return;
+      }
+      const target = pendingDel;
+      const btn = document.getElementById('btnDelSubmit');
+      btn.disabled = true;
+      btn.textContent = '处理中...';
+      try {
+        const res = await api('/api/ctrl/delete', {
+          method: 'POST',
+          json: { path: target.path, recursive: target.recursive, permanent: perm }
+        });
+        closeDelModal();
+        toast(res.trashed ? '已移入目标机回收站' : '已永久删除');
+        loadDir(currentDir);
+      } catch (e) {
+        toast(e.message, true);
+        updateDelModalUI();
+      }
+    }
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        hideFileCtxMenu();
+        if (!document.getElementById('delModal').classList.contains('hidden')) closeDelModal();
+        if (!document.getElementById('upConfirmModal').classList.contains('hidden')) closeUpConfirm();
+        if (!document.getElementById('dlConfirmModal').classList.contains('hidden')) closeDlConfirm();
+      }
+    });
 
     async function editFile(p) {
       try {
@@ -1794,27 +2573,487 @@
       } catch (e) { toast(e.message, true); }
     }
 
-    function downloadFile(p) {
-      const a = document.createElement('a');
-      a.href = `/api/ctrl/download?path=${encodeURIComponent(p)}&token=${encodeURIComponent(TOKEN)}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+    function fmtSpeed(bps) {
+      if (!bps || bps <= 0) return '';
+      if (bps < 1024) return Math.round(bps) + ' B/s';
+      if (bps < 1048576) return (bps / 1024).toFixed(1) + ' KB/s';
+      return (bps / 1048576).toFixed(2) + ' MB/s';
+    }
+
+    function openDownloadDir() {
+      const dir = (state.download_dir || '').trim();
+      if (!dir) return toast('未配置下载目录', true);
+      openLocalDir(dir);
+    }
+
+    function downloadFile(p, knownSize) {
+      if (!state.controller || !state.controller.connected) {
+        resetFileBrowser();
+        return toast('请先连接目标机', true);
+      }
+      const sz = Number(knownSize || 0);
+      const name = pathBaseName(p);
+      if (sz >= LARGE_UPLOAD_BYTES) {
+        openDlConfirm({
+          title: '确认大文件下载',
+          folderCount: 0,
+          totalSize: sz,
+          truncated: false,
+          items: [{ remote_path: p, rel_path: '', size: sz, label: name }],
+        });
+        return;
+      }
+      enqueueDownloads([{ remote_path: p, rel_path: '', size: sz }]);
+    }
+
+    async function promptDownloadFolder(dirPath) {
+      if (!state.controller || !state.controller.connected) {
+        resetFileBrowser();
+        return toast('请先连接目标机', true);
+      }
+      toast('正在扫描文件夹内容...');
+      try {
+        const res = await api('/api/ctrl/download/scan-dir', { method: 'POST', json: { path: dirPath } });
+        if (!res.files || !res.files.length) {
+          return toast('该文件夹内没有可下载的文件', true);
+        }
+        openDlConfirm({
+          title: '确认下载文件夹',
+          folderCount: res.folder_count || 1,
+          totalSize: res.total_size || 0,
+          truncated: !!res.truncated,
+          items: res.files.map(f => ({
+            remote_path: f.remote_path,
+            rel_path: f.rel_path,
+            size: f.size || 0,
+            label: f.rel_path,
+          })),
+        });
+      } catch (e) {
+        toast(`扫描文件夹失败: ${e.message}`, true);
+      }
+    }
+
+    function openDlConfirm(batch) {
+      pendingDownloadBatch = batch;
+      const reasons = [];
+      if (batch.folderCount > 0) reasons.push(`包含 ${batch.folderCount} 个文件夹`);
+      if (batch.totalSize >= LARGE_UPLOAD_BYTES) reasons.push(`总大小 ${fmtSize(batch.totalSize)}（≥ 50 MB）`);
+      if (batch.truncated) reasons.push('已达单次扫描上限 500 个文件（超出部分未纳入）');
+      document.getElementById('dlConfirmTitle').textContent = batch.title || '确认下载';
+      document.getElementById('dlConfirmWarn').className = (batch.totalSize >= LARGE_UPLOAD_BYTES || batch.truncated) ? 'del-warn danger' : 'del-warn safe';
+      document.getElementById('dlConfirmWarn').textContent = reasons.length
+        ? `${reasons.join('、')}。经中继下载可能耗时较长，请确认后再加入队列。`
+        : '确认将以下内容加入本机下载队列？';
+      document.getElementById('dlConfirmDest').textContent = state.download_dir || '（系统 Downloads 目录）';
+      document.getElementById('dlConfirmSummary').textContent =
+        `${batch.folderCount > 0 ? batch.folderCount + ' 个文件夹 · ' : ''}${batch.items.length} 个文件 · 共 ${fmtSize(batch.totalSize)}`;
+      const preview = batch.items.slice(0, 20).map(it =>
+        `<div class="up-preview-item"><span>${esc(it.label || it.rel_path || pathBaseName(it.remote_path))}</span><span>${fmtSize(it.size || 0)}</span></div>`
+      ).join('');
+      const more = batch.items.length > 20
+        ? `<div style="color:var(--muted);padding-top:4px">…… 以及其余 ${batch.items.length - 20} 个文件</div>`
+        : '';
+      document.getElementById('dlConfirmList').innerHTML = preview + more;
+      document.getElementById('dlConfirmModal').classList.remove('hidden');
+      setTimeout(() => document.getElementById('btnDlConfirmCancel').focus(), 20);
+    }
+
+    function closeDlConfirm() {
+      pendingDownloadBatch = null;
+      document.getElementById('dlConfirmModal').classList.add('hidden');
+    }
+
+    async function confirmPendingDownload() {
+      if (!pendingDownloadBatch) return;
+      const items = pendingDownloadBatch.items.map(it => ({
+        remote_path: it.remote_path,
+        rel_path: it.rel_path || '',
+        size: it.size || 0,
+      }));
+      closeDlConfirm();
+      await enqueueDownloads(items);
+    }
+
+    async function enqueueDownloads(items) {
+      if (!items.length) return;
+      try {
+        const res = await api('/api/ctrl/download/enqueue', { method: 'POST', json: { items } });
+        toast(res.queued === 1 ? '已加入下载队列' : `已将 ${res.queued} 个文件加入下载队列`);
+      } catch (e) {
+        toast(`加入下载队列失败: ${e.message}`, true);
+      }
+    }
+
+    async function cancelDownload(id) {
+      try { await api('/api/ctrl/download/cancel', { method: 'POST', json: { id } }); }
+      catch (e) { toast(e.message, true); }
+    }
+
+    async function removeDownloadRecord(id) {
+      try {
+        await api('/api/ctrl/download/remove', { method: 'POST', json: { id } });
+        lastDownloadKey = '';
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function clearFinishedDownloads() {
+      try {
+        await api('/api/ctrl/download/clear', { method: 'POST' });
+        lastDownloadKey = '';
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function renderDownloads(items) {
+      const list = document.getElementById('downloadList');
+      const hint = document.getElementById('downloadEmptyHint');
+      const badge = document.getElementById('downloadSummaryBadge');
+      const clearBtn = document.getElementById('btnClearDownloads');
+      if (!list || !badge || !clearBtn) return;
+
+      const isInit = seenDownloadStatus === null;
+      if (isInit) seenDownloadStatus = new Map();
+      let activeCnt = 0, queuedCnt = 0, doneCnt = 0, errCnt = 0, finishedCnt = 0;
+      for (const d of items) {
+        if (d.status === 'downloading') activeCnt++;
+        else if (d.status === 'queued') queuedCnt++;
+        else {
+          finishedCnt++;
+          if (d.status === 'done') doneCnt++;
+          else if (d.status === 'error') errCnt++;
+        }
+        const prev = seenDownloadStatus.get(d.id);
+        seenDownloadStatus.set(d.id, d.status);
+        if (!isInit && prev !== d.status) {
+          if (d.status === 'done') toast(`已下载 ${d.name}`);
+          else if (d.status === 'error') toast(`下载失败: ${d.name}`, true);
+        }
+      }
+
+      if (activeCnt > 0) {
+        badge.className = 'badge badge-info';
+        badge.textContent = queuedCnt > 0 ? `${activeCnt} 下载中 · ${queuedCnt} 排队中` : `${activeCnt} 下载中`;
+      } else if (queuedCnt > 0) {
+        badge.className = 'badge badge-warn';
+        badge.textContent = `${queuedCnt} 排队中`;
+      } else if (items.length > 0) {
+        badge.className = errCnt > 0 ? 'badge badge-err' : 'badge badge-ok';
+        badge.textContent = `已完成 ${doneCnt} / 共 ${items.length}`;
+      } else {
+        badge.className = 'badge badge-muted';
+        badge.textContent = '暂无任务';
+      }
+      clearBtn.classList.toggle('hidden', finishedCnt === 0);
+
+      const key = items.map(d => `${d.id}:${d.status}:${d.received}:${d.size}:${d.speed_bps || 0}:${d.error || ''}`).join('|');
+      if (key === lastDownloadKey) return;
+      lastDownloadKey = key;
+
+      if (!items.length) {
+        list.classList.add('hidden');
+        list.innerHTML = '';
+        if (hint) hint.classList.remove('hidden');
+        return;
+      }
+      if (hint) hint.classList.add('hidden');
+      list.classList.remove('hidden');
+      const labels = { downloading: '下载中', queued: '排队中', done: '已完成', canceled: '已取消', error: '失败' };
+      list.innerHTML = items.map(d => {
+        const pct = d.status === 'done' ? 100 : (d.percent || 0);
+        const canCancel = d.status === 'downloading' || d.status === 'queued';
+        const spd = fmtSpeed(d.speed_bps);
+        const spdTag = spd ? (d.status === 'done' ? ` · 均速 ${spd}` : ` · ${spd}`) : '';
+        const metaLeft = d.status === 'error'
+          ? `<span class="err">${esc(d.error || '下载失败')}</span>`
+          : (d.status === 'canceled'
+            ? `<span>${esc(d.error || '已取消')} · ${fmtSize(d.received || 0)} / ${fmtSize(d.size || 0)}</span>`
+            : `<span>${fmtSize(d.received || 0)} / ${fmtSize(d.size || 0)} · ${pct}%${spdTag}</span>`);
+        const metaRight = `<span>${esc(d.finished_at || d.started_at || '')}</span>`;
+        const parent = parentOfPath(d.local_path);
+        const actBtns = canCancel
+          ? `<button class="btn btn-sm btn-danger" onclick="cancelDownload(${jq(d.id)})">取消</button>`
+          : `<div style="display:flex;gap:6px;flex-shrink:0">`
+            + (d.status === 'done' ? `<button class="btn btn-sm" onclick="openLocalDir(${jq(parent || state.download_dir)})">打开目录</button>` : '')
+            + `<button class="btn btn-sm" title="仅移除本条记录" onclick="removeDownloadRecord(${jq(d.id)})">删除记录</button>`
+            + `</div>`;
+        return `<div class="up-item ${d.status === 'canceled' ? 'canceled' : ''}">
+          <div class="up-row-top">
+            <span class="up-badge ${esc(d.status)}">${labels[d.status] || d.status}</span>
+            <div class="up-main">
+              <div class="up-name">${esc(d.name)}</div>
+              <div class="up-dest">${esc(d.remote_path)} → ${esc(d.local_path)}</div>
+            </div>
+            ${actBtns}
+          </div>
+          <div class="up-bar"><div class="up-bar-fill ${esc(d.status)}" style="width:${pct}%"></div></div>
+          <div class="up-meta">${metaLeft}${metaRight}</div>
+        </div>`;
+      }).join('');
+    }
+
+    function normDirPath(p) {
+      return String(p || '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
+    }
+
+    function parentOfPath(p) {
+      const s = String(p || '').replace(/[\\/]+$/, '');
+      const idx = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+      if (idx < 0) return '';
+      if (idx === 0) return '/';
+      if (idx === 2 && s[1] === ':') return s.slice(0, 3);
+      return s.slice(0, idx);
+    }
+
+    function renderUploads(items) {
+      const list = document.getElementById('uploadList');
+      const badge = document.getElementById('uploadSummaryBadge');
+      const clearBtn = document.getElementById('btnClearUploads');
+      if (!list || !badge || !clearBtn) return;
+
+      const isInit = seenUploadStatus === null;
+      if (isInit) seenUploadStatus = new Map();
+      let needRefresh = false;
+
+      let activeCnt = 0, queuedCnt = 0, doneCnt = 0, errCnt = 0, finishedCnt = 0;
+      for (const u of items) {
+        if (u.status === 'uploading') activeCnt++;
+        else if (u.status === 'queued') queuedCnt++;
+        else {
+          finishedCnt++;
+          if (u.status === 'done') doneCnt++;
+          else if (u.status === 'error') errCnt++;
+        }
+        const prev = seenUploadStatus.get(u.id);
+        seenUploadStatus.set(u.id, u.status);
+        if (!isInit && prev !== u.status) {
+          if (u.status === 'done') {
+            toast(`已上传 ${u.name}`);
+            if (state.controller && state.controller.connected && currentDir) {
+              if (normDirPath(parentOfPath(u.remote_path)) === normDirPath(currentDir)) {
+                needRefresh = true;
+              }
+            }
+          } else if (u.status === 'error') {
+            toast(`上传失败: ${u.name}`, true);
+          }
+        }
+      }
+      if (needRefresh) loadDir(currentDir);
+      else if (hasLoadedFiles) renderFileRows();
+
+      if (activeCnt > 0) {
+        badge.className = 'badge badge-info';
+        badge.textContent = queuedCnt > 0 ? `${activeCnt} 上传中 · ${queuedCnt} 排队中` : `${activeCnt} 上传中`;
+      } else if (queuedCnt > 0) {
+        badge.className = 'badge badge-warn';
+        badge.textContent = `${queuedCnt} 排队中`;
+      } else if (items.length > 0) {
+        badge.className = errCnt > 0 ? 'badge badge-err' : 'badge badge-ok';
+        badge.textContent = `已完成 ${doneCnt} / 共 ${items.length}`;
+      } else {
+        badge.className = 'badge badge-muted';
+        badge.textContent = '暂无任务';
+      }
+      clearBtn.classList.toggle('hidden', finishedCnt === 0);
+
+      const curID = (state.controller && state.controller.target && state.controller.target.device_id) || '';
+      const key = `${curID}|` + items.map(u => `${u.id}:${u.status}:${u.sent}:${u.size}:${u.speed_bps || 0}:${u.error || ''}`).join('|');
+      if (key === lastUploadKey) return;
+      lastUploadKey = key;
+
+      if (!items.length) {
+        list.classList.add('hidden');
+        list.innerHTML = '';
+        return;
+      }
+      list.classList.remove('hidden');
+      const labels = { uploading: '上传中', queued: '排队中', done: '已完成', deleted: '已删远程', canceled: '已取消', error: '失败' };
+      list.innerHTML = items.map(u => {
+        const pct = (u.status === 'done' || u.status === 'deleted') ? 100 : (u.percent || 0);
+        const canCancel = u.status === 'uploading' || u.status === 'queued';
+        const canDelRemote = u.status === 'done' && state.controller && state.controller.connected && (!u.target_id || !curID || u.target_id === curID);
+        const spd = fmtSpeed(u.speed_bps);
+        const spdTag = spd ? ((u.status === 'done' || u.status === 'deleted') ? ` · 均速 ${spd}` : ` · ${spd}`) : '';
+        const metaLeft = u.status === 'error'
+          ? `<span class="err">${esc(u.error || '上传失败')}</span>`
+          : (u.status === 'canceled' || u.status === 'deleted'
+            ? `<span>${esc(u.error || labels[u.status])} · ${fmtSize(u.sent || 0)} / ${fmtSize(u.size || 0)}</span>`
+            : `<span>${fmtSize(u.sent || 0)} / ${fmtSize(u.size || 0)} · ${pct}%${spdTag}</span>`);
+        const metaRight = `<span>${esc(u.finished_at || u.started_at || '')}</span>`;
+        const actBtns = canCancel
+          ? `<button class="btn btn-sm btn-danger" onclick="cancelUpload(${jq(u.id)})">取消</button>`
+          : `<div style="display:flex;gap:6px;flex-shrink:0">`
+            + (canDelRemote ? `<button class="btn btn-sm btn-danger" title="直接从目标机永久删除（不进回收站）" onclick="deleteUploadedRemote(${jq(u.id)})">直接删除</button>` : '')
+            + `<button class="btn btn-sm" title="仅移除本条记录" onclick="removeUploadRecord(${jq(u.id)})">删除记录</button>`
+            + `</div>`;
+        return `<div class="up-item ${(u.status === 'canceled' || u.status === 'deleted') ? 'canceled' : ''}">
+          <div class="up-row-top">
+            <span class="up-badge ${esc(u.status)}">${labels[u.status] || u.status}</span>
+            <div class="up-main">
+              <div class="up-name">${esc(u.name)}</div>
+              <div class="up-dest">→ ${esc(u.remote_path)}</div>
+            </div>
+            ${actBtns}
+          </div>
+          <div class="up-bar"><div class="up-bar-fill ${esc(u.status)}" style="width:${pct}%"></div></div>
+          <div class="up-meta">${metaLeft}${metaRight}</div>
+        </div>`;
+      }).join('');
+    }
+
+    async function deleteUploadedRemote(id) {
+      try {
+        const res = await api('/api/ctrl/upload/delete', { method: 'POST', json: { id } });
+        toast(res.already_gone ? '目标机上已不存在，已更新为已删远程' : '已直接删除目标机上的上传文件（未进回收站）');
+        if (state.controller && state.controller.connected && currentDir) loadDir(currentDir);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function removeUploadRecord(id) {
+      try {
+        await api('/api/ctrl/upload/remove', { method: 'POST', json: { id } });
+        lastUploadKey = '';
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function cancelUpload(id) {
+      try {
+        await api('/api/ctrl/upload/cancel', { method: 'POST', json: { id } });
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function clearFinishedUploads() {
+      try {
+        await api('/api/ctrl/upload/clear', { method: 'POST' });
+        lastUploadKey = '';
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function openUpConfirm(batch) {
+      pendingUploadBatch = batch;
+      const totalBytes = batch.items.reduce((s, it) => s + (it.file.size || 0), 0);
+      const reasons = [];
+      if (batch.folderCount > 0) reasons.push(`包含 ${batch.folderCount} 个文件夹`);
+      if (totalBytes >= LARGE_UPLOAD_BYTES) reasons.push(`总大小 ${fmtSize(totalBytes)}（≥ 50 MB）`);
+      if (batch.items.length > MANY_UPLOAD_FILES) reasons.push(`共 ${batch.items.length} 个文件`);
+
+      document.getElementById('upConfirmTitle').textContent = batch.folderCount > 0 ? '确认上传文件夹' : '确认大文件/批量上传';
+      document.getElementById('upConfirmWarn').className = totalBytes >= LARGE_UPLOAD_BYTES ? 'del-warn danger' : 'del-warn safe';
+      document.getElementById('upConfirmWarn').textContent = `${reasons.join('、')}。经中继传输可能耗时较长，请确认后再加入队列。`;
+      document.getElementById('upConfirmDest').textContent = batch.targetDir || '（目标机默认目录）';
+      document.getElementById('upConfirmSummary').textContent =
+        `${batch.folderCount > 0 ? batch.folderCount + ' 个文件夹 · ' : ''}${batch.items.length} 个文件 · 共 ${fmtSize(totalBytes)}`;
+      const preview = batch.items.slice(0, 20).map(it =>
+        `<div class="up-preview-item"><span>${esc(it.relPath || it.file.name)}</span><span>${fmtSize(it.file.size || 0)}</span></div>`
+      ).join('');
+      const more = batch.items.length > 20
+        ? `<div style="color:var(--muted);padding-top:4px">…… 以及其余 ${batch.items.length - 20} 个文件</div>`
+        : '';
+      document.getElementById('upConfirmList').innerHTML = preview + more;
+      document.getElementById('upConfirmModal').classList.remove('hidden');
+      setTimeout(() => document.getElementById('btnUpConfirmCancel').focus(), 20);
+    }
+
+    function closeUpConfirm() {
+      pendingUploadBatch = null;
+      document.getElementById('upConfirmModal').classList.add('hidden');
+    }
+
+    async function confirmPendingUpload() {
+      if (!pendingUploadBatch) return;
+      const batch = pendingUploadBatch;
+      closeUpConfirm();
+      await enqueueUploadItems(batch.items, batch.targetDir);
+    }
+
+    async function enqueueUploadItems(items, targetDir) {
+      if (!items.length) return;
+      if (!state.controller || !state.controller.connected) {
+        resetFileBrowser();
+        return toast('请先连接目标机后再上传', true);
+      }
+      let queued = 0;
+      for (const it of items) {
+        const fd = new FormData();
+        fd.append('file', it.file);
+        fd.append('remote_dir', targetDir);
+        if (it.relPath) fd.append('rel_path', it.relPath);
+        try {
+          await api('/api/ctrl/upload', { method: 'POST', body: fd });
+          queued++;
+        } catch (e) {
+          toast(`加入上传队列失败: ${it.relPath || it.file.name} (${e.message})`, true);
+        }
+      }
+      if (queued > 0) {
+        toast(queued === 1 ? `已开始上传 ${items[0].relPath || items[0].file.name}` : `已将 ${queued} 个文件加入上传队列`);
+      }
+    }
+
+    async function submitUploadBatch(items, folderCount) {
+      if (!state.controller || !state.controller.connected) {
+        resetFileBrowser();
+        return toast('请先连接目标机后再上传', true);
+      }
+      if (!items.length) return toast('所选文件夹中没有可上传的文件', true);
+      const totalBytes = items.reduce((s, it) => s + (it.file.size || 0), 0);
+      const needConfirm = folderCount > 0 || totalBytes >= LARGE_UPLOAD_BYTES || items.length > MANY_UPLOAD_FILES;
+      const batch = { items, folderCount, targetDir: currentDir };
+      if (needConfirm) {
+        openUpConfirm(batch);
+      } else {
+        await enqueueUploadItems(items, currentDir);
+      }
     }
 
     async function handleUploadFiles(files) {
       if (!files || !files.length) return;
-      for (const f of files) {
-        const fd = new FormData();
-        fd.append('file', f);
-        fd.append('remote_dir', currentDir);
-        toast(`正在上传 ${f.name}...`);
-        try {
-          await api('/api/ctrl/upload', { method: 'POST', body: fd });
-          toast(`已上传 ${f.name}`);
-        } catch (e) { toast(`上传失败: ${e.message}`, true); }
+      const items = Array.from(files).map(f => ({ file: f, relPath: '' }));
+      await submitUploadBatch(items, 0);
+    }
+
+    async function handleSelectedFolders(files) {
+      if (!files || !files.length) return;
+      const folders = new Set();
+      const items = Array.from(files).map(f => {
+        const rel = f.webkitRelativePath || f.name;
+        const top = rel.split('/')[0];
+        if (top && rel.includes('/')) folders.add(top);
+        return { file: f, relPath: rel };
+      });
+      await submitUploadBatch(items, Math.max(folders.size, 1));
+    }
+
+    async function readDroppedEntries(dataTransfer) {
+      const items = [];
+      let folderCount = 0;
+      const dtItems = dataTransfer && dataTransfer.items ? Array.from(dataTransfer.items) : [];
+      const entries = dtItems.map(it => it.webkitGetAsEntry ? it.webkitGetAsEntry() : null).filter(Boolean);
+      if (!entries.length) {
+        const files = dataTransfer && dataTransfer.files ? Array.from(dataTransfer.files) : [];
+        return { items: files.map(f => ({ file: f, relPath: '' })), folderCount: 0 };
       }
-      loadDir(currentDir);
+
+      async function walk(entry, prefix) {
+        if (entry.isFile) {
+          const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+          items.push({ file, relPath: prefix ? `${prefix}/${file.name}` : '' });
+        } else if (entry.isDirectory) {
+          const reader = entry.createReader();
+          const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+          while (true) {
+            const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+            if (!batch || !batch.length) break;
+            for (const child of batch) await walk(child, nextPrefix);
+          }
+        }
+      }
+
+      for (const entry of entries) {
+        if (entry.isDirectory) folderCount++;
+        await walk(entry, '');
+      }
+      return { items, folderCount };
     }
 
     // Make the entire file manager panel an obvious drag-and-drop upload target.
@@ -1847,13 +3086,18 @@
         dz.classList.remove('drag');
       }
     });
-    filePanel.addEventListener('drop', e => {
+    filePanel.addEventListener('drop', async e => {
       if (!hasFiles(e)) return;
       e.preventDefault();
       dragDepth = 0;
       dragOverlay.classList.add('hidden');
       dz.classList.remove('drag');
-      handleUploadFiles(e.dataTransfer.files);
+      try {
+        const { items, folderCount } = await readDroppedEntries(e.dataTransfer);
+        await submitUploadBatch(items, folderCount);
+      } catch (err) {
+        toast(`读取拖放内容失败: ${err.message}`, true);
+      }
     });
 
     async function quitApp() {

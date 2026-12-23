@@ -115,6 +115,8 @@
     }
     .tx-badge.recv { background: #ecfdf5; color: #059669; }
     .tx-badge.send { background: #e0f2fe; color: #0369a1; }
+    .tx-badge.del { background: #f1f5f9; color: #64748b; }
+    .tx-item.del .tx-name { text-decoration: line-through; color: #64748b; }
     .tx-main { min-width: 0; flex: 1; }
     .tx-name { font-size: 13px; font-weight: 600; color: var(--text); word-break: break-all; }
     .tx-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 2px; word-break: break-all; }
@@ -367,7 +369,7 @@
     function renderTransfers(list) {
       const box = document.getElementById('txList');
       const items = list || [];
-      const key = items.length + '|' + (items.length ? items[0].time + items[0].path : '');
+      const key = items.map(t => `${t.dir}|${t.time}|${t.path}|${t.deleted ? 1 : 0}|${t.delete_mode || ''}`).join('||');
       if (key === lastTxKey) return;
       lastTxKey = key;
       if (!items.length) {
@@ -375,9 +377,14 @@
         return;
       }
       box.innerHTML = items.map((t, i) => {
-        const badge = t.dir === 'recv' ? '<span class="tx-badge recv">收到</span>' : '<span class="tx-badge send">发给主控</span>';
+        let badge = '';
+        if (t.deleted) {
+          badge = `<span class="tx-badge del">${esc(t.delete_mode === '回收站' ? '回收站' : '已删除')}</span>`;
+        } else {
+          badge = t.dir === 'recv' ? '<span class="tx-badge recv">收到</span>' : '<span class="tx-badge send">发给主控</span>';
+        }
         const sz = fmtSize(t.size);
-        return `<div class="tx-item">${badge}<div class="tx-main"><div class="tx-name">${esc(t.name)}</div><div class="tx-meta">${esc(t.time)}${sz ? ' · ' + sz : ''} · ${esc(t.path)}</div></div><button class="tx-copy" onclick="copyTxPath(${i})">复制路径</button></div>`;
+        return `<div class="tx-item ${t.deleted ? 'del' : ''}">${badge}<div class="tx-main"><div class="tx-name">${esc(t.name)}</div><div class="tx-meta">${esc(t.time)}${sz ? ' · ' + sz : ''} · ${esc(t.path)}</div></div><button class="tx-copy" onclick="copyTxPath(${i})">复制路径</button></div>`;
       }).join('');
     }
     function copyTxPath(i) {

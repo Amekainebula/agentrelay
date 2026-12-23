@@ -19,6 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
 	"agentrelay/internal/wsutil"
 )
@@ -82,6 +83,13 @@ func (c *Client) Connect(ctx context.Context, p Profile) (protocol.PairOKPayload
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: p.InsecureTLS,
 		},
+	}
+	if err := netutil.ConfigureWSDialer(&dialer, netutil.OutboundOptions{
+		ProxyMode: p.ProxyMode,
+		ProxyURL:  p.ProxyURL,
+		LocalAddr: p.LocalAddr,
+	}); err != nil {
+		return protocol.PairOKPayload{}, err
 	}
 	raw, _, err := dialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
@@ -369,15 +377,26 @@ func (c *Client) Mkdir(ctx context.Context, path string) (protocol.MkdirResp, er
 	return out, err
 }
 
-// Delete removes a remote file or directory.
+// Delete removes a remote file or directory (moves to Recycle Bin on supported Windows targets).
 func (c *Client) Delete(ctx context.Context, path string, recursive bool) (protocol.DeleteResp, error) {
+	return c.DeleteWithOptions(ctx, protocol.DeleteReq{Path: path, Recursive: recursive})
+}
+
+// DeleteWithOptions removes a remote file or directory with explicit options.
+func (c *Client) DeleteWithOptions(ctx context.Context, req protocol.DeleteReq) (protocol.DeleteResp, error) {
 	var out protocol.DeleteResp
-	err := c.Call(ctx, protocol.ActionDeletePath, protocol.DeleteReq{Path: path, Recursive: recursive}, &out)
+	err := c.Call(ctx, protocol.ActionDeletePath, req, &out)
 	return out, err
 }
 
 // UploadFile transfers a local file to the target with chunking and SHA-256 verification.
 func (c *Client) UploadFile(ctx context.Context, localPath, remotePath string) (protocol.UploadCommitResp, error) {
+	return c.UploadFileWithProgress(ctx, localPath, remotePath, nil)
+}
+
+// UploadFileWithProgress transfers a local file to the target with chunking, SHA-256 verification,
+// cancellation (aborting the remote temp file), and per-chunk acknowledged progress callbacks.
+func (c *Client) UploadFileWithProgress(ctx context.Context, localPath, remotePath string, onProgress func(sent, total int64)) (protocol.UploadCommitResp, error) {
 	f, err := os.Open(localPath)
 	if err != nil {
 		return protocol.UploadCommitResp{}, err
@@ -391,67 +410,187 @@ func (c *Client) UploadFile(ctx context.Context, localPath, remotePath string) (
 	if info.IsDir() {
 		return protocol.UploadCommitResp{}, fmt.Errorf("%q is a directory", localPath)
 	}
+	total := info.Size()
 
 	var begin protocol.UploadBeginResp
 	if err := c.Call(ctx, protocol.ActionUploadBegin, protocol.UploadBeginReq{
 		Path:         remotePath,
-		Size:         info.Size(),
+		Size:         total,
 		MkdirParents: true,
 	}, &begin); err != nil {
 		return protocol.UploadCommitResp{}, err
 	}
+	if onProgress != nil {
+		onProgress(0, total)
+	}
 
 	chunkSize := begin.ChunkSize
-	if chunkSize <= 0 || chunkSize > protocol.DefaultChunkBytes {
-		chunkSize = protocol.DefaultChunkBytes
+	maxAllowed := protocol.DefaultChunkBytes
+	if begin.Parallel {
+		maxAllowed = protocol.FastChunkBytes
 	}
-	buf := make([]byte, chunkSize)
-	h := sha256.New()
-	var offset int64
+	if chunkSize <= 0 || chunkSize > maxAllowed {
+		chunkSize = maxAllowed
+	}
 
 	abort := func() {
-		_ = c.Call(context.Background(), protocol.ActionUploadAbort, protocol.UploadAbortReq{
+		actx, acancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer acancel()
+		_ = c.Call(actx, protocol.ActionUploadAbort, protocol.UploadAbortReq{
 			TransferID: begin.TransferID,
 		}, nil)
 	}
 
-	for {
-		n, rerr := f.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			_, _ = h.Write(chunk)
-			if err := c.Call(ctx, protocol.ActionUploadChunk, protocol.UploadChunkReq{
-				TransferID: begin.TransferID,
-				Offset:     offset,
-				DataBase64: base64.StdEncoding.EncodeToString(chunk),
-			}, nil); err != nil {
+	window := c.transferWindow()
+	var sha string
+	if begin.Parallel && window > 1 && total > int64(chunkSize) {
+		// Pre-hash once locally so chunks can stream concurrently across the relay.
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			abort()
+			return protocol.UploadCommitResp{}, err
+		}
+		sha = hex.EncodeToString(h.Sum(nil))
+
+		var (
+			sentBytes atomic.Int64
+			firstErr  error
+			errOnce   sync.Once
+			wg        sync.WaitGroup
+		)
+		pctx, pcancel := context.WithCancel(ctx)
+		defer pcancel()
+		recordErr := func(e error) {
+			if e == nil {
+				return
+			}
+			errOnce.Do(func() {
+				firstErr = e
+				pcancel()
+			})
+		}
+
+		numChunks := (total + int64(chunkSize) - 1) / int64(chunkSize)
+		jobs := make(chan int64)
+		workers := window
+		if int64(workers) > numChunks {
+			workers = int(numChunks)
+		}
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				buf := make([]byte, chunkSize)
+				for off := range jobs {
+					if pctx.Err() != nil {
+						return
+					}
+					want := int64(chunkSize)
+					if off+want > total {
+						want = total - off
+					}
+					n, rerr := f.ReadAt(buf[:want], off)
+					if rerr != nil && !errors.Is(rerr, io.EOF) {
+						recordErr(rerr)
+						return
+					}
+					if err := c.Call(pctx, protocol.ActionUploadChunk, protocol.UploadChunkReq{
+						TransferID: begin.TransferID,
+						Offset:     off,
+						DataBase64: base64.StdEncoding.EncodeToString(buf[:n]),
+					}, nil); err != nil {
+						recordErr(err)
+						return
+					}
+					cur := sentBytes.Add(int64(n))
+					if onProgress != nil {
+						onProgress(cur, total)
+					}
+				}
+			}()
+		}
+
+	feedUpload:
+		for off := int64(0); off < total; off += int64(chunkSize) {
+			select {
+			case jobs <- off:
+			case <-pctx.Done():
+				break feedUpload
+			}
+		}
+		close(jobs)
+		wg.Wait()
+		if firstErr != nil {
+			abort()
+			return protocol.UploadCommitResp{}, firstErr
+		}
+		if err := ctx.Err(); err != nil {
+			abort()
+			return protocol.UploadCommitResp{}, err
+		}
+	} else {
+		buf := make([]byte, chunkSize)
+		h := sha256.New()
+		var offset int64
+		for {
+			if err := ctx.Err(); err != nil {
 				abort()
 				return protocol.UploadCommitResp{}, err
 			}
-			offset += int64(n)
+			n, rerr := f.Read(buf)
+			if n > 0 {
+				chunk := buf[:n]
+				_, _ = h.Write(chunk)
+				if err := c.Call(ctx, protocol.ActionUploadChunk, protocol.UploadChunkReq{
+					TransferID: begin.TransferID,
+					Offset:     offset,
+					DataBase64: base64.StdEncoding.EncodeToString(chunk),
+				}, nil); err != nil {
+					abort()
+					return protocol.UploadCommitResp{}, err
+				}
+				offset += int64(n)
+				if onProgress != nil {
+					onProgress(offset, total)
+				}
+			}
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				abort()
+				return protocol.UploadCommitResp{}, rerr
+			}
 		}
-		if errors.Is(rerr, io.EOF) {
-			break
-		}
-		if rerr != nil {
+		if err := ctx.Err(); err != nil {
 			abort()
-			return protocol.UploadCommitResp{}, rerr
+			return protocol.UploadCommitResp{}, err
 		}
+		sha = hex.EncodeToString(h.Sum(nil))
 	}
 
-	sha := hex.EncodeToString(h.Sum(nil))
 	var committed protocol.UploadCommitResp
 	if err := c.Call(ctx, protocol.ActionUploadCommit, protocol.UploadCommitReq{
 		TransferID: begin.TransferID,
 		SHA256:     sha,
 	}, &committed); err != nil {
+		abort()
 		return protocol.UploadCommitResp{}, err
+	}
+	if onProgress != nil {
+		onProgress(total, total)
 	}
 	return committed, nil
 }
 
 // DownloadFile transfers a remote file to localPath with chunking and SHA-256 verification.
 func (c *Client) DownloadFile(ctx context.Context, remotePath, localPath string) (protocol.UploadCommitResp, error) {
+	return c.DownloadFileWithProgress(ctx, remotePath, localPath, nil)
+}
+
+// DownloadFileWithProgress transfers a remote file to localPath with chunking, SHA-256 verification,
+// cancellation (cleaning up the partial local file), and per-chunk progress callbacks.
+func (c *Client) DownloadFileWithProgress(ctx context.Context, remotePath, localPath string, onProgress func(got, total int64)) (protocol.UploadCommitResp, error) {
 	var begin protocol.DownloadBeginResp
 	if err := c.Call(ctx, protocol.ActionDownloadBegin, protocol.DownloadBeginReq{
 		Path: remotePath,
@@ -459,10 +598,16 @@ func (c *Client) DownloadFile(ctx context.Context, remotePath, localPath string)
 		return protocol.UploadCommitResp{}, err
 	}
 	defer func() {
-		_ = c.Call(context.Background(), protocol.ActionDownloadEnd, protocol.DownloadEndReq{
+		ectx, ecancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer ecancel()
+		_ = c.Call(ectx, protocol.ActionDownloadEnd, protocol.DownloadEndReq{
 			TransferID: begin.TransferID,
 		}, nil)
 	}()
+
+	if onProgress != nil {
+		onProgress(0, begin.Size)
+	}
 
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return protocol.UploadCommitResp{}, err
@@ -480,40 +625,148 @@ func (c *Client) DownloadFile(ctx context.Context, remotePath, localPath string)
 		}
 	}()
 
-	h := sha256.New()
 	var offset int64
 	var remoteSHA string
+	var gotSHA string
 
-	for {
-		var chunk protocol.DownloadChunkResp
-		if err := c.Call(ctx, protocol.ActionDownloadChunk, protocol.DownloadChunkReq{
-			TransferID: begin.TransferID,
-			Offset:     offset,
-			Limit:      begin.ChunkSize,
-		}, &chunk); err != nil {
+	chunkSize := begin.ChunkSize
+	if chunkSize <= 0 {
+		chunkSize = protocol.DefaultChunkBytes
+	}
+	window := c.transferWindow()
+
+	if begin.Parallel && window > 1 && begin.Size > int64(chunkSize) {
+		var (
+			gotBytes atomic.Int64
+			shaMu    sync.Mutex
+			firstErr error
+			errOnce  sync.Once
+			wg       sync.WaitGroup
+		)
+		pctx, pcancel := context.WithCancel(ctx)
+		defer pcancel()
+		recordErr := func(e error) {
+			if e == nil {
+				return
+			}
+			errOnce.Do(func() {
+				firstErr = e
+				pcancel()
+			})
+		}
+
+		numChunks := (begin.Size + int64(chunkSize) - 1) / int64(chunkSize)
+		jobs := make(chan int64)
+		workers := window
+		if int64(workers) > numChunks {
+			workers = int(numChunks)
+		}
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for off := range jobs {
+					if pctx.Err() != nil {
+						return
+					}
+					var chunk protocol.DownloadChunkResp
+					if err := c.Call(pctx, protocol.ActionDownloadChunk, protocol.DownloadChunkReq{
+						TransferID: begin.TransferID,
+						Offset:     off,
+						Limit:      chunkSize,
+					}, &chunk); err != nil {
+						recordErr(err)
+						return
+					}
+					data, err := base64.StdEncoding.DecodeString(chunk.DataBase64)
+					if err != nil {
+						recordErr(err)
+						return
+					}
+					if len(data) > 0 {
+						if _, err := tmp.WriteAt(data, off); err != nil {
+							recordErr(err)
+							return
+						}
+						cur := gotBytes.Add(int64(len(data)))
+						if onProgress != nil {
+							onProgress(cur, begin.Size)
+						}
+					}
+					if chunk.EOF && chunk.SHA256 != "" {
+						shaMu.Lock()
+						remoteSHA = strings.ToLower(chunk.SHA256)
+						shaMu.Unlock()
+					}
+				}
+			}()
+		}
+
+	feedDownload:
+		for off := int64(0); off < begin.Size; off += int64(chunkSize) {
+			select {
+			case jobs <- off:
+			case <-pctx.Done():
+				break feedDownload
+			}
+		}
+		close(jobs)
+		wg.Wait()
+		if firstErr != nil {
+			return protocol.UploadCommitResp{}, firstErr
+		}
+		if err := ctx.Err(); err != nil {
 			return protocol.UploadCommitResp{}, err
 		}
-		data, err := base64.StdEncoding.DecodeString(chunk.DataBase64)
+		offset = gotBytes.Load()
+		if err := tmp.Close(); err != nil {
+			return protocol.UploadCommitResp{}, err
+		}
+		gotSHA, err = localFileSHA256(tmpPath)
 		if err != nil {
 			return protocol.UploadCommitResp{}, err
 		}
-		if len(data) > 0 {
-			if _, err := tmp.Write(data); err != nil {
+	} else {
+		h := sha256.New()
+		for {
+			if err := ctx.Err(); err != nil {
 				return protocol.UploadCommitResp{}, err
 			}
-			_, _ = h.Write(data)
-			offset += int64(len(data))
+			var chunk protocol.DownloadChunkResp
+			if err := c.Call(ctx, protocol.ActionDownloadChunk, protocol.DownloadChunkReq{
+				TransferID: begin.TransferID,
+				Offset:     offset,
+				Limit:      chunkSize,
+			}, &chunk); err != nil {
+				return protocol.UploadCommitResp{}, err
+			}
+			data, err := base64.StdEncoding.DecodeString(chunk.DataBase64)
+			if err != nil {
+				return protocol.UploadCommitResp{}, err
+			}
+			if len(data) > 0 {
+				if _, err := tmp.Write(data); err != nil {
+					return protocol.UploadCommitResp{}, err
+				}
+				_, _ = h.Write(data)
+				offset += int64(len(data))
+				if onProgress != nil {
+					onProgress(offset, begin.Size)
+				}
+			}
+			if chunk.EOF {
+				remoteSHA = strings.ToLower(chunk.SHA256)
+				break
+			}
 		}
-		if chunk.EOF {
-			remoteSHA = strings.ToLower(chunk.SHA256)
-			break
+		if err := ctx.Err(); err != nil {
+			return protocol.UploadCommitResp{}, err
 		}
+		if err := tmp.Close(); err != nil {
+			return protocol.UploadCommitResp{}, err
+		}
+		gotSHA = hex.EncodeToString(h.Sum(nil))
 	}
-
-	if err := tmp.Close(); err != nil {
-		return protocol.UploadCommitResp{}, err
-	}
-	gotSHA := hex.EncodeToString(h.Sum(nil))
 	if remoteSHA != "" && remoteSHA != gotSHA {
 		return protocol.UploadCommitResp{}, fmt.Errorf("sha256 mismatch: local=%s remote=%s", gotSHA, remoteSHA)
 	}
@@ -524,11 +777,44 @@ func (c *Client) DownloadFile(ctx context.Context, remotePath, localPath string)
 		}
 	}
 	cleanup = false
+	if onProgress != nil {
+		total := begin.Size
+		if total <= 0 {
+			total = offset
+		}
+		onProgress(offset, total)
+	}
 	return protocol.UploadCommitResp{
 		Path:   localPath,
 		Size:   offset,
 		SHA256: gotSHA,
 	}, nil
+}
+
+func (c *Client) transferWindow() int {
+	c.mu.Lock()
+	w := c.profile.TransferWindow
+	c.mu.Unlock()
+	if w <= 0 {
+		return protocol.DefaultTransferWindow
+	}
+	if w > protocol.MaxTransferWindow {
+		return protocol.MaxTransferWindow
+	}
+	return w
+}
+
+func localFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func normalizeCtrlURL(raw string) string {

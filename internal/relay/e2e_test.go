@@ -150,9 +150,17 @@ func TestEndToEndPairingExecAndFileTransfer(t *testing.T) {
 		t.Fatal("downloaded binary payload differs from uploaded payload")
 	}
 
-	// Delete
-	if _, err := ctrl.Delete(ctx, "bin", true); err != nil {
+	// Delete (permanent in test so developer Recycle Bin stays clean)
+	delResp, err := ctrl.DeleteWithOptions(ctx, protocol.DeleteReq{
+		Path:      "bin",
+		Recursive: true,
+		Permanent: true,
+	})
+	if err != nil {
 		t.Fatalf("delete failed: %v", err)
+	}
+	if delResp.Trashed {
+		t.Fatalf("expected permanent delete not to report trashed=true")
 	}
 	st, err := ctrl.Stat(ctx, "bin/data.bin")
 	if err != nil || st.Exists {

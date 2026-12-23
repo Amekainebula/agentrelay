@@ -25,6 +25,10 @@ type fileConfig struct {
 	RequireConfirm bool   `json:"require_confirm,omitempty"`
 	Shell          string `json:"shell,omitempty"`
 	InsecureTLS    bool   `json:"insecure_tls,omitempty"`
+	LogFile        string `json:"log_file,omitempty"`
+	ProxyMode      string `json:"proxy_mode,omitempty"`
+	ProxyURL       string `json:"proxy_url,omitempty"`
+	LocalAddr      string `json:"local_addr,omitempty"`
 }
 
 func main() {
@@ -38,6 +42,9 @@ func main() {
 	shell := flag.String("shell", "auto", "default shell: auto, pwsh, powershell, cmd, bash, sh")
 	insecure := flag.Bool("insecure", false, "skip TLS certificate verification (for self-signed certs)")
 	noInteractive := flag.Bool("no-interactive", false, "disable stdin shortcuts")
+	logFile := flag.String("log-file", "", "optional path to persist target audit logs")
+	proxyFlag := flag.String("proxy", "", "outbound proxy: 'direct', 'http://host:port', or 'socks5://host:port'")
+	localAddr := flag.String("local-addr", "", "optional local outbound bind IP or ip:port")
 	cfgPath := flag.String("config", "", "path to agent.json (defaults to ./agent.json next to exe)")
 	flag.Parse()
 
@@ -69,6 +76,23 @@ func main() {
 	if !*insecure {
 		*insecure = fc.InsecureTLS
 	}
+	if *logFile == "" {
+		*logFile = fc.LogFile
+	}
+	proxyMode := fc.ProxyMode
+	proxyURL := fc.ProxyURL
+	if p := strings.TrimSpace(*proxyFlag); p != "" {
+		if strings.EqualFold(p, "direct") {
+			proxyMode = "direct"
+			proxyURL = ""
+		} else {
+			proxyMode = "custom"
+			proxyURL = p
+		}
+	}
+	if *localAddr == "" {
+		*localAddr = fc.LocalAddr
+	}
 
 	if strings.TrimSpace(*server) == "" {
 		if *noInteractive {
@@ -97,6 +121,10 @@ func main() {
 		Shell:          *shell,
 		InsecureTLS:    *insecure,
 		NoInteractive:  *noInteractive,
+		LogFile:        *logFile,
+		ProxyMode:      proxyMode,
+		ProxyURL:       proxyURL,
+		LocalAddr:      *localAddr,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init agent failed: %v\n", err)
