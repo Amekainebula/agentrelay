@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.MediaScannerConnection;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -37,6 +38,11 @@ public class AgentRelayService extends Service {
     private static final Pattern PAT_CODE = Pattern.compile("验证码\\s*:\\s*([A-Z0-9-]+)");
     private static final Pattern PAT_LOG = Pattern.compile("^\\[(\\d\\d:\\d\\d:\\d\\d)\\]\\s*(.*)$");
     private static final Pattern PAT_CONFIRM = Pattern.compile("\\[确认\\]\\s*主控端\\s*(.+?)\\s*请求连接");
+    private static final Pattern PAT_UPLOAD_DONE = Pattern.compile("^UPLOAD DONE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
+    private static final Pattern PAT_WRITE = Pattern.compile("^WRITE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
+    private static final Pattern PAT_DOWNLOAD = Pattern.compile("^DOWNLOAD START\\s+(.+)$");
+    private static final String DEFAULT_ANDROID_DIR = "/sdcard/Download";
+    private static final String PREF_TRANSFERS = "transfers_json";
 
     private static final Object LOCK = new Object();
     private static long sRunGen = 0;
@@ -47,6 +53,8 @@ public class AgentRelayService extends Service {
     private static volatile String sPendingConfirm = "";
     private static volatile String sLastError = "";
     private static final List<JSONObject> sLogs = new ArrayList<>();
+    private static final List<JSONObject> sTransfers = new ArrayList<>();
+    private static volatile boolean sTransfersLoaded = false;
     private static volatile BufferedWriter sStdin = null;
     private static volatile Process sProcess = null;
     private static volatile AgentRelayService sInstance = null;
@@ -58,6 +66,7 @@ public class AgentRelayService extends Service {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
+        loadTransfers();
         createChannel();
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
@@ -169,9 +178,11 @@ public class AgentRelayService extends Service {
                     if (sRunGen != myGen) return;
                 }
                 try {
+                    File defaultWorkDir = resolveDefaultDir(rootDir, rootMode);
                     ProcessBuilder pb;
                     if (rootMode) {
                         StringBuilder cmd = new StringBuilder();
+                        cmd.append("cd ").append(shellQuote(defaultWorkDir.getAbsolutePath())).append(" && ");
                         for (int i = 0; i < args.size(); i++) {
                             if (i > 0) cmd.append(' ');
                             cmd.append(shellQuote(args.get(i)));
@@ -180,9 +191,9 @@ public class AgentRelayService extends Service {
                     } else {
                         pb = new ProcessBuilder(args);
                     }
-                    pb.environment().put("HOME", getFilesDir().getAbsolutePath());
+                    pb.environment().put("HOME", defaultWorkDir.getAbsolutePath());
                     pb.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
-                    pb.directory(getFilesDir());
+                    pb.directory(defaultWorkDir);
                     pb.redirectErrorStream(true);
                     Process p = pb.start();
                     BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), "UTF-8"));
@@ -290,6 +301,7 @@ public class AgentRelayService extends Service {
             }
             String kind = classifyLog(msg);
             appendLogAt(ts, kind, msg);
+            trackTransfer(msg);
             return;
         }
         // Surface any unexpected stderr/error lines instead of hiding them silently.
@@ -419,6 +431,10 @@ public class AgentRelayService extends Service {
                 for (JSONObject o : sLogs) arr.put(o);
                 out.put("logs", arr);
 
+                JSONArray tarr = new JSONArray();
+                for (JSONObject t : sTransfers) tarr.put(t);
+                out.put("transfers", tarr);
+
                 JSONObject st = new JSONObject();
                 st.put("server", sp.getString("server", ""));
                 st.put("server_key", sp.getString("server_key", ""));
@@ -475,6 +491,92 @@ public class AgentRelayService extends Service {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(ch);
         }
+    }
+
+    private File resolveDefaultDir(String configuredRoot, boolean rootMode) {
+        if (configuredRoot != null && !configuredRoot.isEmpty()) {
+            File f = new File(configuredRoot);
+            if (f.isDirectory()) return f;
+        }
+        File dl = new File(DEFAULT_ANDROID_DIR);
+        if (rootMode || (dl.isDirectory() && dl.canWrite())) {
+            return dl;
+        }
+        return getFilesDir();
+    }
+
+    private void loadTransfers() {
+        synchronized (LOCK) {
+            if (sTransfersLoaded) return;
+            sTransfersLoaded = true;
+            try {
+                String raw = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_TRANSFERS, "[]");
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    sTransfers.add(arr.getJSONObject(i));
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void trackTransfer(String msg) {
+        String dir = null;
+        String path = null;
+        long size = -1;
+        Matcher mu = PAT_UPLOAD_DONE.matcher(msg);
+        Matcher mw = PAT_WRITE.matcher(msg);
+        Matcher md = PAT_DOWNLOAD.matcher(msg);
+        if (mu.find()) {
+            dir = "recv";
+            path = mu.group(1).trim();
+            try { size = Long.parseLong(mu.group(2)); } catch (Exception ignored) {}
+        } else if (mw.find()) {
+            dir = "recv";
+            path = mw.group(1).trim();
+            try { size = Long.parseLong(mw.group(2)); } catch (Exception ignored) {}
+        } else if (md.find()) {
+            dir = "send";
+            path = md.group(1).trim();
+        } else {
+            return;
+        }
+
+        String name = new File(path).getName();
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+        JSONArray snapshot = null;
+        synchronized (LOCK) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("dir", dir);
+                o.put("name", name);
+                o.put("path", path);
+                o.put("size", size);
+                o.put("time", ts);
+                sTransfers.add(0, o);
+                while (sTransfers.size() > 60) {
+                    sTransfers.remove(sTransfers.size() - 1);
+                }
+                snapshot = new JSONArray();
+                for (JSONObject t : sTransfers) snapshot.put(t);
+            } catch (Exception ignored) {}
+        }
+        if (snapshot != null) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(PREF_TRANSFERS, snapshot.toString()).apply();
+        }
+        // Trigger MediaScanner so received files under /sdcard appear immediately in Gallery / File Manager.
+        if ("recv".equals(dir) && path.startsWith("/sdcard/")) {
+            try {
+                MediaScannerConnection.scanFile(this, new String[]{path}, null, null);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public static void clearTransfers(Context ctx) {
+        synchronized (LOCK) {
+            sTransfers.clear();
+        }
+        ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_TRANSFERS).apply();
     }
 
     private static String shellQuote(String s) {

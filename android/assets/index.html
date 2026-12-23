@@ -95,6 +95,24 @@
     .alert-pill.warn .alert-ic { background: rgba(245,158,11,.24); color: #fcd34d; }
     .alert-t { font-size: 12.5px; font-weight: 700; color: #f8fafc; line-height: 1.3; }
     .alert-d { font-size: 11.5px; color: #cbd5e1; line-height: 1.35; margin-top: 1px; word-break: break-word; }
+    .tx-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
+    .tx-empty { font-size: 12.5px; color: var(--muted); text-align: center; padding: 14px 0; }
+    .tx-item {
+      display: flex; align-items: center; gap: 10px; padding: 9px 11px;
+      background: #f8fafc; border: 1px solid var(--border); border-radius: 10px;
+    }
+    .tx-badge {
+      font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; flex-shrink: 0;
+    }
+    .tx-badge.recv { background: #ecfdf5; color: #059669; }
+    .tx-badge.send { background: #e0f2fe; color: #0369a1; }
+    .tx-main { min-width: 0; flex: 1; }
+    .tx-name { font-size: 13px; font-weight: 600; color: var(--text); word-break: break-all; }
+    .tx-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 2px; word-break: break-all; }
+    .tx-copy {
+      border: 1px solid var(--border); background: #fff; color: #0369a1;
+      font-size: 11.5px; font-weight: 600; padding: 4px 8px; border-radius: 7px; flex-shrink: 0;
+    }
     .hidden { display: none !important; }
     .hint { font-size: 12px; color: #cbd5e1; margin-top: 8px; }
     .err { color: #fca5a5; font-size: 12px; margin-top: 6px; }
@@ -163,8 +181,8 @@
           <input id="serverKey" type="text" placeholder="留空表示不启用" />
         </div>
         <div class="field">
-          <label>目录限制（可选）</label>
-          <input id="rootDir" type="text" placeholder="例如 /sdcard" />
+          <label>目录限制（留空默认为 /sdcard/Download/）</label>
+          <input id="rootDir" type="text" placeholder="/sdcard/Download" />
         </div>
         <div class="field">
           <label>固定验证码（可选）</label>
@@ -178,6 +196,18 @@
           <button class="btn btn-primary" onclick="saveAndApply()">保存并重启</button>
         </div>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="title">
+        <span>已传输文件</span>
+        <div style="display:flex;gap:10px;align-items:center">
+          <button style="border:0;background:none;color:#0284c7;font-weight:600;font-size:12px" onclick="AndroidBridge.openDownloads()">打开下载目录</button>
+          <button style="border:0;background:none;color:#64748b;font-weight:600;font-size:12px" onclick="clearTx()">清空</button>
+        </div>
+      </div>
+      <div style="font-size:11.5px;color:#64748b;margin:-4px 0 8px">默认保存目录：<span style="font-family:var(--mono)">/sdcard/Download/</span></div>
+      <div id="txList" class="tx-list"><div class="tx-empty">暂无文件传输记录</div></div>
     </div>
 
     <div class="card">
@@ -221,6 +251,7 @@
     let logFilter = 'ALL';
     let clearedCount = 0;
     let lastLogKey = '';
+    let lastTxKey = '';
     let seenLogLen = -1;
     let alertTimer = null;
 
@@ -296,6 +327,38 @@
       else { jb.classList.remove('hidden'); }
     }
     function scrollBottom() { const lb = document.getElementById('logBox'); lb.scrollTop = lb.scrollHeight; document.getElementById('jumpBtn').classList.add('hidden'); }
+    function fmtSize(n) {
+      if (n === undefined || n === null || n < 0) return '';
+      if (n < 1024) return n + ' B';
+      if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+      if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+      return (n / 1073741824).toFixed(2) + ' GB';
+    }
+    function renderTransfers(list) {
+      const box = document.getElementById('txList');
+      const items = list || [];
+      const key = items.length + '|' + (items.length ? items[0].time + items[0].path : '');
+      if (key === lastTxKey) return;
+      lastTxKey = key;
+      if (!items.length) {
+        box.innerHTML = '<div class="tx-empty">暂无文件传输记录</div>';
+        return;
+      }
+      box.innerHTML = items.map((t, i) => {
+        const badge = t.dir === 'recv' ? '<span class="tx-badge recv">收到</span>' : '<span class="tx-badge send">发给主控</span>';
+        const sz = fmtSize(t.size);
+        return `<div class="tx-item">${badge}<div class="tx-main"><div class="tx-name">${esc(t.name)}</div><div class="tx-meta">${esc(t.time)}${sz ? ' · ' + sz : ''} · ${esc(t.path)}</div></div><button class="tx-copy" onclick="copyTxPath(${i})">复制路径</button></div>`;
+      }).join('');
+    }
+    function copyTxPath(i) {
+      const items = cur.transfers || [];
+      if (items[i] && items[i].path) AndroidBridge.copyText(items[i].path, '已复制文件路径');
+    }
+    function clearTx() {
+      AndroidBridge.clearTransfers();
+      lastTxKey = '';
+      renderTransfers([]);
+    }
     function clearLogs() { clearedCount = (cur.logs || []).length; renderLogs(true); }
     function copyLogs() {
       const vis = visibleLogs();
@@ -465,6 +528,7 @@
           }
         }
         renderLogs(false);
+        renderTransfers(cur.transfers);
       } catch (e) {}
     }
     poll();

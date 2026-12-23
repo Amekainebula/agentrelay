@@ -23,6 +23,7 @@ var (
 	procSetCurrentProcessExplicitAppUMID = shell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
 	procSetProcessDpiAwarenessContext    = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware               = user32.NewProc("SetProcessDPIAware")
+	imm32                                = syscall.NewLazyDLL("imm32.dll")
 	procGetModuleHandleW                 = kernel32.NewProc("GetModuleHandleW")
 	procRegisterClassExW                 = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW                  = user32.NewProc("CreateWindowExW")
@@ -40,7 +41,65 @@ var (
 	procGetSystemMetrics                 = user32.NewProc("GetSystemMetrics")
 	procGetDpiForWindow                  = user32.NewProc("GetDpiForWindow")
 	procMoveWindow                       = user32.NewProc("MoveWindow")
+	procSendMessageW                     = user32.NewProc("SendMessageW")
+	procImmGetDefaultIMEWnd              = imm32.NewProc("ImmGetDefaultIMEWnd")
+	procImmGetContext                    = imm32.NewProc("ImmGetContext")
+	procImmReleaseContext                = imm32.NewProc("ImmReleaseContext")
+	procImmGetConversionStatus           = imm32.NewProc("ImmGetConversionStatus")
+	procImmSetConversionStatus           = imm32.NewProc("ImmSetConversionStatus")
 )
+
+const (
+	wmImeControl          = 0x0283
+	imcGetConversionMode  = 0x0001
+	imcSetConversionMode  = 0x0002
+	imeCmodeAlphanumeric  = 0x0000
+	imeCmodeNative        = 0x0001
+)
+
+var (
+	imePrevValid bool
+	imePrevMode  uintptr
+)
+
+// setIMEASCII switches the active Windows IME conversion mode to English alphanumeric
+// when focusing pairing ID / code inputs, and restores the previous mode on blur.
+func setIMEASCII(ascii bool) {
+	winMu.Lock()
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if hwnd == 0 {
+		return
+	}
+
+	// Best effort via both IMM context and default IME window message (covers Microsoft Pinyin TSF bridge).
+	if imeWnd, _, _ := procImmGetDefaultIMEWnd.Call(hwnd); imeWnd != 0 {
+		if ascii {
+			if !imePrevValid {
+				if cur, _, _ := procSendMessageW.Call(imeWnd, wmImeControl, imcGetConversionMode, 0); cur&imeCmodeNative != 0 {
+					imePrevMode = cur
+					imePrevValid = true
+				}
+			}
+			_, _, _ = procSendMessageW.Call(imeWnd, wmImeControl, imcSetConversionMode, imeCmodeAlphanumeric)
+		} else if imePrevValid {
+			_, _, _ = procSendMessageW.Call(imeWnd, wmImeControl, imcSetConversionMode, imePrevMode)
+			imePrevValid = false
+		}
+	}
+
+	if himc, _, _ := procImmGetContext.Call(hwnd); himc != 0 {
+		defer procImmReleaseContext.Call(hwnd, himc)
+		var conv, sent uint32
+		if r, _, _ := procImmGetConversionStatus.Call(himc, uintptr(unsafe.Pointer(&conv)), uintptr(unsafe.Pointer(&sent))); r != 0 {
+			if ascii {
+				_, _, _ = procImmSetConversionStatus.Call(himc, uintptr(conv&^imeCmodeNative), uintptr(sent))
+			} else if imePrevValid {
+				_, _, _ = procImmSetConversionStatus.Call(himc, uintptr(conv|imeCmodeNative), uintptr(sent))
+			}
+		}
+	}
+}
 
 const (
 	coinitApartmentThreaded  = 0x2

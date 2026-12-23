@@ -484,7 +484,7 @@
             </div>
             <div class="field">
               <label>固定验证码（留空每次随机）</label>
-              <input id="setStaticCode" type="text" autocomplete="off" style="font-family:var(--mono);text-transform:uppercase" placeholder="无人值守时可选填写" oninput="formatCodeInput(this)" />
+              <input id="setStaticCode" type="text" lang="en" inputmode="latin" autocapitalize="characters" spellcheck="false" autocomplete="off" style="font-family:var(--mono);text-transform:uppercase" placeholder="无人值守时可选填写" oninput="formatCodeInput(this)" onfocus="setIME('en')" onblur="setIME('restore')" />
             </div>
             <div class="field">
               <label>默认 Shell</label>
@@ -531,9 +531,9 @@
               <button class="btn btn-sm btn-ghost-dark" onclick="pasteInto('id')">粘贴</button>
             </div>
             <div class="seg-group">
-              <input id="idSeg0" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="0" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
-              <input id="idSeg1" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="1" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
-              <input id="idSeg2" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="2" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="idSeg0" class="seg-input" type="text" lang="en" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="000" data-idx="0" oninput="onSegInput(event);refreshAIPrompts()" oncompositionend="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select();setIME('en')" onblur="setIME('restore')" />
+              <input id="idSeg1" class="seg-input" type="text" lang="en" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="000" data-idx="1" oninput="onSegInput(event);refreshAIPrompts()" oncompositionend="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select();setIME('en')" onblur="setIME('restore')" />
+              <input id="idSeg2" class="seg-input" type="text" lang="en" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="000" data-idx="2" oninput="onSegInput(event);refreshAIPrompts()" oncompositionend="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select();setIME('en')" onblur="setIME('restore')" />
             </div>
           </div>
           <div class="pair-block">
@@ -542,9 +542,9 @@
               <button class="btn btn-sm btn-ghost-dark" onclick="pasteInto('code')">粘贴</button>
             </div>
             <div class="seg-group">
-              <input id="codeSeg0" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="3" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="codeSeg0" class="seg-input code-seg" type="text" lang="en" inputmode="latin" autocapitalize="characters" spellcheck="false" autocomplete="off" placeholder="XXXX" data-idx="3" oninput="onSegInput(event);refreshAIPrompts()" oncompositionend="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select();setIME('en')" onblur="setIME('restore')" />
               <span class="seg-dash">-</span>
-              <input id="codeSeg1" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="4" oninput="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
+              <input id="codeSeg1" class="seg-input code-seg" type="text" lang="en" inputmode="latin" autocapitalize="characters" spellcheck="false" autocomplete="off" placeholder="XXXX" data-idx="4" oninput="onSegInput(event);refreshAIPrompts()" oncompositionend="onSegInput(event);refreshAIPrompts()" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select();setIME('en')" onblur="setIME('restore')" />
             </div>
           </div>
         </div>
@@ -848,7 +848,24 @@
       els[Math.min(idx, 4)].focus();
     }
 
+    // Switch Windows IME to English ASCII while entering pairing ID / access code.
+    let imeRestoreTimer = null;
+    function setIME(mode) {
+      clearTimeout(imeRestoreTimer);
+      if (mode === 'en') {
+        fetch('/api/ime?mode=en', { method: 'POST', headers: { 'X-AgentRelay-Token': TOKEN } }).catch(() => {});
+      } else {
+        // Slight delay so tabbing between segmented boxes stays in English without flapping.
+        imeRestoreTimer = setTimeout(() => {
+          const ae = document.activeElement;
+          if (ae && (ae.classList.contains('seg-input') || ae.id === 'setStaticCode')) return;
+          fetch('/api/ime?mode=restore', { method: 'POST', headers: { 'X-AgentRelay-Token': TOKEN } }).catch(() => {});
+        }, 80);
+      }
+    }
+
     function onSegInput(e) {
+      if (e.isComposing) return;
       const el = e.target;
       const idx = parseInt(el.getAttribute('data-idx'), 10);
       const isID = idx < 3;

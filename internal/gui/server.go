@@ -885,6 +885,12 @@ func (a *App) handler() http.Handler {
 		http.ServeFile(w, r, tmpPath)
 	}))
 
+	mux.HandleFunc("/api/ime", api(func(w http.ResponseWriter, r *http.Request) {
+		ascii := r.URL.Query().Get("mode") == "en"
+		setIMEASCII(ascii)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
 	mux.HandleFunc("/api/app/quit", api(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		go func() {

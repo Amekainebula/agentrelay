@@ -100,6 +100,24 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void clearTransfers() {
+            AgentRelayService.clearTransfers(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void openDownloads() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "文件已保存在 /sdcard/Download/", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void copyText(String text, String label) {
             runOnUiThread(() -> {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);

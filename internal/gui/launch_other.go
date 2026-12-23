@@ -7,6 +7,8 @@ import (
 	"runtime"
 )
 
+func setIMEASCII(bool) {}
+
 func runNativeWindow(url string, _ <-chan struct{}, _ func()) bool {
 	switch runtime.GOOS {
 	case "darwin":
