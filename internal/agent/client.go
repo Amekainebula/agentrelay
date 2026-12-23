@@ -219,6 +219,14 @@ func (c *Client) Snapshot() Snapshot {
 	}
 }
 
+// ClearLogs clears the in-memory activity log ring buffer.
+func (c *Client) ClearLogs() {
+	c.mu.Lock()
+	c.logs = nil
+	c.mu.Unlock()
+	c.notify()
+}
+
 // RespondConfirm approves or rejects a pending pairing request.
 func (c *Client) RespondConfirm(allow bool) bool {
 	c.mu.Lock()

@@ -653,6 +653,16 @@ func (a *App) handler() http.Handler {
 		writeJSON(w, http.StatusOK, a.buildState())
 	}))
 
+	mux.HandleFunc("/api/agent/logs/clear", api(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		ag := a.agentClient
+		a.mu.Unlock()
+		if ag != nil {
+			ag.ClearLogs()
+		}
+		writeJSON(w, http.StatusOK, a.buildState())
+	}))
+
 	mux.HandleFunc("/api/agent/confirm", api(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Allow bool `json:"allow"`
@@ -711,11 +721,29 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		a.mu.Lock()
+		prev := a.settings
 		a.settings = s
 		a.mu.Unlock()
-		if err := a.restartAgent(); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
+		a.ctrlClient.SetTransferWindow(s.effectiveWindow())
+		needRestart := prev.Server != s.Server ||
+			prev.ServerKey != s.ServerKey ||
+			prev.InsecureTLS != s.InsecureTLS ||
+			prev.RootDir != s.RootDir ||
+			prev.StaticCode != s.StaticCode ||
+			prev.ReadOnly != s.ReadOnly ||
+			prev.RequireConfirm != s.RequireConfirm ||
+			prev.Shell != s.Shell ||
+			prev.auditLogEnabled() != s.auditLogEnabled() ||
+			prev.ProxyMode != s.ProxyMode ||
+			prev.ProxyURL != s.ProxyURL ||
+			prev.LocalAddr != s.LocalAddr
+		if needRestart {
+			if err := a.restartAgent(); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		} else {
+			a.broadcastState()
 		}
 		writeJSON(w, http.StatusOK, a.buildState())
 	}))
@@ -1294,6 +1322,33 @@ func (a *App) handler() http.Handler {
 		a.mu.Unlock()
 		a.broadcastState()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "download_dir": eff})
+	}))
+
+	mux.HandleFunc("/api/ctrl/transfer-window", api(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Window int `json:"window"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if body.Window < 1 || body.Window > protocol.MaxTransferWindow {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("并发路数须在 1–%d 之间", protocol.MaxTransferWindow)})
+			return
+		}
+		a.mu.Lock()
+		next := a.settings
+		next.TransferWindow = body.Window
+		if err := saveSettings(next); err != nil {
+			a.mu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		a.settings = next
+		a.mu.Unlock()
+		a.ctrlClient.SetTransferWindow(body.Window)
+		a.broadcastState()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "transfer_window": body.Window})
 	}))
 
 	mux.HandleFunc("/api/ctrl/download", api(func(w http.ResponseWriter, r *http.Request) {

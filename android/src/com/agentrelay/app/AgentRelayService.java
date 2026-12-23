@@ -645,7 +645,13 @@ public class AgentRelayService extends Service {
         synchronized (LOCK) {
             sTransfers.clear();
         }
-        ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_TRANSFERS).apply();
+        ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_TRANSFERS).commit();
+    }
+
+    public static void clearLogs() {
+        synchronized (LOCK) {
+            sLogs.clear();
+        }
     }
 
     private static String normalizeAndroidPath(String p) {

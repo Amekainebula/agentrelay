@@ -791,6 +791,20 @@ func (c *Client) DownloadFileWithProgress(ctx context.Context, remotePath, local
 	}, nil
 }
 
+// SetTransferWindow updates the controller's chunk concurrency window immediately
+// (applies to subsequent uploads/downloads without reconnecting).
+func (c *Client) SetTransferWindow(w int) {
+	if w < 1 {
+		w = protocol.DefaultTransferWindow
+	}
+	if w > protocol.MaxTransferWindow {
+		w = protocol.MaxTransferWindow
+	}
+	c.mu.Lock()
+	c.profile.TransferWindow = w
+	c.mu.Unlock()
+}
+
 func (c *Client) transferWindow() int {
 	c.mu.Lock()
 	w := c.profile.TransferWindow

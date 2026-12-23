@@ -166,6 +166,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void clearLogs() {
+            AgentRelayService.clearLogs();
+        }
+
+        @JavascriptInterface
         public void openDownloads() {
             runOnUiThread(() -> {
                 try {

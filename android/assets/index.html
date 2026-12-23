@@ -122,8 +122,14 @@
     .tx-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 2px; word-break: break-all; }
     .tx-copy {
       border: 1px solid var(--border); background: #fff; color: #0369a1;
-      font-size: 11.5px; font-weight: 600; padding: 4px 8px; border-radius: 7px; flex-shrink: 0;
+      font-size: 11.5px; font-weight: 600; padding: 6px 10px; border-radius: 7px; flex-shrink: 0;
     }
+    .mini-act {
+      border: 0; background: #f1f5f9; color: #334155; font-weight: 600; font-size: 12px;
+      padding: 6px 11px; border-radius: 7px; min-height: 30px;
+    }
+    .mini-act.primary { color: #0284c7; background: #e0f2fe; }
+    .mini-act:active { filter: brightness(.94); }
     .hidden { display: none !important; }
     .hint { font-size: 12px; color: #cbd5e1; margin-top: 8px; }
     .err { color: #fca5a5; font-size: 12px; margin-top: 6px; }
@@ -161,14 +167,14 @@
           <span>临时验证码</span>
           <div style="display:flex;gap:6px">
             <button class="btn-ghost" onclick="copyCode()">复制</button>
-            <button class="btn-ghost" onclick="AndroidBridge.refreshCode()">刷新</button>
+            <button class="btn-ghost" onclick="refreshCode()">刷新</button>
           </div>
         </div>
         <div id="devCode" class="val code">---- ----</div>
       </div>
       <div class="row">
         <button id="btnToggle" class="btn btn-primary" onclick="toggleRun()">启动被控</button>
-        <button id="btnKick" class="btn btn-danger hidden" onclick="AndroidBridge.kickCtrl()">断开主控</button>
+        <button id="btnKick" class="btn btn-danger hidden" onclick="kickCtrl()">断开主控</button>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
         <div id="pairedHint" class="hint" style="margin:0">中继地址可在下方设置中配置</div>
@@ -191,9 +197,9 @@
             <button class="chip" data-f="FILE" onclick="setFilter('FILE')">文件</button>
             <button class="chip" data-f="SAFE" onclick="setFilter('SAFE')">安全</button>
           </div>
-          <div style="display:flex;gap:8px;flex-shrink:0">
-            <button style="border:0;background:none;color:#0284c7;font-weight:600;font-size:12px" onclick="copyLogs()">复制</button>
-            <button style="border:0;background:none;color:#64748b;font-weight:600;font-size:12px" onclick="clearLogs()">清空</button>
+          <div style="display:flex;gap:6px;flex-shrink:0">
+            <button class="mini-act primary" onclick="copyLogs()">复制</button>
+            <button class="mini-act" onclick="clearLogs()">清空</button>
           </div>
         </div>
         <div class="log-wrap">
@@ -211,9 +217,9 @@
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
           <span style="font-size:12px;color:#64748b;font-weight:600">传输记录</span>
-          <div style="display:flex;gap:10px">
-            <button style="border:0;background:none;color:#0284c7;font-weight:600;font-size:12px" onclick="AndroidBridge.openDownloads()">打开下载目录</button>
-            <button style="border:0;background:none;color:#64748b;font-weight:600;font-size:12px" onclick="clearTx()">清空</button>
+          <div style="display:flex;gap:6px">
+            <button class="mini-act primary" onclick="AndroidBridge.openDownloads()">打开下载目录</button>
+            <button class="mini-act" onclick="clearTx()">清空</button>
           </div>
         </div>
         <div id="txList" class="tx-list"><div class="tx-empty">暂无文件传输记录</div></div>
@@ -282,8 +288,8 @@
     let loaded = false;
     let logFilter = 'ALL';
     let clearedCount = 0;
-    let lastLogKey = '';
-    let lastTxKey = '';
+    let lastLogKey = null;
+    let lastTxKey = null;
     let seenLogLen = -1;
     let alertTimer = null;
 
@@ -424,14 +430,35 @@
       }
     }
     function clearTx() {
-      AndroidBridge.clearTransfers();
-      lastTxKey = '';
-      renderTransfers([]);
+      try {
+        AndroidBridge.clearTransfers();
+        cur.transfers = [];
+        lastTxKey = null;
+        renderTransfers([]);
+        showAlert('ok', '已清空传输记录', '', 1600);
+      } catch (e) {
+        showAlert('err', '清空失败', String(e), 2400);
+      }
     }
-    function clearLogs() { clearedCount = (cur.logs || []).length; renderLogs(true); }
+    function clearLogs() {
+      try {
+        AndroidBridge.clearLogs();
+        cur.logs = [];
+        clearedCount = 0;
+        seenLogLen = 0;
+        lastLogKey = null;
+        renderLogs(true);
+        showAlert('ok', '已清空操作日志', '', 1600);
+      } catch (e) {
+        clearedCount = (cur.logs || []).length;
+        lastLogKey = null;
+        renderLogs(true);
+      }
+    }
     function copyLogs() {
       const vis = visibleLogs();
-      if (vis.length) AndroidBridge.copyText(vis.map(l => `[${l.time}] [${l.kind}] ${l.message}`).join('\n'), '已复制日志');
+      if (!vis.length) { showAlert('warn', '没有可复制的日志', '', 1800); return; }
+      AndroidBridge.copyText(vis.map(l => `[${l.time}] [${l.kind}] ${l.message}`).join('\n'), '已复制日志');
     }
     document.getElementById('logBox').addEventListener('scroll', function() {
       if ((this.scrollHeight - this.scrollTop - this.clientHeight) < 40) document.getElementById('jumpBtn').classList.add('hidden');
@@ -444,18 +471,36 @@
     }
     function pingRelay() {
       const srv = (document.getElementById('server').value || (cur.settings && cur.settings.server) || '').trim();
-      const ins = !!(cur.settings && cur.settings.insecure_tls);
+      const ins = document.getElementById('insecure').checked;
       const btn = document.getElementById('btnPing');
       if (!srv) { showAlert('warn', '未配置中继', '请先展开设置填写中继服务器地址', 2400); return; }
       btn.textContent = '测速中...';
       setTimeout(() => {
         try {
           const res = JSON.parse(AndroidBridge.pingRelay(srv, ins));
-          btn.textContent = res.ok ? `${res.latency_ms}ms` : '测速失败';
+          if (res.ok) {
+            btn.textContent = `${res.latency_ms}ms`;
+            showAlert('ok', `中继延迟 ${res.latency_ms}ms`, srv, 2200);
+          } else {
+            btn.textContent = '测速失败';
+            showAlert('err', '测速失败', res.error || '无法连接中继', 3000);
+          }
         } catch (e) {
           btn.textContent = '测速失败';
+          showAlert('err', '测速异常', String(e), 3000);
         }
       }, 30);
+    }
+    function refreshCode() {
+      if (!cur.running) { showAlert('warn', '被控未启动', '请先点击“启动被控”', 2000); return; }
+      if (cur.settings && cur.settings.static_code) { showAlert('warn', '当前为固定验证码', '清空设置中的固定验证码后才能随机刷新', 2600); return; }
+      AndroidBridge.refreshCode();
+      showAlert('ok', '已刷新验证码', '', 1600);
+    }
+    function kickCtrl() {
+      if (!cur.paired) { showAlert('warn', '当前无主控连接', '', 1800); return; }
+      AndroidBridge.kickCtrl();
+      showAlert('ok', '已断开当前主控', '', 1800);
     }
     function toggleSettings() {
       const el = document.getElementById('settingsBody');
@@ -471,9 +516,11 @@
     }
     function copyID() {
       if (cur.device_id) AndroidBridge.copyText(cur.device_id.replace(/\s+/g, ''), '已复制识别码');
+      else showAlert('warn', '尚未获取到识别码', '请先启动被控并等待上线', 1800);
     }
     function copyCode() {
       if (cur.access_code) AndroidBridge.copyText(cur.access_code, '已复制验证码');
+      else showAlert('warn', '尚未获取到验证码', '请先启动被控并等待上线', 1800);
     }
     let toggleBusy = false;
     function toggleRun() {
@@ -513,9 +560,14 @@
     }
     function saveAndApply() {
       if (toggleBusy) return;
+      if (!document.getElementById('server').value.trim()) {
+        showAlert('warn', '未配置中继', '请先填写中继服务器地址', 2600);
+        return;
+      }
       toggleBusy = true;
       saveSettingsOnly();
       AndroidBridge.stopService();
+      showAlert('ok', '设置已保存，正在重启服务', '', 2200);
       setTimeout(() => {
         AndroidBridge.startService();
         setTimeout(() => { toggleBusy = false; poll(); }, 600);
