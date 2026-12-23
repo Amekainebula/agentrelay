@@ -134,10 +134,11 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 .\AgentRelay.exe agent -server wss://relay.example.com -root C:\workspace -readonly
 ```
 
-### Android（已 root / Termux，ARM64）
+### Android（ARM64）
 
+- **桌面应用模式（推荐）**：直接下载 Release 中的 `AgentRelay-android-arm64.apk` 安装，提供图形界面、前台常驻服务、默认 `/sdcard/Download/` 文件传输目录、已传输文件列表与可选 Root 模式。
+- **命令行模式（Termux / `/data/local/tmp`）**：
 ```bash
-# 下载 Release 中的 agentrelay-agent-linux-arm64 放到手机（如 /data/local/tmp 或 Termux）
 chmod +x agentrelay-agent-linux-arm64
 ./agentrelay-agent-linux-arm64 -server wss://relay.example.com:9443
 ```
@@ -148,7 +149,8 @@ chmod +x agentrelay-agent-linux-arm64
 ## 预编译安装包
 
 前往本仓库的 **Releases** 页面下载：
-- `AgentRelay-windows-amd64.exe`：Windows 统一单文件应用（图形界面 + CLI + MCP Server）
+- `AgentRelay-windows-amd64.exe`：Windows 统一单文件应用（原生 WebView2 窗口 + CLI + MCP Server）
+- `AgentRelay-android-arm64.apk`：Android ARM64 客户端（带图标、界面、文件传输记录与可选 Root 模式）
 - `agentrelay-agent-linux-arm64`：Linux / Android ARM64 无界面被控端
 - `agentrelay-agent-linux-amd64`：Linux x86_64 无界面被控端
 - `relay-server-linux-amd64` / `relay-server-linux-arm64`：中继服务端
