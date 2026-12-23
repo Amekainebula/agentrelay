@@ -289,27 +289,40 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
-    /* Status Alert Popup */
-    .alert-backdrop {
-      position: fixed; inset: 0; background: rgba(15,23,42,.38); z-index: 120;
-      display: flex; align-items: center; justify-content: center; padding: 20px;
+    /* Bottom countdown-border notification card */
+    .alert-dock {
+      position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%) translateY(24px);
+      z-index: 120; opacity: 0; pointer-events: none; transition: transform .22s ease, opacity .2s ease;
+      max-width: calc(100vw - 32px); width: 380px;
     }
-    .alert-card {
-      background: #fff; border-radius: 16px; width: 100%; max-width: 390px;
-      padding: 22px 22px 18px; text-align: center;
-      box-shadow: 0 24px 60px rgba(15,23,42,.3);
-      animation: popIn .16s ease-out;
+    .alert-dock.show { transform: translateX(-50%) translateY(0); opacity: 1; pointer-events: auto; }
+    .alert-pill {
+      position: relative; background: linear-gradient(135deg, #0f172a 0%, #0e3a4a 100%);
+      color: #f8fafc; border-radius: 14px; padding: 12px 15px; cursor: pointer;
+      display: flex; align-items: center; gap: 12px; user-select: none;
+      box-shadow: 0 14px 36px rgba(15,23,42,.38); overflow: hidden;
     }
-    @keyframes popIn { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: scale(1); } }
+    .alert-border-svg {
+      position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
+    }
+    .alert-border-track {
+      fill: none; stroke: rgba(255,255,255,.12); stroke-width: 2.5;
+    }
+    .alert-border-prog {
+      fill: none; stroke: #34d399; stroke-width: 2.8; stroke-linecap: round;
+    }
+    .alert-pill.err .alert-border-prog { stroke: #f87171; }
+    .alert-pill.warn .alert-border-prog { stroke: #fbbf24; }
     .alert-icon {
-      width: 48px; height: 48px; border-radius: 50%; margin: 0 auto 12px;
-      display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 700;
+      width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700;
+      background: rgba(16,185,129,.22); color: #5eead4;
     }
-    .alert-icon.ok { background: #ecfdf5; color: #059669; }
-    .alert-icon.err { background: #fef2f2; color: #dc2626; }
-    .alert-icon.warn { background: #fffbeb; color: #d97706; }
-    .alert-title { font-size: 16px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
-    .alert-desc { font-size: 13px; color: var(--muted); line-height: 1.55; margin-bottom: 16px; word-break: break-word; }
+    .alert-pill.err .alert-icon { background: rgba(239,68,68,.24); color: #fca5a5; }
+    .alert-pill.warn .alert-icon { background: rgba(245,158,11,.24); color: #fcd34d; }
+    .alert-text { min-width: 0; flex: 1; }
+    .alert-title { font-size: 13.5px; font-weight: 700; color: #f8fafc; line-height: 1.3; }
+    .alert-desc { font-size: 12px; color: #cbd5e1; line-height: 1.4; margin-top: 2px; word-break: break-word; }
 
     @media (max-width: 780px) {
       .hero, .form-grid, .pair-bar, .ctrl-pair-grid { grid-template-columns: 1fr; }
@@ -618,12 +631,17 @@
     </div>
   </div>
 
-  <div id="alertBackdrop" class="alert-backdrop hidden" onclick="if(event.target===this) closeAlert()">
-    <div class="alert-card">
-      <div id="alertIcon" class="alert-icon ok">✓</div>
-      <div id="alertTitle" class="alert-title"></div>
-      <div id="alertDesc" class="alert-desc"></div>
-      <button class="btn btn-primary" style="min-width:110px" onclick="closeAlert()">知道了</button>
+  <div id="alertDock" class="alert-dock" onclick="closeAlert()" title="点击立即关闭">
+    <div id="alertPill" class="alert-pill ok">
+      <svg class="alert-border-svg" preserveAspectRatio="none">
+        <rect id="alertTrack" class="alert-border-track" x="1.5" y="1.5" rx="13" ry="13" />
+        <rect id="alertProg" class="alert-border-prog" x="1.5" y="1.5" rx="13" ry="13" />
+      </svg>
+      <div id="alertIcon" class="alert-icon">✓</div>
+      <div class="alert-text">
+        <div id="alertTitle" class="alert-title"></div>
+        <div id="alertDesc" class="alert-desc"></div>
+      </div>
     </div>
   </div>
 
@@ -649,21 +667,45 @@
     let alertTimer = null;
 
     function showAlert(kind, title, desc, autoCloseMs) {
-      const bd = document.getElementById('alertBackdrop');
+      const dock = document.getElementById('alertDock');
+      const pill = document.getElementById('alertPill');
       const ic = document.getElementById('alertIcon');
-      ic.className = 'alert-icon ' + (kind === 'ok' ? 'ok' : kind === 'warn' ? 'warn' : 'err');
+      const track = document.getElementById('alertTrack');
+      const prog = document.getElementById('alertProg');
+      const dur = autoCloseMs && autoCloseMs > 0 ? autoCloseMs : (kind === 'err' ? 4500 : kind === 'warn' ? 3800 : 3000);
+
+      pill.className = 'alert-pill ' + (kind === 'ok' ? 'ok' : kind === 'warn' ? 'warn' : 'err');
       ic.textContent = kind === 'ok' ? '✓' : kind === 'warn' ? '!' : '✕';
       document.getElementById('alertTitle').textContent = title;
-      document.getElementById('alertDesc').textContent = desc || '';
-      bd.classList.remove('hidden');
+      const descEl = document.getElementById('alertDesc');
+      descEl.textContent = desc || '';
+      descEl.classList.toggle('hidden', !desc);
+
+      dock.classList.add('show');
       clearTimeout(alertTimer);
-      if (autoCloseMs && autoCloseMs > 0) {
-        alertTimer = setTimeout(closeAlert, autoCloseMs);
-      }
+
+      // Animate rounded-rect outer border clockwise countdown.
+      requestAnimationFrame(() => {
+        const w = Math.max(pill.offsetWidth - 3, 20);
+        const h = Math.max(pill.offsetHeight - 3, 20);
+        for (const r of [track, prog]) {
+          r.setAttribute('width', w);
+          r.setAttribute('height', h);
+        }
+        const total = prog.getTotalLength ? prog.getTotalLength() : 2 * (w + h);
+        prog.style.transition = 'none';
+        prog.style.strokeDasharray = String(total);
+        prog.style.strokeDashoffset = '0';
+        prog.getBoundingClientRect();
+        prog.style.transition = `stroke-dashoffset ${dur}ms linear`;
+        prog.style.strokeDashoffset = String(total);
+      });
+
+      alertTimer = setTimeout(closeAlert, dur);
     }
     function closeAlert() {
       clearTimeout(alertTimer);
-      document.getElementById('alertBackdrop').classList.add('hidden');
+      document.getElementById('alertDock').classList.remove('show');
     }
 
     // Terminal transcript & command history

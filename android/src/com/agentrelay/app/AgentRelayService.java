@@ -159,9 +159,11 @@ public class AgentRelayService extends Service {
             }
 
             workerThread = new Thread(() -> {
-                // Ensure any previous process is terminated before spawning the new one.
+                // Ensure any previous process (including orphaned root children) is terminated before spawning the new one.
                 if (prevIn != null || prevProc != null) {
-                    terminatePair(prevIn, prevProc);
+                    terminatePair(prevIn, prevProc, rootMode);
+                } else if (rootMode) {
+                    killOrphanRootAgent();
                 }
                 synchronized (LOCK) {
                     if (sRunGen != myGen) return;
@@ -186,7 +188,7 @@ public class AgentRelayService extends Service {
                     BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), "UTF-8"));
                     synchronized (LOCK) {
                         if (sRunGen != myGen) {
-                            terminatePair(bw, p);
+                            terminatePair(bw, p, rootMode);
                             return;
                         }
                         sProcess = p;
@@ -334,6 +336,7 @@ public class AgentRelayService extends Service {
     private void stopAgentProcess() {
         final Process oldProc;
         final BufferedWriter oldIn;
+        final boolean wasRoot = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("root_mode", false);
         synchronized (LOCK) {
             sRunGen++;
             oldProc = sProcess;
@@ -346,23 +349,33 @@ public class AgentRelayService extends Service {
             sLastError = "";
         }
         if (oldIn != null || oldProc != null) {
-            new Thread(() -> terminatePair(oldIn, oldProc), "AgentRelayStopper").start();
+            new Thread(() -> terminatePair(oldIn, oldProc, wasRoot), "AgentRelayStopper").start();
         }
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
         }
     }
 
-    private static void terminatePair(BufferedWriter bw, Process p) {
+    private static void terminatePair(BufferedWriter bw, Process p, boolean rootMode) {
         if (bw != null) {
             try { bw.write("q\n"); bw.flush(); } catch (Exception ignored) {}
             try { bw.close(); } catch (Exception ignored) {}
         }
         if (p != null) {
-            try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+            try { Thread.sleep(120); } catch (InterruptedException ignored) {}
             try { p.destroy(); } catch (Exception ignored) {}
             try { p.destroyForcibly(); } catch (Exception ignored) {}
         }
+        if (rootMode) {
+            killOrphanRootAgent();
+        }
+    }
+
+    private static void killOrphanRootAgent() {
+        try {
+            Process kp = new ProcessBuilder("su", "-c", "pkill -f libagentrelay.so 2>/dev/null || true").start();
+            kp.waitFor();
+        } catch (Exception ignored) {}
     }
 
     public static void respondConfirm(boolean allow) {
