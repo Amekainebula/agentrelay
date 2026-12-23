@@ -279,6 +279,28 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
+    /* Status Alert Popup */
+    .alert-backdrop {
+      position: fixed; inset: 0; background: rgba(15,23,42,.38); z-index: 120;
+      display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .alert-card {
+      background: #fff; border-radius: 16px; width: 100%; max-width: 390px;
+      padding: 22px 22px 18px; text-align: center;
+      box-shadow: 0 24px 60px rgba(15,23,42,.3);
+      animation: popIn .16s ease-out;
+    }
+    @keyframes popIn { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: scale(1); } }
+    .alert-icon {
+      width: 48px; height: 48px; border-radius: 50%; margin: 0 auto 12px;
+      display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 700;
+    }
+    .alert-icon.ok { background: #ecfdf5; color: #059669; }
+    .alert-icon.err { background: #fef2f2; color: #dc2626; }
+    .alert-icon.warn { background: #fffbeb; color: #d97706; }
+    .alert-title { font-size: 16px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
+    .alert-desc { font-size: 13px; color: var(--muted); line-height: 1.55; margin-bottom: 16px; word-break: break-word; }
+
     @media (max-width: 780px) {
       .hero, .form-grid, .pair-bar, .ctrl-pair-grid { grid-template-columns: 1fr; }
       .brand small { display: none; }
@@ -581,6 +603,15 @@
     </div>
   </div>
 
+  <div id="alertBackdrop" class="alert-backdrop hidden" onclick="if(event.target===this) closeAlert()">
+    <div class="alert-card">
+      <div id="alertIcon" class="alert-icon ok">✓</div>
+      <div id="alertTitle" class="alert-title"></div>
+      <div id="alertDesc" class="alert-desc"></div>
+      <button class="btn btn-primary" style="min-width:110px" onclick="closeAlert()">知道了</button>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
@@ -596,9 +627,29 @@
     let lastLogKey = '';
     let allRawLogs = [];
 
-    // Disconnect notice dedupe
+    // Disconnect notice & alert dedupe
     let lastNoticeKey = '';
     let wasCtrlConnected = false;
+    let seenAgentLogLen = -1;
+    let alertTimer = null;
+
+    function showAlert(kind, title, desc, autoCloseMs) {
+      const bd = document.getElementById('alertBackdrop');
+      const ic = document.getElementById('alertIcon');
+      ic.className = 'alert-icon ' + (kind === 'ok' ? 'ok' : kind === 'warn' ? 'warn' : 'err');
+      ic.textContent = kind === 'ok' ? '✓' : kind === 'warn' ? '!' : '✕';
+      document.getElementById('alertTitle').textContent = title;
+      document.getElementById('alertDesc').textContent = desc || '';
+      bd.classList.remove('hidden');
+      clearTimeout(alertTimer);
+      if (autoCloseMs && autoCloseMs > 0) {
+        alertTimer = setTimeout(closeAlert, autoCloseMs);
+      }
+    }
+    function closeAlert() {
+      clearTimeout(alertTimer);
+      document.getElementById('alertBackdrop').classList.add('hidden');
+    }
 
     // Terminal transcript & command history
     const HIST_KEY = 'agentrelay_cmd_history_v1';
@@ -821,6 +872,24 @@
 
       allRawLogs = a.logs || [];
       if (allRawLogs.length < clearedLogCount) clearedLogCount = 0;
+      if (seenAgentLogLen === -1) {
+        seenAgentLogLen = allRawLogs.length;
+      } else if (allRawLogs.length < seenAgentLogLen) {
+        seenAgentLogLen = allRawLogs.length;
+      } else if (allRawLogs.length > seenAgentLogLen) {
+        const fresh = allRawLogs.slice(seenAgentLogLen);
+        seenAgentLogLen = allRawLogs.length;
+        for (const l of fresh) {
+          const m = l.message || '';
+          if (m.startsWith('已连接主控端:')) {
+            showAlert('ok', '已被远程连接', m.replace('已连接主控端:', '').trim(), 3000);
+          } else if (m.includes('验证码错误') || m.includes('已锁定')) {
+            showAlert('err', '被连接验证失败', m.replace(/^\[安全\]\s*/, ''), 0);
+          } else if (m.startsWith('确认超时')) {
+            showAlert('warn', '连接请求已超时', '已自动拒绝本次远程连接请求', 3200);
+          }
+        }
+      }
       renderLogs(false);
 
       if (!settingsLoaded && next.settings) {
@@ -981,7 +1050,10 @@
       } catch (e) { toast(e.message, true); }
     }
     async function sendConfirm(allow) {
-      try { render(await api('/api/agent/confirm', { method: 'POST', json: { allow } })); }
+      try {
+        render(await api('/api/agent/confirm', { method: 'POST', json: { allow } }));
+        if (!allow) showAlert('warn', '已拒绝远程连接', '本次连接请求已被拒绝', 2500);
+      }
       catch (e) { toast(e.message, true); }
     }
     async function saveSettings() {
@@ -1029,11 +1101,11 @@
         currentDir = info.cwd || '';
         document.getElementById('filePath').value = currentDir;
         lastNoticeKey = '';
-        toast('配对连接成功');
+        showAlert('ok', '连接成功', `已连接到 ${info.hostname || targetLabel(res.target)} (${info.os || ''})`, 2600);
         render(await api('/api/state'));
         document.getElementById('execCmd').focus();
       } catch (e) {
-        toast(e.message, true);
+        showAlert('err', '连接失败', e.message || '无法连接到目标机，请检查识别码和验证码', 0);
       } finally {
         btn.disabled = false; btn.textContent = '连接';
       }
@@ -1323,6 +1395,7 @@
       document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#64748b;font-family:sans-serif">AgentRelay 已退出，可以关闭此窗口。</div>';
     }
 
+    function targetLabel(t) { return (t && (t.hostname || t.device_id)) || '目标机'; }
     function esc(s) {
       return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     }

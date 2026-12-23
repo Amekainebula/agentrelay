@@ -68,6 +68,24 @@
     }
     .settings-header:active { background: #f1f5f9; }
     .settings-body { padding: 0 16px 16px; border-top: 1px solid var(--border); padding-top: 12px; }
+    .alert-bg {
+      position: fixed; inset: 0; background: rgba(15,23,42,.4); z-index: 120;
+      display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .alert-card {
+      background: #fff; border-radius: 16px; width: 100%; max-width: 340px;
+      padding: 20px 18px 16px; text-align: center;
+      box-shadow: 0 20px 50px rgba(15,23,42,.3);
+    }
+    .alert-ic {
+      width: 44px; height: 44px; border-radius: 50%; margin: 0 auto 10px;
+      display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 700;
+    }
+    .alert-ic.ok { background: #ecfdf5; color: #059669; }
+    .alert-ic.err { background: #fef2f2; color: #dc2626; }
+    .alert-ic.warn { background: #fffbeb; color: #d97706; }
+    .alert-t { font-size: 16px; font-weight: 700; margin-bottom: 6px; }
+    .alert-d { font-size: 13px; color: var(--muted); line-height: 1.5; margin-bottom: 14px; word-break: break-word; }
     .hidden { display: none !important; }
     .hint { font-size: 12px; color: #cbd5e1; margin-top: 8px; }
     .err { color: #fca5a5; font-size: 12px; margin-top: 6px; }
@@ -171,12 +189,38 @@
     </div>
   </main>
 
+  <div id="alertBg" class="alert-bg hidden" onclick="if(event.target===this) closeAlert()">
+    <div class="alert-card">
+      <div id="alertIc" class="alert-ic ok">✓</div>
+      <div id="alertT" class="alert-t"></div>
+      <div id="alertD" class="alert-d"></div>
+      <button class="btn btn-primary" style="width:100%" onclick="closeAlert()">知道了</button>
+    </div>
+  </div>
+
   <script>
     let cur = {};
     let loaded = false;
     let logFilter = 'ALL';
     let clearedCount = 0;
     let lastLogKey = '';
+    let seenLogLen = -1;
+    let alertTimer = null;
+
+    function showAlert(kind, title, desc, autoCloseMs) {
+      const ic = document.getElementById('alertIc');
+      ic.className = 'alert-ic ' + (kind === 'ok' ? 'ok' : kind === 'warn' ? 'warn' : 'err');
+      ic.textContent = kind === 'ok' ? '✓' : kind === 'warn' ? '!' : '✕';
+      document.getElementById('alertT').textContent = title;
+      document.getElementById('alertD').textContent = desc || '';
+      document.getElementById('alertBg').classList.remove('hidden');
+      clearTimeout(alertTimer);
+      if (autoCloseMs && autoCloseMs > 0) alertTimer = setTimeout(closeAlert, autoCloseMs);
+    }
+    function closeAlert() {
+      clearTimeout(alertTimer);
+      document.getElementById('alertBg').classList.add('hidden');
+    }
 
     function setFilter(f) {
       logFilter = f;
@@ -232,6 +276,7 @@
     function handleConfirm(allow) {
       document.getElementById('confirmBox').classList.add('hidden');
       AndroidBridge.respondConfirm(allow);
+      if (!allow) showAlert('warn', '已拒绝远程连接', '本次连接请求已被拒绝', 2500);
       setTimeout(poll, 120);
     }
     function copyID() {
@@ -327,6 +372,23 @@
           }
         }
 
+        const rawLogs = cur.logs || [];
+        if (seenLogLen === -1 || rawLogs.length < seenLogLen) {
+          seenLogLen = rawLogs.length;
+        } else if (rawLogs.length > seenLogLen) {
+          const fresh = rawLogs.slice(seenLogLen);
+          seenLogLen = rawLogs.length;
+          for (const l of fresh) {
+            const m = l.message || '';
+            if (m.startsWith('已连接主控端:')) {
+              showAlert('ok', '已被远程连接', m.replace('已连接主控端:', '').trim(), 3000);
+            } else if (m.includes('验证码错误') || m.includes('已锁定')) {
+              showAlert('err', '被连接验证失败', m.replace(/^\[安全\]\s*/, ''), 0);
+            } else if (m.startsWith('确认超时')) {
+              showAlert('warn', '连接请求已超时', '已自动拒绝本次远程连接请求', 3200);
+            }
+          }
+        }
         renderLogs(false);
       } catch (e) {}
     }
