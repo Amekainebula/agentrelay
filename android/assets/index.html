@@ -175,42 +175,6 @@
       <div id="errHint" class="err hidden"></div>
     </div>
 
-    <div class="card settings-card">
-      <div class="settings-header" onclick="toggleSettings()">
-        <span>连接与安全设置</span>
-        <span id="settingsToggleTxt" style="color:#0284c7;font-weight:600;font-size:13px">展开</span>
-      </div>
-      <div id="settingsBody" class="settings-body">
-        <div class="field">
-          <label>中继服务器地址</label>
-          <input id="server" type="text" placeholder="wss://relay.example.com:9443" />
-        </div>
-        <div class="field">
-          <label>默认传输目录（留空为 /sdcard/Download）</label>
-          <input id="defaultDir" type="text" placeholder="/sdcard/Download" />
-        </div>
-        <div class="field">
-          <label>目录沙盒限制（可选，限制仅允许访问此目录）</label>
-          <input id="rootDir" type="text" placeholder="留空表示不限制" />
-        </div>
-        <div class="field">
-          <label>私有中继密钥（可选）</label>
-          <input id="serverKey" type="text" placeholder="留空表示不启用" />
-        </div>
-        <div class="field">
-          <label>固定验证码（可选）</label>
-          <input id="staticCode" type="text" autocomplete="off" style="text-transform:uppercase" placeholder="留空每次随机" oninput="formatCodeInput(this)" />
-        </div>
-        <label class="toggle"><input id="rootMode" type="checkbox" /> Root 模式运行（调用 su，需已授权）</label>
-        <label class="toggle"><input id="insecure" type="checkbox" /> 信任自签 TLS 证书</label>
-        <label class="toggle"><input id="readOnly" type="checkbox" /> 只读模式</label>
-        <label class="toggle"><input id="confirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
-        <div class="row" style="margin-top:10px">
-          <button class="btn btn-primary" onclick="saveAndApply()">保存并重启</button>
-        </div>
-      </div>
-    </div>
-
     <div class="card">
       <div class="tabs" style="margin-bottom:12px">
         <button id="mTabLog" class="active" onclick="switchMobileTab('log')">操作日志</button>
@@ -250,6 +214,42 @@
           </div>
         </div>
         <div id="txList" class="tx-list"><div class="tx-empty">暂无文件传输记录</div></div>
+      </div>
+    </div>
+
+    <div class="card settings-card">
+      <div class="settings-header" onclick="toggleSettings()">
+        <span>连接与安全设置</span>
+        <span id="settingsToggleTxt" style="color:#0284c7;font-weight:600;font-size:13px">展开</span>
+      </div>
+      <div id="settingsBody" class="settings-body">
+        <div class="field">
+          <label>中继服务器地址</label>
+          <input id="server" type="text" placeholder="wss://relay.example.com:9443" />
+        </div>
+        <div class="field">
+          <label>默认传输目录（留空为 /sdcard/Download）</label>
+          <input id="defaultDir" type="text" placeholder="/sdcard/Download" />
+        </div>
+        <div class="field">
+          <label>目录沙盒限制（可选，限制仅允许访问此目录）</label>
+          <input id="rootDir" type="text" placeholder="留空表示不限制" />
+        </div>
+        <div class="field">
+          <label>私有中继密钥（可选）</label>
+          <input id="serverKey" type="text" placeholder="留空表示不启用" />
+        </div>
+        <div class="field">
+          <label>固定验证码（可选）</label>
+          <input id="staticCode" type="text" autocomplete="off" style="text-transform:uppercase" placeholder="留空每次随机" oninput="formatCodeInput(this)" />
+        </div>
+        <label class="toggle"><input id="rootMode" type="checkbox" /> Root 模式运行（调用 su，需已授权）</label>
+        <label class="toggle"><input id="insecure" type="checkbox" /> 信任自签 TLS 证书</label>
+        <label class="toggle"><input id="readOnly" type="checkbox" /> 只读模式</label>
+        <label class="toggle"><input id="confirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
+        <div class="row" style="margin-top:10px">
+          <button class="btn btn-primary" onclick="saveAndApply()">保存并重启</button>
+        </div>
       </div>
     </div>
   </main>
