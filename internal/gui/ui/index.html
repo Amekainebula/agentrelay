@@ -185,7 +185,17 @@
     }
     .ctrl-server-row input::placeholder { color: #64748b; }
     .ctrl-server-row input:focus { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56,189,248,.2); }
-    .ctrl-pair-grid { display: grid; grid-template-columns: 1.18fr 1fr auto; gap: 14px; align-items: stretch; }
+    .ctrl-pair-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: stretch; }
+    .ctrl-hero-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .ctrl-action-btn { min-width: 148px; padding: 10px 24px; font-size: 14px; border-radius: 10px; }
+    .ping-pill {
+      display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono);
+      font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+      background: rgba(255,255,255,.1); color: #cbd5e1; white-space: nowrap;
+    }
+    .ping-pill.fast { background: rgba(16,185,129,.22); color: #6ee7b7; }
+    .ping-pill.mid { background: rgba(245,158,11,.22); color: #fcd34d; }
+    .ping-pill.slow { background: rgba(239,68,68,.24); color: #fca5a5; }
     .seg-group { display: flex; align-items: center; gap: 8px; }
     .seg-input {
       flex: 1; min-width: 0; width: 100%; text-align: center;
@@ -375,8 +385,12 @@
           <div id="agentCode" class="pair-val code">---- ----</div>
         </div>
         <div class="hero-foot">
-          <div id="agentMeta">中继: -</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span id="agentMeta">中继: -</span>
+            <span id="agentPingPill" class="ping-pill hidden"></span>
+          </div>
           <div class="hero-btns">
+            <button class="btn btn-sm btn-ghost-dark" onclick="testLatency('agent')">测延迟</button>
             <button class="btn btn-sm btn-ghost-dark" onclick="copyPairInfo()">复制配对文本</button>
             <button id="btnKick" class="btn btn-sm btn-ghost-dark hidden" onclick="kickCtrl()">断开主控</button>
             <button id="btnToggleAgent" class="btn btn-sm btn-ghost-dark" onclick="toggleAgent()">暂停被控</button>
@@ -462,17 +476,19 @@
           <div style="display:flex;align-items:center;gap:10px">
             <span class="ctrl-hero-title">连接目标机</span>
             <span id="ctrlBadge" class="badge badge-muted">未连接</span>
+            <span id="ctrlPingPill" class="ping-pill hidden"></span>
           </div>
-          <div class="ctrl-server-row">
+          <div class="ctrl-server-row" style="max-width:440px">
             <label for="ctrlServer">中继</label>
             <input id="ctrlServer" type="text" placeholder="wss://relay.example.com:9443" />
+            <button class="btn btn-sm btn-ghost-dark" onclick="testLatency('ctrl')">测速</button>
           </div>
         </div>
         <div class="ctrl-pair-grid">
           <div class="pair-block">
             <div class="pair-label">
               <span>目标识别码 (ID)</span>
-              <span style="font-size:11px;color:#64748b">支持粘贴</span>
+              <span style="font-size:11px;color:#94a3b8">支持粘贴</span>
             </div>
             <div class="seg-group">
               <input id="idSeg0" class="seg-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000" data-idx="0" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
@@ -483,7 +499,7 @@
           <div class="pair-block">
             <div class="pair-label">
               <span>目标验证码</span>
-              <span style="font-size:11px;color:#64748b">自动跳格</span>
+              <span style="font-size:11px;color:#94a3b8">自动跳格</span>
             </div>
             <div class="seg-group">
               <input id="codeSeg0" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="3" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
@@ -491,12 +507,14 @@
               <input id="codeSeg1" class="seg-input code-seg" type="text" autocomplete="off" placeholder="XXXX" data-idx="4" oninput="onSegInput(event)" onkeydown="onSegKey(event)" onpaste="onSegPaste(event)" onfocus="this.select()" />
             </div>
           </div>
-          <div class="ctrl-connect-col">
-            <button id="btnCtrlConnect" class="btn btn-primary" onclick="ctrlConnect()">连接</button>
-            <button id="btnCtrlDisconnect" class="btn btn-danger hidden" onclick="ctrlDisconnect()">断开</button>
+        </div>
+        <div class="ctrl-hero-foot">
+          <div id="ctrlSysInfo" class="ctrl-sys-bar">填入目标机显示的识别码与验证码后点击连接</div>
+          <div style="display:flex;gap:10px;align-items:center">
+            <button id="btnCtrlConnect" class="btn btn-primary ctrl-action-btn" onclick="ctrlConnect()">连接目标机</button>
+            <button id="btnCtrlDisconnect" class="btn btn-danger ctrl-action-btn hidden" onclick="ctrlDisconnect()">断开连接</button>
           </div>
         </div>
-        <div id="ctrlSysInfo" class="ctrl-sys-bar hidden"></div>
       </div>
 
       <div class="card">
@@ -945,8 +963,51 @@
         wasCtrlConnected = false;
         badge.className = 'badge badge-muted';
         badge.textContent = cc.notice ? '已解除控制' : '未连接';
-        document.getElementById('ctrlSysInfo').classList.add('hidden');
+        const sysEl = document.getElementById('ctrlSysInfo');
+        sysEl.textContent = '填入目标机显示的识别码与验证码后点击连接';
         renderQuickCmds('');
+      }
+    }
+
+    // ---- Latency test (relay /healthz + end-to-end target RTT when connected) ----
+    function applyPingPill(el, ms, label, isErr) {
+      el.classList.remove('hidden', 'fast', 'mid', 'slow');
+      if (isErr) {
+        el.classList.add('slow');
+        el.textContent = label;
+        return;
+      }
+      el.classList.add(ms < 100 ? 'fast' : ms < 250 ? 'mid' : 'slow');
+      el.textContent = label;
+    }
+
+    async function testLatency(where) {
+      const pill = document.getElementById(where === 'agent' ? 'agentPingPill' : 'ctrlPingPill');
+      const server = where === 'ctrl'
+        ? (document.getElementById('ctrlServer').value.trim() || (state.settings && state.settings.server) || '')
+        : ((state.settings && state.settings.server) || '');
+      pill.classList.remove('hidden', 'fast', 'mid', 'slow');
+      pill.textContent = '测速中...';
+      try {
+        const res = await api('/api/relay/ping?server=' + encodeURIComponent(server));
+        if (!res.ok) {
+          applyPingPill(pill, 0, '失败: ' + (res.error || '超时'), true);
+          return;
+        }
+        let text = `中继 ${res.latency_ms}ms`;
+        let worst = res.latency_ms;
+        if (where === 'ctrl' && state.controller && state.controller.connected) {
+          const e2e = await api('/api/ctrl/ping');
+          if (e2e.ok) {
+            text += ` · 端到端 ${e2e.rtt_ms}ms`;
+            worst = Math.max(worst, e2e.rtt_ms);
+          }
+        } else if (res.online_devices !== undefined) {
+          text += ` · ${res.online_devices}在线`;
+        }
+        applyPingPill(pill, worst, text, false);
+      } catch (e) {
+        applyPingPill(pill, 0, '测速失败', true);
       }
     }
 
@@ -1096,7 +1157,6 @@
         const info = res.sys_info || {};
         const el = document.getElementById('ctrlSysInfo');
         el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${info.read_only ? ' | 只读' : ''}`;
-        el.classList.remove('hidden');
         document.getElementById('execCwd').placeholder = info.cwd ? `默认: ${info.cwd}` : '留空使用目标默认目录';
         currentDir = info.cwd || '';
         document.getElementById('filePath').value = currentDir;
@@ -1107,7 +1167,7 @@
       } catch (e) {
         showAlert('err', '连接失败', e.message || '无法连接到目标机，请检查识别码和验证码', 0);
       } finally {
-        btn.disabled = false; btn.textContent = '连接';
+        btn.disabled = false; btn.textContent = '连接目标机';
       }
     }
 

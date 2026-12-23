@@ -132,7 +132,10 @@
         <button id="btnToggle" class="btn btn-primary" onclick="toggleRun()">启动被控</button>
         <button id="btnKick" class="btn btn-danger hidden" onclick="AndroidBridge.kickCtrl()">断开主控</button>
       </div>
-      <div id="pairedHint" class="hint">中继地址可在下方设置中配置</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
+        <div id="pairedHint" class="hint" style="margin:0">中继地址可在下方设置中配置</div>
+        <button id="btnPing" class="btn-ghost" onclick="pingRelay()">测延迟</button>
+      </div>
       <div id="errHint" class="err hidden"></div>
     </div>
 
@@ -266,6 +269,21 @@
       const raw = el.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
       const formatted = raw.length > 4 ? raw.slice(0, 4) + '-' + raw.slice(4) : raw;
       if (el.value !== formatted) el.value = formatted;
+    }
+    function pingRelay() {
+      const srv = (document.getElementById('server').value || (cur.settings && cur.settings.server) || '').trim();
+      const ins = !!(cur.settings && cur.settings.insecure_tls);
+      const btn = document.getElementById('btnPing');
+      if (!srv) { showAlert('warn', '未配置中继', '请先展开设置填写中继服务器地址', 2400); return; }
+      btn.textContent = '测速中...';
+      setTimeout(() => {
+        try {
+          const res = JSON.parse(AndroidBridge.pingRelay(srv, ins));
+          btn.textContent = res.ok ? `${res.latency_ms}ms` : '测速失败';
+        } catch (e) {
+          btn.textContent = '测速失败';
+        }
+      }, 30);
     }
     function toggleSettings() {
       const el = document.getElementById('settingsBody');

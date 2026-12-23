@@ -109,5 +109,54 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public String pingRelay(String serverRaw, boolean insecure) {
+            try {
+                String u = serverRaw == null ? "" : serverRaw.trim();
+                while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+                if (u.startsWith("wss://")) u = "https://" + u.substring(6);
+                else if (u.startsWith("ws://")) u = "http://" + u.substring(5);
+                else if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u;
+                if (u.endsWith("/ws/agent")) u = u.substring(0, u.length() - 9);
+                if (!u.endsWith("/healthz")) u = u + "/healthz";
+
+                long t0 = System.currentTimeMillis();
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                if (insecure && conn instanceof javax.net.ssl.HttpsURLConnection) {
+                    javax.net.ssl.TrustManager[] trustAll = new javax.net.ssl.TrustManager[]{
+                        new javax.net.ssl.X509TrustManager() {
+                            public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
+                            public void checkClientTrusted(java.security.cert.X509Certificate[] c, String a) {}
+                            public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a) {}
+                        }
+                    };
+                    javax.net.ssl.SSLContext sc = javax.net.ssl.SSLContext.getInstance("TLS");
+                    sc.init(null, trustAll, new java.security.SecureRandom());
+                    javax.net.ssl.HttpsURLConnection hc = (javax.net.ssl.HttpsURLConnection) conn;
+                    hc.setSSLSocketFactory(sc.getSocketFactory());
+                    hc.setHostnameVerifier((h, s) -> true);
+                }
+                int code = conn.getResponseCode();
+                long ms = System.currentTimeMillis() - t0;
+                conn.disconnect();
+                JSONObject o = new JSONObject();
+                o.put("ok", code == 200);
+                o.put("latency_ms", ms);
+                if (code != 200) o.put("error", "HTTP " + code);
+                return o.toString();
+            } catch (Exception e) {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("ok", false);
+                    o.put("error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                    return o.toString();
+                } catch (Exception ignored) {
+                    return "{\"ok\":false,\"error\":\"failed\"}";
+                }
+            }
+        }
     }
 }

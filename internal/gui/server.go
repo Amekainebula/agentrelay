@@ -3,6 +3,7 @@ package gui
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -632,6 +633,63 @@ func (a *App) handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
+	mux.HandleFunc("/api/relay/ping", api(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		s := a.settings
+		a.mu.Unlock()
+		raw := strings.TrimSpace(r.URL.Query().Get("server"))
+		if raw == "" {
+			raw = s.Server
+		}
+		if raw == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请先填写中继服务器地址"})
+			return
+		}
+		healthURL := relayHealthURL(raw)
+		tr := &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: s.InsecureTLS},
+		}
+		client := &http.Client{Transport: tr, Timeout: 6 * time.Second}
+		start := time.Now()
+		resp, err := client.Get(healthURL)
+		ms := time.Since(start).Milliseconds()
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "latency_ms": ms})
+			return
+		}
+		defer resp.Body.Close()
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		out := map[string]any{
+			"ok":         resp.StatusCode == http.StatusOK,
+			"status":     resp.StatusCode,
+			"latency_ms": ms,
+			"url":        healthURL,
+		}
+		if v, ok := body["online_devices"]; ok {
+			out["online_devices"] = v
+		}
+		if resp.StatusCode != http.StatusOK {
+			out["error"] = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		writeJSON(w, http.StatusOK, out)
+	}))
+
+	mux.HandleFunc("/api/ctrl/ping", api(func(w http.ResponseWriter, r *http.Request) {
+		if !a.ctrlClient.Connected() {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "未连接目标机"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		start := time.Now()
+		if _, err := a.ctrlClient.SysInfo(ctx); err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rtt_ms": time.Since(start).Milliseconds()})
+	}))
+
 	mux.HandleFunc("/api/ctrl/info", api(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
@@ -894,6 +952,23 @@ func (a *App) handleSSE(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func relayHealthURL(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if strings.HasPrefix(u, "wss://") {
+		u = "https://" + strings.TrimPrefix(u, "wss://")
+	} else if strings.HasPrefix(u, "ws://") {
+		u = "http://" + strings.TrimPrefix(u, "ws://")
+	} else if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		u = "https://" + u
+	}
+	u = strings.TrimSuffix(u, "/ws/agent")
+	u = strings.TrimSuffix(u, "/ws/ctrl")
+	if !strings.HasSuffix(u, "/healthz") {
+		u += "/healthz"
+	}
+	return u
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
