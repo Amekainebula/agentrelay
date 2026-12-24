@@ -3,15 +3,15 @@
   <h1>AgentRelay</h1>
   <p>Lightweight, pairing-code <b>self-hosted relay tool for remote commands &amp; file transfer</b> · Built for AI Agents (MCP)</p>
   <p>
-    <a href="https://github.com/Amekainebula/agentrelay/releases/latest"><img src="https://img.shields.io/github/v/release/Amekainebula/agentrelay?style=flat-square&color=0ea5e9&label=Release" alt="Release" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/Amekainebula/agentrelay?style=flat-square&color=10b981&label=License" alt="License" /></a>
+    <a href="https://github.com/Amekainebula/agentrelay/releases/latest"><img src="https://img.shields.io/github/v/release/Amekainebula/agentrelay?style=flat-square&color=1559ed&label=Release" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Amekainebula/agentrelay?style=flat-square&color=12b54b&label=License" alt="License" /></a>
     <img src="https://img.shields.io/badge/Go-1.26.4-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26.4" />
-    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-334155?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-172033?style=flat-square" alt="Platform" />
   </p>
   <p>
     <a href="README.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-334155?style=for-the-badge" alt="简体中文" /></a>
     &nbsp;
-    <a href="README_EN.md"><img src="https://img.shields.io/badge/English-0ea5e9?style=for-the-badge" alt="English" /></a>
+    <a href="README_EN.md"><img src="https://img.shields.io/badge/English-1559ed?style=for-the-badge" alt="English" /></a>
   </p>
 </div>
 
@@ -21,15 +21,16 @@ Written in pure Go as a single binary with zero runtime dependencies. No OpenSSH
 
 ## Features
 
-- **Single-file unified app (`AgentRelay.exe`)**: Bundles the app icon, a **native standalone WebView2 desktop window** (pure Go, zero CGO, no external DLLs, no browser window), CLI client, and stdio **MCP Server**.
-- **Configurable relay URL**: Set your relay server on first launch (stored in `%APPDATA%\AgentRelay\settings.json`), or switch relays per session from the Remote Control tab. The relay URL under the pairing ID is masked with asterisks by default with an eye toggle to reveal it.
-- **Command execution**: Supports `pwsh`, `powershell`, `cmd`, `bash`, and `sh` with UTF-8 output, timeouts, cancellation, and process-tree cleanup. The terminal panel and individual command outputs are collapsible, and AI MCP event summaries appear in the same view.
+- **Single-file unified app (`AgentRelay.exe`)**: Bundles the new Agent relay icon, a **native standalone WebView2 desktop window** (pure Go, zero CGO, no external DLLs, light/dark/system themes, custom tray & window chrome), CLI client, and stdio **MCP Server**.
+- **Configurable relay URL & recent devices**: Set your relay server on first launch (stored in `%APPDATA%\AgentRelay\settings.json`), or switch relays per session. Recent history stores device names and IDs locally — **never pairing codes** — and can be cleared anytime.
+- **Command execution**: Dedicated Terminal page supporting `pwsh`, `powershell`, `cmd`, `bash`, and `sh` with UTF-8 output, timeouts, cancellation, process-tree cleanup, collapsible output, and live AI MCP event summaries.
 - **File management & transfer**:
-  - Browse directories, view/edit text files, atomic write/append, mkdir, and delete.
-  - Separate upload queue, remote file browser, and download queue with progress bars, real-time speed, cancellation, configurable concurrency (1–16 streams, default 1), and confirmation prompts for folders or large batches (≥ 50 MB or > 20 files).
-  - Chunked transfers (`512 KiB` chunks with `256 KiB` fallback for older agents) verified with SHA-256.
+  - Full-width remote browser with breadcrumb navigation, `Ctrl+L` path editing, sorting, search, and a toggleable local file pane.
+  - On-demand multi-select batch download (click **Download** to reveal checkboxes for files & folders), hover quick-download, inline text viewer/editor, atomic write/append, mkdir, and drag-and-drop uploads.
+  - Dedicated Transfers page with upload/download queues, pause/resume controls, real-time speed, configurable concurrency (1–16 streams, default 1), and confirmation prompts for folders or large batches (≥ 50 MB or > 20 files).
+  - Chunked binary transfers (`512 KiB` chunks with `256 KiB` fallback for older agents) verified with SHA-256.
   - Custom right-click delete menu; Windows deletes go to the Recycle Bin by default, with guards against filesystem roots, sandbox root, and non-empty directories without recursive confirmation.
-  - Optional egress settings (`default` / `direct` / `http` / `https` / `socks5` proxy and local bind address).
+  - Optional egress settings (`default` / `direct` / `http` / `https` / `socks5` proxy, Windows system proxy detection, and local bind address).
 - **Security**:
   - 9-digit device ID + 8-character random access code (excludes ambiguous `0O1Il`).
   - Challenge-response auth: `HMAC-SHA256(SHA256(id:code), nonce)` — the relay server **never stores or forwards plaintext access codes**.
@@ -98,17 +99,20 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 
 1. Run `AgentRelay.exe` to open the standalone window.
 2. Enter the relay URL on the first screen. The connection test checks reachability and TLS. The relay checks your key during connection.
-3. Choose controller only (default), temporary assistance with local approval, or unattended hosting. Unattended mode starts hosting when you reopen the app and accepts a valid pairing code without local approval. Pausing disables automatic startup. Command execution is off by default.
-4. On the controller machine, switch to **Remote Control (远程控制)**, enter the ID and access code (paste buttons support pasting the whole pairing snippet), and click **Connect**:
-   - **Terminal**: Run commands with custom shell, working directory, timeout, collapsible output, and live AI MCP event summaries.
-   - **Files & Transfers**: Browse remote folders, edit text files, drag-and-drop uploads, queued downloads, and Recycle Bin deletion via right-click menu.
-   - **AI Handoff (MCP)**: Copy MCP config JSON, CLI command, or ready-to-send takeover prompts.
+3. Choose controller only (default), temporary assistance with local approval, or unattended hosting. Unattended mode starts hosting when you reopen the app and accepts a valid pairing code without local approval. Pausing disables automatic startup. Command execution is off by default. Access codes stay masked until toggled.
+4. On the **Home** page of the controller machine, enter the device ID and access code (paste buttons support pasting the whole pairing snippet) and click **Connect**, then navigate via the sidebar:
+   - **Devices**: View host connection history, transfer history, and live logs.
+   - **Files**: Browse remote folders, toggle the local pane on demand, edit text files, drag-and-drop uploads, click **Download** to select multiple files/folders, and delete to the Recycle Bin via right-click menu.
+   - **Terminal**: Run commands (when permitted by the host) with custom shell, working directory, timeout, collapsible output, and live AI MCP event summaries.
+   - **Transfers**: Monitor queues, pause/resume active transfers, retry resumable items, and tune concurrency (1–16 streams).
+   - **AI Handoff**: Copy MCP config JSON, CLI command, or short-lived takeover prompts.
+   - **Settings**: Switch Light / Dark / System theme, download directory, proxy, security options, and close-to-tray behavior.
 
 ---
 
 ## 3. MCP Server Integration
 
-Add AgentRelay to your MCP client configuration (or copy it directly from **Remote Control → AI Handoff (MCP)**):
+Add AgentRelay to your MCP client configuration (or copy it directly from the **AI Handoff** page):
 
 ```json
 {
@@ -161,7 +165,7 @@ Pass `write` options before the path, with exactly one of `--content` and `--std
 
 ### Android (ARM64)
 
-- **App (recommended)**: Install `AgentRelay-android-arm64.apk` from Releases for the GUI, foreground service, customizable transfer directory (default `/sdcard/Download/`), deleted-file status tracking, and optional Root mode.
+- **App (recommended)**: Install `AgentRelay-android-arm64.apk` from Releases for the redesigned bottom-tab GUI, Light/Dark/System themes, masked pairing code, bottom-sheet incoming connection approval, transfer pause/resume, customizable transfer directory (default `/sdcard/Download/`), deleted-file status tracking, and optional Root mode.
 - **CLI (Termux / `/data/local/tmp`)**:
   ```bash
   chmod +x agentrelay-agent-linux-arm64

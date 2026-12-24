@@ -3,13 +3,13 @@
   <h1>AgentRelay</h1>
   <p>轻量级、配对码风格的<b>自建中继远程命令与文件传输工具</b> · 专为 AI Agent (MCP) 设计</p>
   <p>
-    <a href="https://github.com/Amekainebula/agentrelay/releases/latest"><img src="https://img.shields.io/github/v/release/Amekainebula/agentrelay?style=flat-square&color=0ea5e9&label=Release" alt="Release" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/Amekainebula/agentrelay?style=flat-square&color=10b981&label=License" alt="License" /></a>
+    <a href="https://github.com/Amekainebula/agentrelay/releases/latest"><img src="https://img.shields.io/github/v/release/Amekainebula/agentrelay?style=flat-square&color=1559ed&label=Release" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Amekainebula/agentrelay?style=flat-square&color=12b54b&label=License" alt="License" /></a>
     <img src="https://img.shields.io/badge/Go-1.26.4-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26.4" />
-    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-334155?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-172033?style=flat-square" alt="Platform" />
   </p>
   <p>
-    <a href="README.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0ea5e9?style=for-the-badge" alt="简体中文" /></a>
+    <a href="README.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-1559ed?style=for-the-badge" alt="简体中文" /></a>
     &nbsp;
     <a href="README_EN.md"><img src="https://img.shields.io/badge/English-334155?style=for-the-badge" alt="English" /></a>
   </p>
@@ -21,10 +21,10 @@ Go 编写、单文件、零运行时依赖。无需在目标机配置 OpenSSH、
 
 ## 核心特性
 
-- **单文件统一应用 (`AgentRelay.exe`)**：内嵌图标、**原生独立 WebView2 桌面窗口**（纯 Go 零 CGO、无需外部 DLL、独立任务栏图标与标题栏、不打开浏览器）、命令行 CLI 与 stdio **MCP Server**。
-- **中继地址可配置**：首次打开界面填写中继服务器地址（保存在 `%APPDATA%\AgentRelay\settings.json`），远程控制页也可按次切换不同中继服务器。
-- **命令执行**：支持 `pwsh` / `powershell` / `cmd` / `bash` / `sh`，UTF-8 输出、超时控制、取消任务与进程树清理。
-- **文件读写与传输**：浏览目录、查看/编辑文本、原子写入/追加、创建目录、删除、分块上传下载（256 KiB 分块 + SHA-256 校验）。
+- **单文件统一应用 (`AgentRelay.exe`)**：内嵌全新星芒中继图标、**原生独立 WebView2 桌面窗口**（纯 Go 零 CGO、无需外部 DLL、独立任务栏/托盘图标与标题栏、支持浅色/深色/跟随系统主题）、命令行 CLI 与 stdio **MCP Server**。
+- **中继地址可配置与最近连接**：首次打开填写中继服务器地址（保存在 `%APPDATA%\AgentRelay\settings.json`），连接页可按次切换中继；本机仅保存最近连接设备名与识别码，**绝不保存验证码**，随时可一键清除。
+- **命令执行**：独立终端页面，支持 `pwsh` / `powershell` / `cmd` / `bash` / `sh`，UTF-8 输出、超时控制、取消任务与进程树清理，并支持折叠输出与查看 AI MCP 事件摘要。
+- **文件管理与传输**：默认全宽远程目录（支持面包屑导航、`Ctrl+L` 路径直达、排序与搜索），按需展开本机文件对比栏；支持查看/编辑文本、拖拽上传、点「下载」进入勾选批量下载、行内快捷下载、暂停/继续传输、1–16 路并发与 SHA-256 校验，右键删除默认移入 Windows 回收站。
 - **安全机制**：
   - 9 位识别码 + 8 位随机验证码（排除易混淆字符 `0O1Il`）
   - 挑战-响应认证：`HMAC-SHA256(SHA256(id:code), nonce)`，中继服务端**不存储、不传输明文验证码**
@@ -94,11 +94,14 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 
 1. 双击 `AgentRelay.exe`，打开独立应用窗口。
 2. 在首屏填写中继地址。可选填证书指纹和中继密钥。**测试连接**检查中继可达性和证书，密钥在实际连接时验证。
-3. 默认选择**仅控制其他设备**。临时协助会启动被控并要求本机确认。无人值守会在以后打开应用时启动被控，持有配对码的主控无需本机确认。三种角色默认均未开启命令执行。暂停会取消自动启动。被控就绪后才显示 9 位识别码和验证码。
-4. 在另一台电脑切换到 **远程控制** 标签页，输入识别码与验证码点击 **连接**，即可使用：
-   - **命令终端**：远程执行命令、指定 Shell / 工作目录 / 超时
-   - **文件管理与传输**：浏览目录、查看/编辑文本、拖拽上传、下载、新建文件夹与删除
-   - **MCP 接入配置**：一键复制 JSON 配置
+3. 默认选择**仅控制其他设备**。临时协助会启动被控并要求本机确认。无人值守会在以后打开应用时启动被控，持有配对码的主控无需本机确认。三种角色默认均未开启命令执行。暂停会取消自动启动。被控就绪后才显示 9 位识别码，验证码默认遮挡，可按需点击眼睛图标查看。
+4. 在另一台电脑的**首页**填入目标识别码与验证码（支持一键粘贴整段配对信息）并点击**连接设备**，即可通过左侧导航使用：
+   - **设备**：查看本机连接记录、传输历史与实时日志
+   - **文件**：浏览远程目录、按需展开本机文件栏、查看/编辑文本、拖拽上传、点击「下载」勾选批量下载文件或文件夹、新建文件夹与右键删除
+   - **终端**：在目标允许执行命令时，远程执行命令并指定 Shell / 工作目录 / 超时
+   - **传输**：管理上传/下载队列、调整传输并发路数（1–16 路）、暂停/继续与断点续传
+   - **AI 接管**：一键复制 MCP JSON 配置、CLI 命令或带短期授权的接管指令
+   - **设置**：切换浅色 / 深色 / 跟随系统外观，配置默认下载目录、代理、被控安全选项与关闭窗口行为
 
 > 编辑器仅允许保存完整加载的文本。超过 1 MiB 或旧版被控端未返回文件版本时，请下载完整文件。远端内容已改变时请重新打开。
 
@@ -106,7 +109,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 
 ## 3. 作为 MCP Server 接入 AI Agent
 
-在你的 MCP 客户端配置中加入（也可直接在软件的 **远程控制 → MCP 接入配置** 一键复制）：
+在你的 MCP 客户端配置中加入（也可直接在软件的 **AI 接管** 页面一键复制）：
 
 ```json
 {
@@ -157,7 +160,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 
 ### Android（ARM64）
 
-- **桌面应用模式（推荐）**：直接下载 Release 中的 `AgentRelay-android-arm64.apk` 安装，提供图形界面、前台常驻服务、默认 `/sdcard/Download/` 文件传输目录、已传输文件列表与可选 Root 模式。
+- **桌面应用模式（推荐）**：直接下载 Release 中的 `AgentRelay-android-arm64.apk` 安装，提供全新底部导航界面、浅色/深色主题、默认遮挡验证码、底部弹窗连接确认、传输暂停/继续、默认 `/sdcard/Download/` 文件传输目录、已传输记录与可选 Root 模式。
 - **命令行模式（Termux / `/data/local/tmp`）**：
 ```bash
 chmod +x agentrelay-agent-linux-arm64
