@@ -8,7 +8,7 @@
 header,nav,.sheet,.modal-card{background:var(--card);color:var(--text)}
 header{height:55px;padding:0 13px;border-bottom:1px solid var(--border)}
 .brand{gap:8px;font-size:19px;letter-spacing:-.5px}
-.brand b{display:grid;place-items:center;width:28px;height:28px;border-radius:7px;background:#1559ed;color:white;font:bold italic 16px Arial;letter-spacing:-1px}
+.brand img{display:block;width:28px;height:28px;border-radius:7px;flex:none}
 main{padding:0 13px calc(84px + env(safe-area-inset-bottom))}
 h1,h2,p{margin:0}
 h1{font-size:27px}h2{font-size:19px}

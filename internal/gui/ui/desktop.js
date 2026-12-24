@@ -2,6 +2,7 @@ const paths={
  search:'M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0Zm-2 5 6 6',
  split:'M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1ZM11 4v16',
  chevron:'M9 6l6 6-6 6',
+ down:'M6 9l6 6 6-6',
  pencil:'M4 16 16 4l4 4L8 20l-5 1ZM13 7l4 4',
  picture:'M4 3h16q1 0 1 1v16q0 1-1 1H4q-1 0-1-1V4q0-1 1-1ZM3 17l6-6 4 4 3-3 5 5M17 8a1.5 1.5 0 1 0-3 0 1.5 1.5 0 0 0 3 0',
  code:'M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
@@ -130,7 +131,8 @@ function syncDesktop(){
  ui('localStatus').replaceChildren(ui('topDot').cloneNode(false),ui('topStatus').textContent)
  ui('localStatus').firstChild.removeAttribute('id')
  ui('sendFile').disabled=ui('uploadInput').disabled
- ui('getFile').disabled=!c.connected||!selectedRemote()
+ syncDownloadButton()
+ syncThemedSelects()
  ui('localUp').disabled=localStack.length<2
  ui('targetName').title=c.target?.device_id||''
  ui('targetGlyph').innerHTML=glyph(c.target?.os==='android'?'phone':'devices')
@@ -155,6 +157,7 @@ async function pauseTransfer(id,paused){
 }
 
 let localStack=[],localEntries=[],localChoice=null,remoteChoice=null
+const selectedRemoteSet=new Set()
 const visibleFile=e=>e.name.toLowerCase().includes(ui('fileSearch').value.trim().toLowerCase())
 function fileIcon(e){
  const type=e.is_dir?'folder':/\.pdf$/i.test(e.name)?'pdf':/\.(zip|rar|7z|gz|tar)$/i.test(e.name)?'archive':
@@ -165,7 +168,9 @@ function fileIcon(e){
 function fileCell(e,index,remote){
  const action=remote?'selectRemote':'selectLocal'
  const date=remote?`<td class="modified">${modifiedTime(e.mod_time)}</td>`:''
- return `<td><button class="plain filename" title="${esc(e.name)}" onclick="${action}(${index})">${fileIcon(e)}<span>${esc(e.name)}</span></button></td>
+ const check=remote?`<td class="file-check"><input type="checkbox" aria-label="选择 ${esc(e.name)}" ${selectedRemoteSet.has(e)?'checked':''} onchange="toggleRemoteCheck(${index},this.checked)"></td>`:''
+ const clickCall=remote?`${action}(${index},event)`:`${action}(${index})`
+ return `${check}<td><button class="plain filename" title="${esc(e.name)}" onclick="${clickCall}">${fileIcon(e)}<span>${esc(e.name)}</span></button></td>
    ${date}<td class="file-size">${e.is_dir?'—':fmtSize(e.size)}</td>`
 }
 async function chooseLocal(){
@@ -236,7 +241,29 @@ async function sendSelection(){
  if(!localChoice)return ui('uploadInput').click()
  try{await handleUploadFiles([localChoice.file||await localChoice.handle.getFile()])}catch(e){toast(e.message,true)}
 }
-function selectedRemote(){return hasLoadedFiles&&remoteChoice&&lastDirEntries.includes(remoteChoice)}
+function clearRemoteSelection(){
+ selectedRemoteSet.clear()
+ remoteChoice=null
+ syncDownloadButton()
+}
+function getSelectedRemotes(){
+ if(!hasLoadedFiles)return []
+ const valid=new Set(lastDirEntries)
+ for(const item of [...selectedRemoteSet])if(!valid.has(item))selectedRemoteSet.delete(item)
+ return [...selectedRemoteSet]
+}
+function selectedRemote(){return getSelectedRemotes().length>0}
+function syncDownloadButton(){
+ const btn=ui('getFile')
+ if(!btn)return
+ const connected=!!state.controller?.connected
+ const count=getSelectedRemotes().length
+ btn.disabled=!connected
+ btn.classList.toggle('has-selection',connected&&count>0)
+ const label=btn.querySelector('span')
+ if(label)label.textContent=count>1?`下载 (${count})`:'下载'
+ btn.title=!connected?'请先连接目标机':count?`下载已选中的 ${count} 项`:'点击下载（请先勾选或选中文件/文件夹）'
+}
 let fileRequest = 0
 let fileLoading = false
 let fileError = ''
@@ -313,8 +340,9 @@ function drawPath(){
     menu.add(new Option('…','',true,true))
     menu.options[0].disabled = true
     for (const p of items) menu.add(new Option(p.label,p.path))
-    menu.onchange = () => { loadDir(menu.value); menu.selectedIndex=0 }
+    menu.onchange = () => { loadDir(menu.value); menu.selectedIndex=0; syncThemedSelect(menu) }
     crumbs.append(menu)
+    enhanceSelect(menu)
   }
   if (parts.length > 1) directoryMenu(parts.slice(0,-1),'ancestors')
   const shown = parts.length > 4 ? [parts[0],null,...parts.slice(-2)] : parts
@@ -362,7 +390,7 @@ async function loadDir(overridePath){
     }
     currentDir = res.path
     hasLoadedFiles = true
-    remoteChoice = null
+    clearRemoteSelection()
     lastDirEntries = res.entries || []
     editPath(false)
   } catch (e) {
@@ -397,24 +425,129 @@ function modifiedTime(value){
   const pad = n => String(n).padStart(2,'0')
   return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}  ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
-function selectRemote(i){
-  const entry = lastDirEntries[i]
-  if (!entry) return
-  if (entry.is_dir) return loadDir(entry.path)
-  remoteChoice = entry === remoteChoice ? null : entry
-  for (const row of ui('fileRows').querySelectorAll('[data-entry]')){
-    row.classList.toggle('picked',lastDirEntries[row.dataset.entry]===remoteChoice)
+function syncRemoteSelectionUI(){
+  const rows = [...ui('fileRows').querySelectorAll('[data-entry]')]
+  let checkedVisible = 0
+  for (const row of rows){
+    const entry = lastDirEntries[row.dataset.entry]
+    const picked = !!entry && selectedRemoteSet.has(entry)
+    row.classList.toggle('picked', picked)
+    const cb = row.querySelector('.file-check input')
+    if (cb) cb.checked = picked
+    if (picked) checkedVisible++
   }
-  ui('getFile').disabled = !selectedRemote()
+  const allCb = ui('selectAllRemote')
+  if (allCb){
+    allCb.disabled = !rows.length
+    allCb.checked = rows.length > 0 && checkedVisible === rows.length
+    allCb.indeterminate = checkedVisible > 0 && checkedVisible < rows.length
+  }
+  syncDownloadButton()
   updateFileCount()
 }
-function downloadSelection(){
-  if (!selectedRemote()) return toast('请先点击选中要下载的文件', true)
-  downloadFile(remoteChoice.path,remoteChoice.size)
+function toggleSelectAllRemote(checked){
+  if (!hasLoadedFiles) return
+  for (const row of ui('fileRows').querySelectorAll('[data-entry]')){
+    const entry = lastDirEntries[row.dataset.entry]
+    if (!entry) continue
+    if (checked) selectedRemoteSet.add(entry)
+    else selectedRemoteSet.delete(entry)
+  }
+  const picked = getSelectedRemotes()
+  remoteChoice = picked[picked.length - 1] || null
+  syncRemoteSelectionUI()
+}
+function toggleRemoteCheck(i, checked){
+  const entry = lastDirEntries[i]
+  if (!entry) return
+  if (checked) {
+    selectedRemoteSet.add(entry)
+    remoteChoice = entry
+  } else {
+    selectedRemoteSet.delete(entry)
+    const picked = getSelectedRemotes()
+    remoteChoice = picked[picked.length - 1] || null
+  }
+  syncRemoteSelectionUI()
+}
+function selectRemote(i, event){
+  const entry = lastDirEntries[i]
+  if (!entry) return
+  const multi = !!(event && (event.ctrlKey || event.metaKey))
+  if (entry.is_dir && !multi) return loadDir(entry.path)
+  if (multi) {
+    if (selectedRemoteSet.has(entry)) selectedRemoteSet.delete(entry)
+    else selectedRemoteSet.add(entry)
+  } else {
+    selectedRemoteSet.clear()
+    selectedRemoteSet.add(entry)
+  }
+  const picked = getSelectedRemotes()
+  remoteChoice = picked[picked.length - 1] || null
+  syncRemoteSelectionUI()
+}
+async function downloadSelection(){
+  if (!state.controller?.connected) {
+    resetFileBrowser()
+    return toast('请先连接目标机', true)
+  }
+  const picked = getSelectedRemotes()
+  if (!picked.length) {
+    const pane = ui('remotePane')
+    pane?.classList.remove('pulse-check')
+    void pane?.offsetWidth
+    pane?.classList.add('pulse-check')
+    return toast('请先勾选或点击要下载的文件/文件夹', true)
+  }
+  if (picked.length === 1) {
+    const one = picked[0]
+    if (one.is_dir) return promptDownloadFolder(one.path)
+    return downloadFile(one.path, one.size)
+  }
+  const files = picked.filter(e => !e.is_dir)
+  const dirs = picked.filter(e => e.is_dir)
+  const items = files.map(e => ({
+    remote_path: e.path,
+    rel_path: '',
+    size: Number(e.size || 0),
+    label: e.name,
+  }))
+  let totalSize = items.reduce((sum, it) => sum + it.size, 0)
+  let folderCount = 0
+  let truncated = false
+  if (dirs.length) {
+    toast(`正在扫描 ${dirs.length} 个文件夹内容...`)
+    for (const d of dirs) {
+      try {
+        const res = await api('/api/ctrl/download/scan-dir', { method: 'POST', json: { path: d.path } })
+        folderCount += res.folder_count || 1
+        truncated = truncated || !!res.truncated
+        for (const f of (res.files || [])) {
+          const sz = Number(f.size || 0)
+          totalSize += sz
+          items.push({ remote_path: f.remote_path, rel_path: f.rel_path, size: sz, label: f.rel_path })
+        }
+      } catch (e) {
+        toast(`扫描文件夹 ${d.name} 失败: ${e.message}`, true)
+      }
+    }
+  }
+  if (!items.length) return toast('所选文件夹内没有可下载的文件', true)
+  if (folderCount > 0 || totalSize >= LARGE_UPLOAD_BYTES || items.length >= MANY_UPLOAD_FILES) {
+    openDlConfirm({
+      title: `确认批量下载（${picked.length} 项）`,
+      folderCount,
+      totalSize,
+      truncated,
+      items,
+    })
+    return
+  }
+  enqueueDownloads(items)
 }
 function filterPanes(){
-  localChoice=remoteChoice=null
-  ui('getFile').disabled=true
+  localChoice=null
+  clearRemoteSelection()
   ui('remoteScroll').scrollTop=0
   drawLocal()
   renderFileRows()
@@ -427,13 +560,20 @@ function updateFileCount(){
   const count = ui('fileRows').querySelectorAll('[data-entry]').length
   const filtered = ui('fileSearch').value.trim()
   const status = filtered ? `${count} / ${lastDirEntries.length} 项` : `共 ${count} 项`
-  ui('fileCount').textContent = fileLoading ? '正在读取目录…' : !hasLoadedFiles ? '' :
-    selectedRemote() ? status + '　已选 1 项 · ' + fmtSize(remoteChoice.size) : status
+  const picked = getSelectedRemotes()
+  let selText = ''
+  if (picked.length) {
+    const fileBytes = picked.filter(e => !e.is_dir).reduce((s, e) => s + Number(e.size || 0), 0)
+    const dirCnt = picked.filter(e => e.is_dir).length
+    const sizePart = fileBytes > 0 ? ' · ' + fmtSize(fileBytes) : ''
+    const dirPart = dirCnt > 0 && dirCnt === picked.length ? '（文件夹）' : ''
+    selText = `　已选 ${picked.length} 项${dirPart}${sizePart}`
+  }
+  ui('fileCount').textContent = fileLoading ? '正在读取目录…' : !hasLoadedFiles ? '' : status + selText
 }
 function renderFileRows(){
   const tbody = ui('fileRows')
   ui('remoteScroll').setAttribute('aria-busy',String(fileLoading))
-  ui('getFile').disabled = !selectedRemote()
   for (const b of document.querySelectorAll('[data-sort]')){
     const sorted = b.dataset.sort === orderBy
     b.parentElement.setAttribute('aria-sort',!sorted?'none':sortDirection===1?'ascending':'descending')
@@ -450,29 +590,189 @@ function renderFileRows(){
       message = fileLoading ? '正在读取目录…' : fileError || '请选择远程目录'
       if (!fileLoading) action='<button class="btn" onclick="loadDir()">重新加载</button>'
     }
-    tbody.innerHTML = `<tr><td colspan="4" class="vacant"><div>${esc(message)}</div>${action}</td></tr>`
+    tbody.innerHTML = `<tr><td colspan="5" class="vacant"><div>${esc(message)}</div>${action}</td></tr>`
   } else {
     tbody.innerHTML = entries.map(({e,i})=>{
       const dl = e.is_dir
         ? `<button class="plain download-entry" title="下载文件夹" onclick="promptDownloadFolder(lastDirEntries[${i}].path)">${glyph('download')}</button>`
         : `<button class="plain download-entry" title="下载到本机" onclick="downloadFile(lastDirEntries[${i}].path, Number(lastDirEntries[${i}].size||0))">${glyph('download')}</button>`
       const edit = e.is_dir ? '' : `<button class="plain edit-entry" title="查看或编辑" onclick="editFile(lastDirEntries[${i}].path)">${glyph('pencil')}</button>`
-      return `<tr data-entry="${i}" class="${e===remoteChoice?'picked':''}" oncontextmenu="openFileCtxMenu(event,${i})">
+      return `<tr data-entry="${i}" class="${selectedRemoteSet.has(e)?'picked':''}" oncontextmenu="openFileCtxMenu(event,${i})">
         ${fileCell(e,i,true)}
         <td class="file-actions">${dl}${edit}<button class="plain more-entry" title="更多操作" onclick="openFileCtxMenu(event,${i})">${glyph('more')}</button></td>
       </tr>`
     }).join('')
   }
-  updateFileCount()
+  syncRemoteSelectionUI()
 }
 ui('fileRows').addEventListener('click',event=>{
   const row = event.target.closest('[data-entry]')
-  if (row && !event.target.closest('button,.file-actions')) selectRemote(Number(row.dataset.entry))
+  if (row && !event.target.closest('button,input,.file-actions,.file-check')) selectRemote(Number(row.dataset.entry), event)
 })
 ui('fileRows').addEventListener('dblclick',event=>{
   const row = event.target.closest('[data-entry]')
-  if (!row || event.target.closest('.file-actions')) return
+  if (!row || event.target.closest('.file-actions,.file-check,input')) return
   const entry = lastDirEntries[row.dataset.entry]
   if (entry && !entry.is_dir) editFile(entry.path)
 })
 drawLocal()
+
+// Themed custom dropdown menus for all <select> controls (replaces unstyled OS popups).
+const themedSelects = new Map()
+let activeSelect = null
+const selectMenuEl = document.createElement('div')
+selectMenuEl.id = 'arSelectMenu'
+selectMenuEl.className = 'ar-select-menu hidden'
+selectMenuEl.setAttribute('role', 'listbox')
+document.body.appendChild(selectMenuEl)
+
+function closeThemedSelect(returnFocus){
+  if (!activeSelect) return
+  const entry = themedSelects.get(activeSelect)
+  selectMenuEl.classList.add('hidden')
+  selectMenuEl.replaceChildren()
+  if (entry) {
+    entry.btn.setAttribute('aria-expanded', 'false')
+    entry.btn.classList.remove('open')
+    if (returnFocus) entry.btn.focus()
+  }
+  activeSelect = null
+}
+function syncThemedSelect(sel){
+  const entry = themedSelects.get(sel)
+  if (!entry) return
+  const opt = sel.options[sel.selectedIndex] || sel.options[0]
+  entry.label.textContent = opt ? opt.textContent : ''
+  entry.btn.disabled = !!sel.disabled
+  entry.btn.hidden = !!sel.hidden
+  entry.btn.title = sel.title || (opt ? opt.textContent : '')
+  if (sel.getAttribute('aria-label')) entry.btn.setAttribute('aria-label', sel.getAttribute('aria-label'))
+}
+function syncThemedSelects(){
+  for (const [sel, entry] of [...themedSelects.entries()]) {
+    if (!sel.isConnected) {
+      entry.btn.remove()
+      themedSelects.delete(sel)
+      continue
+    }
+    syncThemedSelect(sel)
+  }
+}
+function positionThemedMenu(btn){
+  const rect = btn.getBoundingClientRect()
+  const isBreadcrumb = btn.classList.contains('ar-select-crumb')
+  const minW = isBreadcrumb ? Math.max(150, rect.width) : Math.max(rect.width, 132)
+  selectMenuEl.style.minWidth = minW + 'px'
+  selectMenuEl.style.maxWidth = Math.min(340, window.innerWidth - 16) + 'px'
+  selectMenuEl.style.left = '0px'
+  selectMenuEl.style.top = '0px'
+  selectMenuEl.classList.remove('hidden')
+  const mRect = selectMenuEl.getBoundingClientRect()
+  const spaceBelow = window.innerHeight - rect.bottom - 10
+  const spaceAbove = rect.top - 10
+  const openUp = spaceBelow < mRect.height && spaceAbove > spaceBelow
+  const top = openUp ? Math.max(8, rect.top - mRect.height - 6) : Math.min(window.innerHeight - mRect.height - 8, rect.bottom + 6)
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - mRect.width - 8))
+  selectMenuEl.style.top = top + 'px'
+  selectMenuEl.style.left = left + 'px'
+}
+function openThemedSelect(sel){
+  if (sel.disabled) return
+  if (activeSelect === sel) return closeThemedSelect(true)
+  closeThemedSelect(false)
+  const entry = themedSelects.get(sel)
+  if (!entry) return
+  activeSelect = sel
+  selectMenuEl.replaceChildren()
+  const isBreadcrumb = entry.btn.classList.contains('ar-select-crumb')
+  for (let i = 0; i < sel.options.length; i++) {
+    const opt = sel.options[i]
+    if (isBreadcrumb && i === 0 && opt.disabled) continue
+    const item = document.createElement('button')
+    item.type = 'button'
+    item.className = 'ar-select-opt'
+    item.setAttribute('role', 'option')
+    item.dataset.index = String(i)
+    const selected = i === sel.selectedIndex && !opt.disabled
+    item.setAttribute('aria-selected', String(selected))
+    if (selected) item.classList.add('selected')
+    if (opt.disabled) item.disabled = true
+    item.innerHTML = `<span>${esc(opt.textContent)}</span>${selected ? '<i class="ar-opt-check">' + glyph('check') + '</i>' : ''}`
+    item.onclick = () => {
+      const changed = sel.selectedIndex !== i
+      sel.selectedIndex = i
+      syncThemedSelect(sel)
+      closeThemedSelect(true)
+      if (changed) sel.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    selectMenuEl.appendChild(item)
+  }
+  entry.btn.setAttribute('aria-expanded', 'true')
+  entry.btn.classList.add('open')
+  positionThemedMenu(entry.btn)
+  const cur = selectMenuEl.querySelector('.ar-select-opt.selected') || selectMenuEl.querySelector('.ar-select-opt:not(:disabled)')
+  if (cur) cur.scrollIntoView({ block: 'nearest' })
+}
+function enhanceSelect(sel){
+  if (!sel || themedSelects.has(sel)) return
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  const isBreadcrumb = sel.closest('#breadcrumbs') !== null
+  const isCompact = sel.classList.contains('select-compact') || sel.id === 'appearance'
+  btn.className = 'ar-select'
+    + (isCompact ? ' ar-select-compact' : '')
+    + (isBreadcrumb ? ' ar-select-crumb ' + sel.className : '')
+  btn.setAttribute('aria-haspopup', 'listbox')
+  btn.setAttribute('aria-expanded', 'false')
+  const label = document.createElement('span')
+  label.className = 'ar-select-label'
+  const arrow = document.createElement('i')
+  arrow.className = 'ar-select-caret'
+  arrow.innerHTML = glyph('down')
+  btn.append(label)
+  if (!isBreadcrumb) btn.append(arrow)
+  btn.onclick = e => { e.preventDefault(); e.stopPropagation(); openThemedSelect(sel) }
+  btn.onkeydown = e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault()
+      openThemedSelect(sel)
+    }
+  }
+  sel.classList.add('ar-select-native')
+  sel.tabIndex = -1
+  sel.setAttribute('aria-hidden', 'true')
+  sel.insertAdjacentElement('afterend', btn)
+  themedSelects.set(sel, { btn, label })
+  // Intercept programmatic .value updates so custom trigger stays synced automatically.
+  const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')
+  if (desc && desc.set && desc.get) {
+    Object.defineProperty(sel, 'value', {
+      configurable: true,
+      get(){ return desc.get.call(this) },
+      set(v){ desc.set.call(this, v); syncThemedSelect(this) }
+    })
+  }
+  sel.addEventListener('change', () => syncThemedSelect(sel))
+  syncThemedSelect(sel)
+}
+for (const sel of document.querySelectorAll('select')) enhanceSelect(sel)
+document.addEventListener('click', e => {
+  if (activeSelect && !selectMenuEl.contains(e.target)) {
+    const entry = themedSelects.get(activeSelect)
+    if (!entry || !entry.btn.contains(e.target)) closeThemedSelect(false)
+  }
+})
+document.addEventListener('keydown', e => {
+  if (!activeSelect) return
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeThemedSelect(true); return }
+  const opts = [...selectMenuEl.querySelectorAll('.ar-select-opt:not(:disabled)')]
+  if (!opts.length) return
+  let idx = opts.findIndex(o => o === document.activeElement)
+  if (idx < 0) idx = opts.findIndex(o => o.classList.contains('selected'))
+  if (e.key === 'ArrowDown') { e.preventDefault(); opts[(idx + 1 + opts.length) % opts.length].focus() }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); opts[(idx - 1 + opts.length) % opts.length].focus() }
+  else if (e.key === 'Home') { e.preventDefault(); opts[0].focus() }
+  else if (e.key === 'End') { e.preventDefault(); opts[opts.length - 1].focus() }
+}, true)
+window.addEventListener('resize', () => closeThemedSelect(false))
+window.addEventListener('scroll', e => { if (activeSelect && !selectMenuEl.contains(e.target)) closeThemedSelect(false) }, true)

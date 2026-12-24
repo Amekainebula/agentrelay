@@ -505,7 +505,7 @@
 </head>
 <body>
   <header id="titlebar" class="chrome-head" onmousedown="onTitlebarDown(event)">
-<div class="wordmark"><b>AR</b>AgentRelay</div>
+<div class="wordmark"><img src="/icon.png" alt="">AgentRelay</div>
     <div class="top-actions">
       <div id="winControls" class="win-controls">
         <button class="win-btn" title="最小化" aria-label="最小化" onclick="winAction('min')">
@@ -824,7 +824,7 @@
 
   <div class="tools" role="group" aria-label="文件操作">
     <button class="btn btn-primary" id="sendFile" onclick="sendSelection()"><i data-icon="upload"></i>上传</button>
-    <button class="plain" id="getFile" onclick="downloadSelection()" title="选中文件后下载"><i data-icon="download"></i>下载</button>
+    <button class="plain" id="getFile" onclick="downloadSelection()" title="下载已选中的文件或文件夹"><i data-icon="download"></i><span>下载</span></button>
     <button class="plain" id="btnMkdir" onclick="promptMkdir()"><i data-icon="new"></i>新建文件夹</button>
     <label class="file-search"><i data-icon="search"></i>
       <input id="fileSearch" type="search" aria-label="搜索当前目录" placeholder="搜索当前目录" oninput="filterPanes()">
@@ -856,6 +856,7 @@
       </div>
       <div class="scroll-files" id="remoteScroll">
         <table aria-label="远程文件"><thead><tr>
+          <th class="file-check"><input type="checkbox" id="selectAllRemote" aria-label="全选" onchange="toggleSelectAllRemote(this.checked)"></th>
           <th><button data-sort="name" onclick="sortFiles(this)">名称</button></th>
           <th class="modified"><button data-sort="mod_time" onclick="sortFiles(this)">修改时间</button></th>
           <th class="file-size"><button data-sort="size" onclick="sortFiles(this)">大小</button></th>
@@ -875,7 +876,7 @@
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 12px;font-size:12px;color:var(--muted)">
             <div style="display:flex;align-items:center;gap:8px">
               <strong style="color:var(--text)">传输并发路数</strong>
-              <select id="ctrlTransferWindow" style="width:auto;padding:3px 8px;font-size:12px;border-radius:7px" onchange="setCtrlTransferWindow(this.value)">
+              <select id="ctrlTransferWindow" class="select-compact" onchange="setCtrlTransferWindow(this.value)">
                 <option value="1">1 路（推荐跨境）</option>
                 <option value="2">2 路</option>
                 <option value="4">4 路</option>
@@ -2762,7 +2763,8 @@
       pendingDel = null;
       pendingUploadBatch = null;
       lastDirEntries = [];
-      remoteChoice=localChoice=null;
+      clearRemoteSelection();
+      localChoice=null;
       ui('fileSearch').value='';
       drawLocal();
       const fp = document.getElementById('filePath');
@@ -3218,7 +3220,7 @@
     async function editFile(p) {
       try {
         const res = await api('/api/ctrl/read?path=' + encodeURIComponent(p));
-        if (res.is_binary) return toast('这是二进制文件，请直接点击“下载”', true);
+        if (res.is_binary) return toast('这是二进制文件，请点击上方「下载」或右侧下载图标', true);
         editingPath = res.path;
         document.getElementById('editTitle').textContent = res.path;
         const area = document.getElementById('editArea');
