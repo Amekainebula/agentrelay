@@ -127,7 +127,7 @@ Add AgentRelay to your MCP client configuration (or copy it directly from the **
 
 The unified `AgentRelay.exe` reads the matching desktop relay key and certificate pin locally with `--desktop-profile`. The exported JSON, PowerShell command and setup prompt share one argument list and omit secrets. Restart the MCP client after changing settings. This mode ignores saved CLI pairing credentials.
 
-Enter the target information in the desktop controller and copy the handoff prompt only to a trusted local client. Keep the desktop window running. The grant is bound to the relay, expires after two minutes and authorizes one pairing proof. Revoking or replacing a grant invalidates unused grants. Disconnect established sessions separately. Local approval is still required when enabled.
+Enter the target information in the desktop controller and copy the handoff prompt only to a trusted local client. Keep the desktop window running. The grant is bound to the relay, expires after ten minutes and authorizes one pairing proof. Revoking or replacing a grant invalidates unused grants. Disconnect established sessions separately. Local approval is still required when enabled.
 
 ### Privacy and transfer recovery
 

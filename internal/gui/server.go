@@ -25,8 +25,13 @@ import (
 	"agentrelay/internal/protocol"
 )
 
-//go:embed ui/index.html ui/desktop.css ui/desktop.js assets/icon.png
+//go:embed ui/index.html ui/desktop.css ui/desktop.js assets/icon.png assets/notify.wav
 var embeddedFS embed.FS
+
+var notifyWavData = func() []byte {
+	b, _ := embeddedFS.ReadFile("assets/notify.wav")
+	return b
+}()
 
 // DefaultServerURL can be optionally injected at build time via:
 // -ldflags "-X agentrelay/internal/gui.DefaultServerURL=wss://your-relay.example.com:9443"
@@ -283,6 +288,7 @@ type App struct {
 	ctrlScope       string
 	settingsWarning string
 	grant           *handoff
+	lastConfirmKey  string
 	token           string
 	exePath         string
 
@@ -554,6 +560,29 @@ func (a *App) restartAgent() error {
 	return a.startAgent()
 }
 
+func (a *App) maybeNotifyConfirm(pc *agent.ConfirmRequest) {
+	a.mu.Lock()
+	if pc == nil {
+		a.lastConfirmKey = ""
+		a.mu.Unlock()
+		return
+	}
+	key := fmt.Sprintf("%d|%s|%s", pc.ExpiresAt, pc.ClientName, pc.RemoteAddr)
+	if key == a.lastConfirmKey {
+		a.mu.Unlock()
+		return
+	}
+	a.lastConfirmKey = key
+	a.mu.Unlock()
+
+	who := strings.TrimSpace(pc.ClientName)
+	if who == "" {
+		who = "远端设备"
+	}
+	body := fmt.Sprintf("%s (%s) 请求连接本机，点击此通知前往允许或拒绝。", who, pc.RemoteAddr)
+	winNotifyConfirm("AgentRelay · 新的连接请求", body, notifyWavData)
+}
+
 func (a *App) buildState() map[string]any {
 	a.mu.Lock()
 	s := a.settings
@@ -576,6 +605,7 @@ func (a *App) buildState() map[string]any {
 		}
 	}
 	winSetTrayStatus(formatTrayStatus(running, s.Server, snap))
+	a.maybeNotifyConfirm(snap.PendingConfirm)
 
 	var ctrlInfo map[string]any
 	connected := a.ctrlClient.Connected()

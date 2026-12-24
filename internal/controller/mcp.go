@@ -548,7 +548,7 @@ func mcpTools() []map[string]any {
 			"name":        "remote_connect",
 			"description": "Connect and pair to a target machine with a single-use local authorization, or both id and code.",
 			"inputSchema": objSchema(map[string]any{
-				"authorization": strProp("Local single-use desktop grant, valid for 2 minutes"),
+				"authorization": strProp("Local single-use desktop grant, valid for 10 minutes"),
 				"id":            strProp("Target pairing ID, e.g. '482 917 305'"),
 				"code":          strProp("Target temporary access code, e.g. 'K7M9-P4X2'"),
 				"server":        strProp("Optional relay server URL (defaults to configured server)"),

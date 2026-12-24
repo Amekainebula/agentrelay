@@ -21,6 +21,9 @@ var (
 	kernel32                             = syscall.NewLazyDLL("kernel32.dll")
 	gdi32                                = syscall.NewLazyDLL("gdi32.dll")
 	dwmapi                               = syscall.NewLazyDLL("dwmapi.dll")
+	winmm                                = syscall.NewLazyDLL("winmm.dll")
+	procPlaySoundW                       = winmm.NewProc("PlaySoundW")
+	procFlashWindowEx                    = user32.NewProc("FlashWindowEx")
 	procCoInitializeEx                   = ole32.NewProc("CoInitializeEx")
 	procCreateSolidBrush                 = gdi32.NewProc("CreateSolidBrush")
 	procDwmSetWindowAttribute            = dwmapi.NewProc("DwmSetWindowAttribute")
@@ -162,6 +165,7 @@ const (
 	wmAppTray       = 0x8003
 	wmAppTrayUpdate = 0x8004
 	wmAppHideToTray = 0x8005
+	wmAppTrayNotify = 0x8006
 	htCaption       = 2
 	swpNoMove       = 0x0002
 	swpNoSize       = 0x0001
@@ -171,9 +175,19 @@ const (
 	nimAdd         = 0x00000000
 	nimModify      = 0x00000001
 	nimDelete      = 0x00000002
-	nifMessage     = 0x00000001
-	nifIcon        = 0x00000002
-	nifTip         = 0x00000004
+	nifMessage          = 0x00000001
+	nifIcon             = 0x00000002
+	nifTip              = 0x00000004
+	nifInfo             = 0x00000010
+	niifUser            = 0x00000004
+	niifNoSound         = 0x00000010
+	niifLargeIcon       = 0x00000020
+	ninBalloonUserClick = 0x0405
+	sndAsync            = 0x0001
+	sndNoDefault        = 0x0002
+	sndMemory           = 0x0004
+	flashwTray          = 0x00000002
+	flashwTimerNoFG     = 0x0000000C
 	mfString       = 0x00000000
 	mfGrayed       = 0x00000001
 	mfSeparator    = 0x00000800
@@ -253,6 +267,14 @@ type notifyIconDataW struct {
 	hBalloonIcon      uintptr
 }
 
+type flashWInfo struct {
+	cbSize    uint32
+	hwnd      uintptr
+	dwFlags   uint32
+	uCount    uint32
+	dwTimeout uint32
+}
+
 var (
 	winMu             sync.Mutex
 	activeChrom       *edge.Chromium
@@ -260,6 +282,8 @@ var (
 	activeTrayIcon    uintptr
 	trayCloseBehavior = "ask"
 	trayStatusText    = "AgentRelay"
+	trayNotifyTitle   string
+	trayNotifyBody    string
 	trayAdded         bool
 	wmTaskbarCreated  uint32
 )
@@ -481,7 +505,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmAppTray:
 		switch lParam & 0xFFFF {
-		case wmLButtonUp, wmLButtonDblClk:
+		case wmLButtonUp, wmLButtonDblClk, ninBalloonUserClick:
 			restoreWindowFromTray(hwnd)
 		case wmRButtonUp:
 			showTrayContextMenu(hwnd)
@@ -489,6 +513,9 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmAppTrayUpdate:
 		updateTrayIcon(hwnd)
+		return 0
+	case wmAppTrayNotify:
+		showTrayNotification(hwnd)
 		return 0
 	case wmAppHideToTray:
 		hideWindowToTray(hwnd)
@@ -821,6 +848,58 @@ func winSetTrayStatus(status string) {
 	if changed && hwnd != 0 {
 		_, _, _ = procPostMessageW.Call(hwnd, wmAppTrayUpdate, 0, 0)
 	}
+}
+
+func showTrayNotification(hwnd uintptr) {
+	if hwnd == 0 || procShellNotifyIconW.Find() != nil {
+		return
+	}
+	winMu.Lock()
+	added := trayAdded
+	title := trayNotifyTitle
+	body := trayNotifyBody
+	ic := activeTrayIcon
+	winMu.Unlock()
+	if added && (title != "" || body != "") {
+		var nid notifyIconDataW
+		nid.cbSize = uint32(unsafe.Sizeof(nid))
+		nid.hWnd = hwnd
+		nid.uID = trayIconID
+		nid.uFlags = nifInfo
+		nid.dwInfoFlags = niifUser | niifLargeIcon | niifNoSound
+		nid.hBalloonIcon = ic
+		copyUTF16(nid.szInfoTitle[:], title)
+		copyUTF16(nid.szInfo[:], body)
+		_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	}
+	if procFlashWindowEx.Find() == nil {
+		fi := flashWInfo{
+			cbSize:  uint32(unsafe.Sizeof(flashWInfo{})),
+			hwnd:    hwnd,
+			dwFlags: flashwTray | flashwTimerNoFG,
+			uCount:  3,
+		}
+		_, _, _ = procFlashWindowEx.Call(uintptr(unsafe.Pointer(&fi)))
+	}
+}
+
+func winNotifyConfirm(title, body string, wav []byte) {
+	winMu.Lock()
+	trayNotifyTitle = title
+	trayNotifyBody = body
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if hwnd == 0 {
+		return
+	}
+	if len(wav) > 0 && procPlaySoundW.Find() == nil {
+		_, _, _ = procPlaySoundW.Call(
+			uintptr(unsafe.Pointer(&wav[0])),
+			0,
+			sndMemory|sndAsync|sndNoDefault,
+		)
+	}
+	_, _, _ = procPostMessageW.Call(hwnd, wmAppTrayNotify, 0, 0)
 }
 
 func openFallbackBrowser(url string) {

@@ -1046,7 +1046,7 @@
                   <span>让 AI 接管目标机</span>
                   <span id="aiOccupyBadge" class="badge badge-muted">未连接</span>
                 </div>
-                <div class="ai-sub">仅本机可用，2 分钟内单次配对。再次生成将撤销上次未使用的授权。</div>
+                <div class="ai-sub">仅本机可用，10 分钟内单次配对。再次生成将撤销上次未使用的授权。</div>
               </div>
               <div class="ai-btns" onclick="event.stopPropagation()">
                 <button class="btn btn-sm" onclick="toggleAIBlock('aiTakeoverWrap', 'aiTakeoverToggleTxt')"><span id="aiTakeoverToggleTxt">展开</span></button>
@@ -2566,8 +2566,8 @@
       return '请将以下 JSON 作为本机 stdio MCP 服务 agentrelay 的配置，保留参数数组。仅引用本机与中继匹配的桌面凭据。请说明如何重新加载。\n'+buildMCPConfig();
     }
     function buildAITakeoverPrompt(grant) {
-      if(!grant) return '点击复制时生成授权，2 分钟内仅可配对一次。请保持本机窗口开启。撤销只影响未使用的授权。';
-      return '请通过本机 agentrelay MCP 调用 remote_connect，参数为 '+JSON.stringify({authorization:grant})+'。授权 2 分钟内有效，仅使用一次。连接后调用 remote_status 并等待我的指令。';
+      if(!grant) return '点击复制时生成授权，10 分钟内仅可配对一次。请保持本机窗口开启。撤销只影响未使用的授权。';
+      return '请通过本机 agentrelay MCP 调用 remote_connect，参数为 '+JSON.stringify({authorization:grant})+'。授权 10 分钟内有效，仅使用一次。连接后调用 remote_status 并等待我的指令。';
     }
 
     function isTargetOccupiedByGUI() {
@@ -2632,7 +2632,7 @@
           if(hasActiveGUIOperation())throw Error('操作进行中，未释放连接');
           await api('/api/ctrl/disconnect',{method:'POST'});
         }
-        showAlert('ok','已复制一次性授权', (occupied&&!release?'请先断开当前连接。':'')+'请在 2 分钟内使用，保持本机窗口开启。',4000);
+        showAlert('ok','已复制一次性授权', (occupied&&!release?'请先断开当前连接。':'')+'请在 10 分钟内使用，保持本机窗口开启。',4000);
       } catch(e) {
         if(created) await revokeGrant();
         showAlert('err','未完成接管',e.message,4000);

@@ -23,4 +23,5 @@ func winToggleMaximize() bool   { return false }
 func winClose()                 {}
 func winHideToTray()            {}
 func winSetCloseBehavior(string) {}
-func winSetTrayStatus(string)   {}
+func winSetTrayStatus(string)                {}
+func winNotifyConfirm(string, string, []byte) {}
