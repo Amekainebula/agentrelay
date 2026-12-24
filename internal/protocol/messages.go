@@ -175,8 +175,10 @@ const (
 	ActionDownloadEnd    = "download_end"
 	ActionScreenList     = "screen_list"
 	ActionScreenCapture  = "screen_capture"
-	ActionMouseInput     = "mouse_input"
-	ActionKeyboardInput  = "keyboard_input"
+	ActionMouseInput    = "mouse_input"
+	ActionKeyboardInput = "keyboard_input"
+	ActionDesktopBatch  = "desktop_batch"
+	ActionUITree        = "ui_tree"
 )
 
 // SysInfoResp describes the target machine environment.
@@ -628,4 +630,72 @@ type KeyboardInputReq struct {
 type KeyboardInputResp struct {
 	Op    string `json:"op"`
 	Count int    `json:"count"`
+}
+
+// DesktopBatchStep represents one sequential action inside DesktopBatchReq.
+type DesktopBatchStep struct {
+	Type       string            `json:"type"` // mouse | keyboard | wait | focus_window
+	Mouse      *MouseInputReq    `json:"mouse,omitempty"`
+	Keyboard   *KeyboardInputReq `json:"keyboard,omitempty"`
+	WaitMs     int               `json:"wait_ms,omitempty"`
+	WindowHWND uint64            `json:"window_hwnd,omitempty"`
+}
+
+// DesktopBatchReq executes multiple desktop actions in a single RPC and optionally captures a screenshot afterward.
+type DesktopBatchReq struct {
+	Steps      []DesktopBatchStep `json:"steps"`
+	Screenshot *ScreenCaptureReq  `json:"screenshot,omitempty"`
+}
+
+// DesktopBatchResp reports how many steps ran and optional final screenshot metadata.
+type DesktopBatchResp struct {
+	Completed  int                `json:"completed"`
+	Total      int                `json:"total"`
+	CursorX    int                `json:"cursor_x"`
+	CursorY    int                `json:"cursor_y"`
+	Screenshot *ScreenCaptureResp `json:"screenshot,omitempty"`
+}
+
+// WindowInfo describes one visible top-level window on the target machine.
+type WindowInfo struct {
+	HWND       uint64     `json:"hwnd"`
+	Title      string     `json:"title"`
+	Class      string     `json:"class,omitempty"`
+	Process    string     `json:"process,omitempty"`
+	Foreground bool       `json:"foreground,omitempty"`
+	Minimized  bool       `json:"minimized,omitempty"`
+	Bounds     ScreenRect `json:"bounds"`
+}
+
+// UIElement describes one accessible UI control on the target window.
+type UIElement struct {
+	ControlType  string     `json:"control_type"`
+	Name         string     `json:"name,omitempty"`
+	AutomationID string     `json:"automation_id,omitempty"`
+	ClassName    string     `json:"class_name,omitempty"`
+	Enabled      bool       `json:"enabled"`
+	Bounds       ScreenRect `json:"bounds"`
+	CenterX      int        `json:"center_x"`
+	CenterY      int        `json:"center_y"`
+	ImageX       *int       `json:"image_x,omitempty"`
+	ImageY       *int       `json:"image_y,omitempty"`
+	Depth        int        `json:"depth"`
+}
+
+// UITreeReq requests the visible window list and accessible UI controls of a target window.
+type UITreeReq struct {
+	HWND        uint64 `json:"hwnd,omitempty"`
+	MaxDepth    int    `json:"max_depth,omitempty"`
+	MaxElements int    `json:"max_elements,omitempty"`
+	Filter      string `json:"filter,omitempty"`
+}
+
+// UITreeResp returns visible windows and accessible controls of the target window.
+type UITreeResp struct {
+	ForegroundHWND uint64       `json:"foreground_hwnd"`
+	TargetHWND     uint64       `json:"target_hwnd"`
+	TargetTitle    string       `json:"target_title,omitempty"`
+	Windows        []WindowInfo `json:"windows"`
+	Elements       []UIElement  `json:"elements"`
+	Truncated      bool         `json:"truncated,omitempty"`
 }

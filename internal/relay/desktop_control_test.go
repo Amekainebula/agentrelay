@@ -161,9 +161,36 @@ func TestDesktopControlPermissionAndScreenshotOverRelay(t *testing.T) {
 		t.Fatalf("invalid base64 JPEG from MCP remote_screenshot: len=%d err=%v", len(rawImg), err)
 	}
 
+	// Verify remote_ui_tree returns windows over MCP.
+	uiResp := sendMCP(2, "tools/call", map[string]any{
+		"name":      "remote_ui_tree",
+		"arguments": map[string]any{"max_depth": 4, "max_elements": 20},
+	})
+	uiObj, _ := uiResp["result"].(map[string]any)
+	if isErr, _ := uiObj["isError"].(bool); isErr {
+		t.Fatalf("remote_ui_tree failed: %v", uiObj)
+	}
+
+	// Verify remote_desktop_batch executes wait + trailing screenshot in a single RPC.
+	batchResp := sendMCP(3, "tools/call", map[string]any{
+		"name": "remote_desktop_batch",
+		"arguments": map[string]any{
+			"steps":      []map[string]any{{"type": "wait", "wait_ms": 20}},
+			"screenshot": map[string]any{"display_id": 0, "max_width": 640, "quality": 70},
+		},
+	})
+	batchObj, _ := batchResp["result"].(map[string]any)
+	if isErr, _ := batchObj["isError"].(bool); isErr {
+		t.Fatalf("remote_desktop_batch failed: %v", batchObj)
+	}
+	batchBlocks, _ := batchObj["content"].([]any)
+	if len(batchBlocks) < 2 {
+		t.Fatalf("expected 2 MCP blocks from batch+screenshot, got %d", len(batchBlocks))
+	}
+
 	// Verify StopDesktopControl revokes screenshot/input WITHOUT dropping the main connection!
 	agOK.StopDesktopControl()
-	deniedResp := sendMCP(2, "tools/call", map[string]any{
+	deniedResp := sendMCP(4, "tools/call", map[string]any{
 		"name":      "remote_screenshot",
 		"arguments": map[string]any{"display_id": 0},
 	})
@@ -171,7 +198,7 @@ func TestDesktopControlPermissionAndScreenshotOverRelay(t *testing.T) {
 	if isErr, _ := deniedObj["isError"].(bool); !isErr {
 		t.Fatalf("expected remote_screenshot to fail after StopDesktopControl")
 	}
-	statusResp := sendMCP(3, "tools/call", map[string]any{
+	statusResp := sendMCP(5, "tools/call", map[string]any{
 		"name":      "remote_status",
 		"arguments": map[string]any{},
 	})

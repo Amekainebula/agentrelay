@@ -278,6 +278,55 @@ func (s *MCPServer) callToolContent(ctx context.Context, name string, raw json.R
 		})
 		return textResp(toJSON(resp), false)
 
+	case "remote_desktop_batch":
+		var req protocol.DesktopBatchReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return textResp(err.Error(), true)
+		}
+		cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		resp, imgBytes, err := s.client.DesktopBatch(cctx, req)
+		if err != nil {
+			return textResp(err.Error(), true)
+		}
+		AppendMCPEvent(MCPEvent{
+			Kind:   "input",
+			Target: s.client.Target().Hostname,
+			Cmd:    fmt.Sprintf("remote_desktop_batch steps=%d screenshot=%v", resp.Completed, resp.Screenshot != nil),
+		})
+		if resp.Screenshot != nil && len(imgBytes) > 0 {
+			return []map[string]any{
+				{
+					"type":     "image",
+					"data":     base64.StdEncoding.EncodeToString(imgBytes),
+					"mimeType": resp.Screenshot.MimeType,
+				},
+				{
+					"type": "text",
+					"text": toJSON(resp),
+				},
+			}, false
+		}
+		return textResp(toJSON(resp), false)
+
+	case "remote_ui_tree":
+		var req protocol.UITreeReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return textResp(err.Error(), true)
+		}
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		resp, err := s.client.UITree(cctx, req)
+		if err != nil {
+			return textResp(err.Error(), true)
+		}
+		AppendMCPEvent(MCPEvent{
+			Kind:   "screen",
+			Target: s.client.Target().Hostname,
+			Cmd:    fmt.Sprintf("remote_ui_tree windows=%d elements=%d", len(resp.Windows), len(resp.Elements)),
+		})
+		return textResp(toJSON(resp), false)
+
 	default:
 		text, isErr := s.callTextTool(ctx, name, raw, toJSON)
 		return textResp(text, isErr)
@@ -695,6 +744,41 @@ func mcpTools() []map[string]any {
 				"text":      strProp("Text to type when op='type' (supports Unicode/Chinese regardless of IME)"),
 				"key":       strProp("Key name or shortcut combo when op='press'/'down'/'up', e.g. 'enter', 'esc', 'tab', 'ctrl+c', 'ctrl+shift+s'"),
 				"modifiers": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional modifier keys: ctrl, shift, alt, win"},
+			}),
+		},
+		{
+			"name":        "remote_desktop_batch",
+			"description": "Execute a sequence of desktop actions (mouse, keyboard, wait, focus_window) in a single fast RPC and optionally capture a trailing screenshot to drastically reduce LLM round-trips.",
+			"inputSchema": objSchema(map[string]any{
+				"steps": map[string]any{
+					"type":        "array",
+					"description": "Ordered list of up to 30 steps. Each item has type: 'mouse' | 'keyboard' | 'wait' | 'focus_window'",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"type":        strProp("Step type: 'mouse', 'keyboard', 'wait', or 'focus_window'"),
+							"mouse":       map[string]any{"type": "object", "description": "Same fields as remote_mouse when type='mouse'"},
+							"keyboard":    map[string]any{"type": "object", "description": "Same fields as remote_keyboard when type='keyboard'"},
+							"wait_ms":     intProp("Milliseconds to pause when type='wait' (max 10000)"),
+							"window_hwnd": intProp("Window HWND from remote_ui_tree to restore & focus when type='focus_window'"),
+						},
+						"required": []string{"type"},
+					},
+				},
+				"screenshot": map[string]any{
+					"type":        "object",
+					"description": "Optional trailing screenshot parameters (same as remote_screenshot) captured automatically after all steps finish",
+				},
+			}, "steps"),
+		},
+		{
+			"name":        "remote_ui_tree",
+			"description": "List all visible top-level windows (with HWND, process, minimized state, bounds) and inspect accessible UI Automation controls (buttons, inputs, tabs, links with exact screen & image coordinates) of the foreground or specified window.",
+			"inputSchema": objSchema(map[string]any{
+				"hwnd":         intProp("Optional target window HWND (0 = current foreground window)"),
+				"max_depth":    intProp("UI tree traversal depth (default 6, max 12)"),
+				"max_elements": intProp("Maximum UI elements returned (default 120, max 300)"),
+				"filter":       strProp("Optional case-insensitive substring filter on element name, automation_id, or control_type"),
 			}),
 		},
 	}

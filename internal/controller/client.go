@@ -475,6 +475,44 @@ func (c *Client) KeyboardInput(ctx context.Context, req protocol.KeyboardInputRe
 	return resp, err
 }
 
+// DesktopBatch executes a sequence of mouse/keyboard/wait/focus steps and an optional trailing screenshot in one RPC.
+func (c *Client) DesktopBatch(ctx context.Context, req protocol.DesktopBatchReq) (protocol.DesktopBatchResp, []byte, error) {
+	if req.Screenshot != nil {
+		c.mu.Lock()
+		binOK := c.target.BinaryFrames
+		c.mu.Unlock()
+		cp := *req.Screenshot
+		cp.Binary = binOK
+		req.Screenshot = &cp
+	}
+	var resp protocol.DesktopBatchResp
+	rawBin, err := c.callBinary(ctx, protocol.ActionDesktopBatch, req, nil, &resp)
+	if err != nil {
+		return protocol.DesktopBatchResp{}, nil, err
+	}
+	if resp.Screenshot != nil {
+		if resp.Screenshot.Binary && len(rawBin) > 0 {
+			return resp, rawBin, nil
+		}
+		if resp.Screenshot.DataBase64 != "" {
+			dec, derr := base64.StdEncoding.DecodeString(resp.Screenshot.DataBase64)
+			if derr != nil {
+				return protocol.DesktopBatchResp{}, nil, fmt.Errorf("解码批量截图数据失败: %w", derr)
+			}
+			resp.Screenshot.DataBase64 = ""
+			return resp, dec, nil
+		}
+	}
+	return resp, rawBin, nil
+}
+
+// UITree returns visible windows and accessible UI Automation elements of the target window.
+func (c *Client) UITree(ctx context.Context, req protocol.UITreeReq) (protocol.UITreeResp, error) {
+	var resp protocol.UITreeResp
+	err := c.Call(ctx, protocol.ActionUITree, req, &resp)
+	return resp, err
+}
+
 // DownloadFile transfers a remote file to localPath with chunking and SHA-256 verification.
 func (c *Client) DownloadFile(ctx context.Context, remotePath, localPath string) (protocol.UploadCommitResp, error) {
 	return c.DownloadFileWithProgress(ctx, remotePath, localPath, nil)

@@ -29,3 +29,27 @@ func TestListScreensAndCapture(t *testing.T) {
 		t.Fatalf("invalid screenshot result: bytes=%d size=%dx%d", len(res.Data), res.ImageWidth, res.ImageHeight)
 	}
 }
+
+func TestInspectUITree(t *testing.T) {
+	wins, fg := ListWindows()
+	if len(wins) == 0 {
+		t.Skip("no visible desktop windows in this test session")
+	}
+	target := fg
+	for _, w := range wins {
+		if !w.Minimized && (w.Process == "msedge.exe" || w.Process == "explorer.exe" || w.Process == "Antigravity.exe") {
+			target = w.HWND
+		}
+	}
+	res, err := InspectUITree(UITreeOptions{HWND: target, MaxDepth: 5, MaxElements: 30})
+	if err != nil {
+		t.Fatalf("InspectUITree failed: %v", err)
+	}
+	t.Logf("target=%d title=%q windows=%d elements=%d", res.TargetHWND, res.TargetTitle, len(res.Windows), len(res.Elements))
+	for i, el := range res.Elements {
+		if i >= 6 {
+			break
+		}
+		t.Logf("  [%d] %s name=%q aid=%q center=(%d,%d)", i, el.ControlType, el.Name, el.AutomationID, el.CenterX, el.CenterY)
+	}
+}
