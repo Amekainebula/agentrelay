@@ -33,6 +33,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
+        webView.setWebChromeClient(new android.webkit.WebChromeClient());
         webView.setBackgroundColor(0xFFF4F7FA);
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         setContentView(webView);
@@ -84,25 +85,43 @@ public class MainActivity extends Activity {
     private class Bridge {
         @JavascriptInterface
         public String getState() {
-            return AgentRelayService.getStateJson(MainActivity.this);
+            return AgentRelayService.getStateJson(MainActivity.this, true);
         }
 
         @JavascriptInterface
-        public void saveSettings(String json) {
+        public String getStatus() {
+            return AgentRelayService.getStateJson(MainActivity.this, false);
+        }
+
+        @JavascriptInterface
+        public boolean saveSettings(String json) {
             try {
                 JSONObject o = new JSONObject(json);
-                SharedPreferences.Editor ed = getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).edit();
-                ed.putString("server", o.optString("server", "").trim());
-                ed.putString("server_key", o.optString("server_key", "").trim());
+                SharedPreferences prefs = getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE);
+                String server = o.optString("server", "").trim();
+                String key = o.optString("server_key", "").trim();
+                String pin = o.optString("tls_pin", "").trim();
+                String code = o.optString("static_code", "").trim();
+                if (server.isEmpty() || (!pin.isEmpty() && !pin.replace(":", "").matches("[a-fA-F0-9]{64}"))) return false;
+                String previous = prefs.getString("server", "");
+                if (!previous.isEmpty() && !previous.equals(server)
+                        && ((!key.isEmpty() && key.equals(Secrets.get(prefs,"server_key")))
+                        || (!pin.isEmpty() && pin.equals(prefs.getString("tls_pin", "")))
+                        || (!code.isEmpty() && code.equals(Secrets.get(prefs,"static_code"))))) return false;
+                SharedPreferences.Editor ed = prefs.edit();
+                ed.putString("server", server);
+                Secrets.put(ed, server, "server_key", key);
+                ed.putString("tls_pin", pin);
+                ed.remove("insecure_tls");
                 ed.putString("root_dir", o.optString("root_dir", "").trim());
                 ed.putString("default_dir", o.optString("default_dir", "/sdcard/Download").trim());
-                ed.putString("static_code", o.optString("static_code", "").trim());
-                ed.putBoolean("insecure_tls", o.optBoolean("insecure_tls", false));
+                Secrets.put(ed, server, "static_code", code);
+                ed.putBoolean("allow_exec", o.optBoolean("allow_exec", false) && !o.optBoolean("read_only", false) && o.optString("root_dir", "").trim().isEmpty());
                 ed.putBoolean("read_only", o.optBoolean("read_only", false));
                 ed.putBoolean("require_confirm", o.optBoolean("require_confirm", false));
                 ed.putBoolean("root_mode", o.optBoolean("root_mode", false));
-                ed.apply();
-            } catch (Exception ignored) {}
+                return ed.commit();
+            } catch (Exception ignored) { return false; }
         }
 
         @JavascriptInterface
@@ -195,42 +214,18 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String pingRelay(String serverRaw, boolean insecure) {
+        public String pingRelay(String serverRaw, String pin) {
             try {
-                String u = serverRaw == null ? "" : serverRaw.trim();
-                while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
-                if (u.startsWith("wss://")) u = "https://" + u.substring(6);
-                else if (u.startsWith("ws://")) u = "http://" + u.substring(5);
-                else if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u;
-                if (u.endsWith("/ws/agent")) u = u.substring(0, u.length() - 9);
-                if (!u.endsWith("/healthz")) u = u + "/healthz";
-
-                long t0 = System.currentTimeMillis();
-                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(5000);
-                if (insecure && conn instanceof javax.net.ssl.HttpsURLConnection) {
-                    javax.net.ssl.TrustManager[] trustAll = new javax.net.ssl.TrustManager[]{
-                        new javax.net.ssl.X509TrustManager() {
-                            public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
-                            public void checkClientTrusted(java.security.cert.X509Certificate[] c, String a) {}
-                            public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a) {}
-                        }
-                    };
-                    javax.net.ssl.SSLContext sc = javax.net.ssl.SSLContext.getInstance("TLS");
-                    sc.init(null, trustAll, new java.security.SecureRandom());
-                    javax.net.ssl.HttpsURLConnection hc = (javax.net.ssl.HttpsURLConnection) conn;
-                    hc.setSSLSocketFactory(sc.getSocketFactory());
-                    hc.setHostnameVerifier((h, s) -> true);
+                // Delegate to the same Go verifier as the long-running agent.
+                String bin = new java.io.File(getApplicationInfo().nativeLibraryDir, "libagentrelay.so").getAbsolutePath();
+                Process p = new ProcessBuilder(bin, "-no-config", "-ping", "-server", serverRaw.trim(), "-tls-pin", pin.trim())
+                        .directory(getCacheDir()).redirectErrorStream(true).start();
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(p.getInputStream(), "UTF-8"))) {
+                    return new JSONObject(reader.readLine()).toString();
+                } finally {
+                    p.destroy();
                 }
-                int code = conn.getResponseCode();
-                long ms = System.currentTimeMillis() - t0;
-                conn.disconnect();
-                JSONObject o = new JSONObject();
-                o.put("ok", code == 200);
-                o.put("latency_ms", ms);
-                if (code != 200) o.put("error", "HTTP " + code);
-                return o.toString();
             } catch (Exception e) {
                 try {
                     JSONObject o = new JSONObject();

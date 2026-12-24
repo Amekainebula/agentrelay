@@ -209,8 +209,8 @@
     .del-warn.safe { background: #f0f9ff; border: 1px solid #bae6fd; color: #0369a1; }
     .del-warn.danger { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-weight: 600; }
     .del-confirm-wrap { margin-top: 12px; }
-    .del-confirm-wrap label { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 6px; }
-    .del-confirm-wrap code { font-family: var(--mono); background: #f1f5f9; padding: 1px 6px; border-radius: 5px; font-weight: 700; color: #b91c1c; }
+    .del-confirm-wrap label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--text); margin-bottom: 6px; }
+    .del-confirm-wrap code { font-family: var(--mono); background: #f1f5f9; padding: 1px 6px; border-radius: 5px; font-weight: 700; color: #b91c1c; user-select: all; cursor: text; }
     .audit-path-row {
       margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
       font-size: 12px; color: var(--muted);
@@ -231,7 +231,7 @@
     .btn-ghost-dark:hover { background: rgba(255,255,255,.22); }
 
     /* Badges */
-    .badge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+    .badge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
     .badge-ok { background: var(--green-bg); color: #059669; }
     .badge-warn { background: var(--amber-bg); color: var(--amber); }
     .badge-err { background: var(--red-bg); color: var(--red); }
@@ -248,7 +248,7 @@
     .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .field { display: flex; flex-direction: column; gap: 4px; }
     .field label { font-size: 12px; font-weight: 600; color: var(--muted); }
-    input[type=text], input[type=number], select, textarea {
+    input[type=text], input[type=password], input[type=number], select, textarea {
       width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
       font-family: inherit; font-size: 13px; background: #fff; color: var(--text); outline: none;
     }
@@ -329,7 +329,8 @@
       display: flex; flex-direction: column; gap: 16px;
     }
     .ctrl-hero-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-    .ctrl-hero-title { font-size: 14px; font-weight: 700; color: #f8fafc; }
+    .ctrl-hero-title { font-size: 14px; font-weight: 700; color: #f8fafc; white-space: nowrap; flex-shrink: 0; }
+    .ctrl-hero-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
     .ctrl-server-row { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 380px; }
     .ctrl-server-row label { font-size: 12px; color: #94a3b8; white-space: nowrap; }
     .ctrl-server-row input {
@@ -342,8 +343,8 @@
     .ctrl-hero-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     .ctrl-action-btn { min-width: 148px; padding: 10px 24px; font-size: 14px; border-radius: 10px; }
     .ping-pill {
-      display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono);
-      font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+      display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+      font-family: var(--mono); font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
       background: rgba(255,255,255,.1); color: #cbd5e1; white-space: nowrap;
     }
     .ping-pill.fast { background: rgba(16,185,129,.22); color: #6ee7b7; }
@@ -597,6 +598,11 @@
       .hero, .form-grid, .pair-bar, .ctrl-pair-grid { grid-template-columns: 1fr; }
       .brand small { display: none; }
     }
+      #setupBanner label {font-size:13px;font-weight:600;display:grid;gap:6px;min-width:0}
+    #setupBanner input, #setupBanner select {width:100%;min-width:0;height:36px}
+    #tabAgent.initial > .card:not(#setupBanner) {display:none}
+    #setupBanner label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
+    button:disabled, label:has(input:disabled), .drop-hint[aria-disabled="true"] {opacity:.52;cursor:not-allowed!important}
   </style>
 </head>
 <body>
@@ -650,12 +656,26 @@
 
     <!-- AGENT TAB -->
     <section id="tabAgent" class="container">
-      <div id="setupBanner" class="confirm-box hidden" style="background:#f0f9ff;border-color:#0ea5e9">
-        <div>
-          <strong style="color:#0369a1">首次使用：请先填写你的中继服务器地址</strong>
-          <div style="font-size:13px;color:#0c4a6e;margin-top:2px">部署 <code>relay-server</code> 到你的公网服务器后，在下方填入地址（例如 <code>wss://relay.example.com:9443</code>）并点击“保存并应用”。</div>
+      <form id="setupBanner" class="card hidden" onsubmit="saveSetup(event)">
+        <div class="card-title">首次使用 · 连接中继</div>
+        <p style="color:var(--muted);font-size:13px">填写你部署的中继地址，选择这台电脑的用途。默认仅允许文件管理。</p>
+        <div style="display:grid;grid-template-columns:1.6fr 1fr;gap:12px">
+          <label>中继地址<input id="setupServer" type="text" required placeholder="wss://relay.example.com:9443" oninput="resetSetupTrust()"></label>
+          <label>本机角色<select id="setupRole" onchange="updateSetupRole()">
+            <option value="control">仅控制其他设备</option>
+            <option value="assist">临时接受协助</option>
+            <option value="unattended">无人值守</option>
+          </select></label>
+          <label>证书指纹（可选）<input id="setupPin" type="text" placeholder="私有证书的 SHA-256 指纹"></label>
+          <label>中继密钥（可选）<input id="setupKey" type="password" autocomplete="off"></label>
         </div>
-      </div>
+        <p id="setupHint" style="font-size:13px;color:var(--muted)">保存后进入控制端，本机不会接受远程连接。</p>
+        <div style="display:flex;align-items:center;gap:10px">
+          <button type="button" class="btn" onclick="testSetup()">测试连接</button>
+          <button id="setupSubmit" type="submit" class="btn btn-primary">保存并进入控制端</button>
+          <span id="setupResult" role="status" style="font-size:13px;overflow-wrap:anywhere"></span>
+        </div>
+      </form>
 
       <div id="confirmBanner" class="confirm-box hidden">
         <div>
@@ -682,7 +702,7 @@
         </div>
         <div class="pair-block">
           <div class="pair-label">
-            <span>临时验证码</span>
+            <span id="hostCodeLabel">临时验证码</span>
             <div style="display:flex;gap:6px">
               <button class="btn btn-sm btn-ghost-dark" onclick="copyText(state.agent.access_code, '已复制验证码')">复制</button>
               <button id="btnRefreshCode" class="btn btn-sm btn-ghost-dark" onclick="refreshCode()">刷新</button>
@@ -734,7 +754,7 @@
             <div style="margin-left:auto;display:flex;gap:6px">
               <button id="btnOpenLogDir" class="btn btn-sm hidden" onclick="openAuditLogDir()">日志目录</button>
               <button class="btn btn-sm" onclick="copyAllLogs()">复制</button>
-              <button class="btn btn-sm" onclick="clearLogView()">清空</button>
+              <button class="btn btn-sm" onclick="clearLogView()">清空视图</button>
             </div>
           </div>
           <div class="log-wrap">
@@ -763,17 +783,17 @@
           <div class="form-grid">
             <div class="field">
               <label>中继服务器地址</label>
-              <input id="setServer" type="text" placeholder="wss://relay.example.com:9443" />
+              <input id="setServer" type="text" oninput="relayChanged('set')" placeholder="wss://relay.example.com:9443" />
             </div>
             <div class="field">
               <label>私有中继密钥（可选）</label>
               <input id="setServerKey" type="text" placeholder="留空表示不启用" />
             </div>
             <div class="field">
-              <label>目录沙盒限制（留空不限制）</label>
+              <label>文件管理根目录（设置后禁止命令执行）</label>
               <div class="input-with-btn">
                 <input id="setRoot" type="text" placeholder="例如 C:\workspace" />
-                <button class="btn btn-sm" onclick="browseLocalFolder('setRoot', '选择目录沙盒文件夹')">浏览…</button>
+                <button class="btn btn-sm" onclick="browseLocalFolder('setRoot', '选择文件管理根目录')">浏览…</button>
               </div>
             </div>
             <div class="field">
@@ -801,8 +821,12 @@
           <div class="toggles">
             <label class="toggle"><input id="setReadOnly" type="checkbox" /> 只读模式（禁止执行命令与写入/删除）</label>
             <label class="toggle"><input id="setConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
-            <label class="toggle"><input id="setInsecure" type="checkbox" /> 信任自签 TLS 证书</label>
-            <label class="toggle"><input id="setAuditLog" type="checkbox" /> 操作日志落盘保存（重启不丢失）</label>
+            <label class="toggle"><input id="setAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
+            <label class="toggle"><input id="setAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
+            <div class="field" style="width:100%"><label>中继证书 SHA-256 指纹（系统信任的证书留空）</label>
+              <input id="setPin" type="text" autocomplete="off" placeholder="仅填入已通过服务器管理员核对的指纹" />
+            </div>
+            <label class="toggle"><input id="setAuditLog" type="checkbox" /> 操作摘要存入独立审计日志（清空视图后保留）</label>
           </div>
           <div class="audit-path-row">
             <span>审计日志：</span>
@@ -877,7 +901,7 @@
     <section id="tabCtrl" class="container hidden">
       <div class="card ctrl-hero">
         <div class="ctrl-hero-head">
-          <div style="display:flex;align-items:center;gap:10px">
+          <div class="ctrl-hero-left">
             <span class="ctrl-hero-title">连接目标机</span>
             <span id="ctrlBadge" class="badge badge-muted">未连接</span>
             <span id="ctrlPingPill" class="ping-pill hidden"></span>
@@ -913,7 +937,7 @@
           </div>
         </div>
         <div class="ctrl-hero-foot">
-          <div id="ctrlSysInfo" class="ctrl-sys-bar">填入目标机显示的识别码与验证码后点击连接</div>
+          <div id="permissionNote" style="font-size:13px;color:#92400e"></div><div id="ctrlSysInfo" class="ctrl-sys-bar">填入目标机显示的识别码与验证码后点击连接</div>
           <div style="display:flex;gap:10px;align-items:center">
             <button id="btnCtrlConnect" class="btn btn-primary ctrl-action-btn" onclick="ctrlConnect()">连接目标机</button>
             <button id="btnCtrlDisconnect" class="btn btn-danger ctrl-action-btn hidden" onclick="ctrlDisconnect()">断开连接</button>
@@ -967,10 +991,11 @@
             <button id="btnExecCancel" class="btn btn-danger hidden" onclick="cancelExec()">取消</button>
           </div>
           <div class="cmd-hints" style="justify-content:space-between">
-            <label class="toggle" style="font-size:12px;color:var(--muted)"><input id="showMCPEvents" type="checkbox" checked onchange="renderTranscript()" /> 显示 AI MCP 命令记录</label>
+            <label class="toggle" style="font-size:12px;color:var(--muted)"><input id="showMCPEvents" type="checkbox" checked onchange="renderTranscript()" /> 显示 AI MCP 事件摘要</label>
             <div style="display:flex;gap:6px">
               <button class="btn btn-sm" onclick="copyTranscript()">复制输出</button>
-              <button class="btn btn-sm" onclick="clearTranscript()">清空输出</button>
+              <button class="btn btn-sm" onclick="clearTranscript()">清空视图</button>
+              <button class="btn btn-sm" onclick="deleteLocalHistory()">删除本地历史及副本</button>
             </div>
           </div>
           <div id="execOut" class="term-out">
@@ -1008,7 +1033,7 @@
                 <span id="uploadSummaryBadge" class="badge badge-muted">暂无任务</span>
               </div>
               <div class="file-section-actions">
-                <button id="btnClearUploads" class="btn btn-sm hidden" onclick="clearFinishedUploads()">清空已完成</button>
+                <button id="btnClearUploads" class="btn btn-sm hidden" onclick="clearFinishedUploads()">清除结束的任务</button>
                 <label class="btn btn-sm" style="cursor:pointer">
                   上传文件夹
                   <input id="uploadDirInput" type="file" webkitdirectory multiple style="display:none" onchange="handleSelectedFolders(this.files);this.value=''" />
@@ -1038,7 +1063,7 @@
               <button class="btn btn-sm" onclick="fileUp()">↑ 上一级</button>
               <input id="filePath" type="text" placeholder="远程路径（留空为默认目录）" onkeydown="if(event.key==='Enter') loadDir()" />
               <button class="btn btn-sm" onclick="loadDir()">刷新</button>
-              <button class="btn btn-sm" onclick="promptMkdir()">新建文件夹</button>
+              <button class="btn btn-sm" id="btnMkdir" onclick="promptMkdir()">新建文件夹</button>
             </div>
             <div style="overflow-x:auto">
               <table>
@@ -1061,7 +1086,7 @@
               <div class="file-section-actions">
                 <button class="btn btn-sm" onclick="pickDownloadDir()">选择目录…</button>
                 <button class="btn btn-sm" onclick="openDownloadDir()">打开下载目录</button>
-                <button id="btnClearDownloads" class="btn btn-sm hidden" onclick="clearFinishedDownloads()">清空已完成</button>
+                <button id="btnClearDownloads" class="btn btn-sm hidden" onclick="clearFinishedDownloads()">清除结束的任务</button>
               </div>
             </div>
             <div class="audit-path-row" style="margin-top:-2px">
@@ -1095,12 +1120,12 @@
               <div class="ai-head" style="cursor:pointer;user-select:none" onclick="toggleAIBlock('mcpCfgWrap', 'mcpCfgToggleTxt')">
                 <div>
                   <div class="ai-title">客户端配置（stdio）</div>
-                  <div class="ai-sub">直接粘贴命令行或 JSON 配置到 AI 客户端的 MCP 设置中。</div>
+                  <div class="ai-sub">优先复制 JSON 配置。命令适用于 PowerShell，凭据从本机读取。</div>
                 </div>
                 <div class="ai-btns" onclick="event.stopPropagation()">
                   <button class="btn btn-sm" onclick="toggleAIBlock('mcpCfgWrap', 'mcpCfgToggleTxt')"><span id="mcpCfgToggleTxt">展开</span></button>
-                  <button class="btn btn-sm" onclick="copyText(state.mcp_config, '已复制 MCP 配置')">复制配置</button>
-                  <button class="btn btn-sm" onclick="copyText(buildMCPCmd(), '已复制启动命令')">复制命令</button>
+                  <button class="btn btn-sm" onclick="copyText(buildMCPConfig(), '已复制 MCP 配置')">复制 JSON</button>
+                  <button class="btn btn-sm" onclick="copyText(buildMCPCmd(), '已复制启动命令')">复制 PowerShell 命令</button>
                 </div>
               </div>
               <div id="mcpCfgWrap" class="hidden" style="display:flex;flex-direction:column;gap:8px">
@@ -1123,13 +1148,13 @@
             <div class="ai-head" style="cursor:pointer;user-select:none" onclick="toggleAIBlock('aiStripWrap', 'aiStripToggleTxt')">
               <div>
                 <div class="ai-title">交给 AI 配置</div>
-                <div class="ai-sub">首次使用复制以下指令发送给 AI 客户端，由其将 AgentRelay 写入自身的 MCP 配置。</div>
+                <div class="ai-sub"><span id="mcpTarget"></span></div>
               </div>
               <div class="ai-btns" onclick="event.stopPropagation()">
                 <button class="btn btn-sm" onclick="toggleAIBlock('aiStripWrap', 'aiStripToggleTxt')"><span id="aiStripToggleTxt">展开</span></button>
                 <button class="btn btn-sm" onclick="copyText(buildAIPrompt(), '已复制配置指令')">复制指令</button>
-                <button class="btn btn-sm" onclick="copyText(state.mcp_config, '已复制 JSON 配置')">复制配置</button>
-                <button class="btn btn-sm" onclick="copyText(buildMCPCmd(), '已复制命令')">复制命令</button>
+                <button class="btn btn-sm" onclick="copyText(buildMCPConfig(), '已复制 JSON 配置')">复制 JSON</button>
+                <button class="btn btn-sm" onclick="copyText(buildMCPCmd(), '已复制命令')">复制 PowerShell 命令</button>
               </div>
             </div>
             <div id="aiStripWrap" class="hidden">
@@ -1143,10 +1168,11 @@
                   <span>让 AI 接管目标机</span>
                   <span id="aiOccupyBadge" class="badge badge-muted">未连接</span>
                 </div>
-                <div class="ai-sub">自动带入上方填写的识别码与验证码（未填写时保留占位符）；目标机同一时间只允许一个主控连接。</div>
+                <div class="ai-sub">仅本机可用，2 分钟内单次配对。再次生成将撤销上次未使用的授权。</div>
               </div>
               <div class="ai-btns" onclick="event.stopPropagation()">
                 <button class="btn btn-sm" onclick="toggleAIBlock('aiTakeoverWrap', 'aiTakeoverToggleTxt')"><span id="aiTakeoverToggleTxt">展开</span></button>
+                <button class="btn btn-sm" onclick="revokeGrant()">撤销授权</button>
                 <button id="btnCopyAITakeover" class="btn btn-primary btn-sm" onclick="copyAITakeover()">复制接管指令</button>
               </div>
             </div>
@@ -1206,17 +1232,17 @@
           <div class="form-grid">
             <div class="field">
               <label>中继服务器地址</label>
-              <input id="mSetServer" type="text" placeholder="wss://relay.example.com:9443" />
+              <input id="mSetServer" type="text" oninput="relayChanged('mSet')" placeholder="wss://relay.example.com:9443" />
             </div>
             <div class="field">
               <label>私有中继密钥（可选）</label>
               <input id="mSetServerKey" type="text" placeholder="留空表示不启用" />
             </div>
             <div class="field">
-              <label>目录沙盒限制（留空不限制）</label>
+              <label>文件管理根目录（设置后禁止命令执行）</label>
               <div class="input-with-btn">
                 <input id="mSetRoot" type="text" placeholder="例如 C:\workspace" />
-                <button class="btn btn-sm" onclick="browseLocalFolder('mSetRoot', '选择目录沙盒文件夹')">浏览…</button>
+                <button class="btn btn-sm" onclick="browseLocalFolder('mSetRoot', '选择文件管理根目录')">浏览…</button>
               </div>
             </div>
             <div class="field">
@@ -1237,8 +1263,12 @@
           <div class="toggles" style="margin-top:10px">
             <label class="toggle"><input id="mSetReadOnly" type="checkbox" /> 只读模式（禁止执行命令与写入/删除）</label>
             <label class="toggle"><input id="mSetConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
-            <label class="toggle"><input id="mSetInsecure" type="checkbox" /> 信任自签 TLS 证书</label>
-            <label class="toggle"><input id="mSetAuditLog" type="checkbox" /> 操作日志落盘保存</label>
+            <label class="toggle"><input id="mSetAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
+            <label class="toggle"><input id="mSetAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
+            <div class="field" style="width:100%"><label>中继证书 SHA-256 指纹（系统信任的证书留空）</label>
+              <input id="mSetPin" type="text" autocomplete="off" placeholder="仅填入已通过服务器管理员核对的指纹" />
+            </div>
+            <label class="toggle"><input id="mSetAuditLog" type="checkbox" /> 操作摘要存入独立审计日志（清空视图后保留）</label>
           </div>
           <div class="audit-path-row">
             <span>审计日志：</span>
@@ -1342,7 +1372,8 @@
       <div class="modal-foot">
         <span id="editInfo" style="margin-right:auto;font-size:12px;color:var(--muted);align-self:center"></span>
         <button class="btn" onclick="closeEditor()">取消</button>
-        <button class="btn btn-primary" onclick="saveEditor()">保存</button>
+        <button id="editDownload" class="btn hidden" onclick="downloadFile(editingPath, Number(this.dataset.size))">下载完整文件</button>
+        <button id="editSave" class="btn btn-primary" onclick="saveEditor()">保存</button>
       </div>
     </div>
   </div>
@@ -1405,13 +1436,34 @@
           <span>永久删除（跳过回收站，不可恢复）</span>
         </label>
         <div id="delConfirmWrap" class="del-confirm-wrap hidden">
-          <label>请输入 <code id="delExpectedName"></code> 以确认操作：</label>
-          <input id="delConfirmInput" type="text" autocomplete="off" spellcheck="false" placeholder="手动输入上方完整名称" oninput="updateDelModalUI()" onkeydown="if(event.key==='Enter') event.preventDefault()" />
+          <label>请输入 <code id="delExpectedName"></code> <button type="button" class="btn btn-sm" style="padding:2px 8px;font-size:11.5px" onclick="copyDelExpectedName()">复制</button> 以确认操作：</label>
+          <input id="delConfirmInput" type="text" autocomplete="off" spellcheck="false" placeholder="输入或粘贴上方完整名称" oninput="updateDelModalUI()" onkeydown="if(event.key==='Enter') event.preventDefault()" />
         </div>
       </div>
       <div class="modal-foot">
         <button id="btnDelCancel" class="btn" onclick="closeDelModal()">取消</button>
         <button id="btnDelSubmit" class="btn btn-danger" onclick="confirmDelete()" disabled>确认移入回收站</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- UNIFIED IN-APP CONFIRM / PROMPT MODAL -->
+  <div id="appDialogModal" class="modal-bg hidden" style="z-index:80" onclick="if(event.target===this) closeAppDialog(false)">
+    <div class="modal" style="max-width:440px">
+      <div class="modal-head">
+        <span id="appDialogTitle">确认操作</span>
+        <button type="button" class="btn btn-sm" onclick="closeAppDialog(false)">关闭</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+        <div id="appDialogMsg" style="font-size:13.5px;line-height:1.6;color:var(--text);white-space:pre-wrap"></div>
+        <div id="appDialogInputWrap" class="hidden">
+          <input id="appDialogInput" type="text" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter'){event.preventDefault();closeAppDialog(true);}" />
+          <div id="appDialogErr" class="hidden" style="font-size:12px;color:#b91c1c;margin-top:5px"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btnAppDialogCancel" type="button" class="btn" onclick="closeAppDialog(false)">取消</button>
+        <button id="btnAppDialogOk" type="button" class="btn btn-primary" onclick="closeAppDialog(true)">确认</button>
       </div>
     </div>
   </div>
@@ -1440,7 +1492,7 @@
     let settingsLoaded = false;
     let currentDir = '';
     let hasLoadedFiles = false;
-    let editingPath = '';
+    let editingPath = '', editRevision = '', originalText = '', editEol = '', remoteFilesOnly = false, remoteReadOnly = false;
     let pendingDel = null;
 
     // Smart log viewer state
@@ -1458,7 +1510,7 @@
     let lastUploadKey = null;
     let seenDownloadStatus = null;
     let lastDownloadKey = null;
-    let lastMCPEventsKey = '';
+    let lastMCPEventsKey = null;
     let pendingUploadBatch = null;
     let pendingDownloadBatch = null;
     let lastDirEntries = [];
@@ -1510,7 +1562,7 @@
     // Terminal transcript & command history
     const HIST_KEY = 'agentrelay_cmd_history_v1';
     let cmdHistory = [];
-    try { cmdHistory = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { cmdHistory = []; }
+    let hiddenEvents=new Set();
     let histIdx = -1;
     let histDraft = '';
     let execBusy = false;
@@ -1686,7 +1738,55 @@
       navigator.clipboard.writeText(txt).then(() => toast(okMsg || '已复制')).catch(() => toast('复制失败', true));
     }
 
+    function resetSetupTrust() {
+      for (const id of ['setupPin','setupKey']) document.getElementById(id).value='';
+      document.getElementById('setupResult').textContent='';
+    }
+    function updateSetupRole() {
+      const role=document.getElementById('setupRole').value;
+      document.getElementById('setupHint').textContent={
+        control:'保存后进入控制端，本机不会接受远程连接。',
+        assist:'仅本次启动被控，每次连接都需要本机确认。',
+        unattended:'启动被控并在下次打开应用时自动启动。持有配对码的人无需本机确认即可访问文件。'
+      }[role];
+      document.getElementById('setupSubmit').textContent=role==='control'?'保存并进入控制端':role==='assist'?'保存并启动临时协助':'同意免确认并启动';
+    }
+    function connectionProblem(msg) {
+      if (/tls|证书|指纹|x509|certificate/i.test(msg)) return '证书验证失败';
+      if (/confirm|确认|rejected by|denied by/i.test(msg)) return '对方未确认连接';
+      if (/server.key|中继密钥/i.test(msg)) return '中继密钥错误';
+      if (/pair|id |code|device|auth|识别码|验证码|主控/i.test(msg)) return '配对失败';
+      return '中继地址或网络异常';
+    }
+    async function testSetup() {
+      const result=document.getElementById('setupResult');
+      const query=new URLSearchParams({server:document.getElementById('setupServer').value.trim(),pin:document.getElementById('setupPin').value.trim()});
+      result.textContent='正在测试…';
+      try {
+        const res=await api('/api/relay/ping?'+query);
+        if(!res.ok) throw Error(res.error||'连接超时');
+        result.textContent='中继可达 · '+res.latency_ms+' ms（未验证密钥）';
+      } catch(e){result.textContent=connectionProblem(e.message)+' · '+e.message;}
+    }
+    async function saveSetup(event) {
+      event.preventDefault();
+      const role=document.getElementById('setupRole').value;
+      const submit=document.getElementById('setupSubmit');
+      submit.disabled=true;
+      try {
+        const next=await api('/api/agent/settings',{method:'POST',json:{...state.settings,
+          server:document.getElementById('setupServer').value.trim(), tls_pin:document.getElementById('setupPin').value.trim(),
+          server_key:document.getElementById('setupKey').value.trim(),auto_start:role==='unattended',
+          allow_exec:false,require_confirm:role!=='unattended'}});
+        settingsLoaded=false;render(next);resetSetupTrust();
+        if(role==='control') switchTab('ctrl');
+        else render(await api('/api/agent/start',{method:'POST'}));
+      } catch(e){showAlert('err',connectionProblem(e.message),e.message,4500);}
+      finally{submit.disabled=false;}
+    }
+
     function copyPairInfo() {
+      if(!state.agent?.ready)return;
       const a = state.agent;
       copyText(`识别码: ${a.formatted_id || a.device_id}\n验证码: ${a.formatted_code || a.access_code}`, '已复制识别码和验证码');
     }
@@ -1840,6 +1940,98 @@
       return `${scheme}://${auth}${hostPart}${port ? ':' + port : ''}`;
     }
 
+    function relayChanged(prefix) {
+      for (const suffix of ['ServerKey', 'Pin', 'StaticCode']) document.getElementById(prefix + suffix).value = '';
+    }
+
+    function syncPermissions(prefix) {
+      const allow = document.getElementById(prefix + 'AllowExec');
+      allow.disabled = !!document.getElementById(prefix + 'Root').value.trim() || document.getElementById(prefix + 'ReadOnly').checked;
+      if (allow.disabled) allow.checked = false;
+    }
+
+    let appDialogState = null;
+
+    function openAppDialog(opts) {
+      if (appDialogState) closeAppDialog(false);
+      return new Promise(resolve => {
+        const mode = opts.mode || 'confirm';
+        appDialogState = { mode, resolve };
+        document.getElementById('appDialogTitle').textContent = opts.title || (mode === 'prompt' ? '输入内容' : '确认操作');
+        document.getElementById('appDialogTitle').style.color = opts.danger ? '#b91c1c' : '#0f172a';
+        const msgEl = document.getElementById('appDialogMsg');
+        msgEl.textContent = opts.message || '';
+        msgEl.classList.toggle('hidden', !opts.message);
+        const inpWrap = document.getElementById('appDialogInputWrap');
+        const inp = document.getElementById('appDialogInput');
+        const errEl = document.getElementById('appDialogErr');
+        errEl.classList.add('hidden');
+        errEl.textContent = '';
+        if (mode === 'prompt') {
+          inpWrap.classList.remove('hidden');
+          inp.placeholder = opts.placeholder || '';
+          inp.value = opts.defaultValue || '';
+        } else {
+          inpWrap.classList.add('hidden');
+          inp.value = '';
+        }
+        const okBtn = document.getElementById('btnAppDialogOk');
+        okBtn.textContent = opts.okText || '确认';
+        okBtn.className = 'btn ' + (opts.danger ? 'btn-danger' : 'btn-primary');
+        document.getElementById('btnAppDialogCancel').textContent = opts.cancelText || '取消';
+        document.getElementById('appDialogModal').classList.remove('hidden');
+        setTimeout(() => {
+          if (mode === 'prompt') { inp.focus(); inp.select(); }
+          else okBtn.focus();
+        }, 0);
+      });
+    }
+
+    function closeAppDialog(accepted) {
+      const st = appDialogState;
+      if (!st) return;
+      if (accepted && st.mode === 'prompt') {
+        const inp = document.getElementById('appDialogInput');
+        const val = inp.value.trim();
+        if (!val) {
+          const errEl = document.getElementById('appDialogErr');
+          errEl.textContent = '名称不能为空';
+          errEl.classList.remove('hidden');
+          inp.focus();
+          return;
+        }
+        appDialogState = null;
+        document.getElementById('appDialogModal').classList.add('hidden');
+        st.resolve(val);
+        return;
+      }
+      appDialogState = null;
+      document.getElementById('appDialogModal').classList.add('hidden');
+      st.resolve(st.mode === 'prompt' ? null : !!accepted);
+    }
+
+    function appConfirm(opts) { return openAppDialog(Object.assign({ mode: 'confirm' }, opts)); }
+    function appPrompt(opts) { return openAppDialog(Object.assign({ mode: 'prompt' }, opts)); }
+
+    async function verifyHostOption(el) {
+      if (!el.checked) return;
+      el.checked = false;
+      const isAuto = el.id.endsWith('AutoStart');
+      const ok = await appConfirm({
+        title: isAuto ? '确认自动启动被控' : '确认授权完整控制',
+        message: isAuto
+          ? '以后打开应用将自动启动被控并接受配对请求。确认开启？'
+          : '完整控制允许远端以当前系统用户身份运行命令。确认授权？',
+        okText: '确认授权',
+        danger: !isAuto,
+      });
+      if (ok) el.checked = true;
+    }
+
+    for (const prefix of ['set', 'mSet']) {
+      for (const suffix of ['ReadOnly','Root']) document.getElementById(prefix + suffix).addEventListener('input', () => syncPermissions(prefix));
+    }
+
     function openSettingsModal() {
       const s = state.settings || {};
       document.getElementById('mSetServer').value = s.server || '';
@@ -1850,7 +2042,10 @@
       document.getElementById('mSetShell').value = s.shell || 'auto';
       document.getElementById('mSetReadOnly').checked = !!s.read_only;
       document.getElementById('mSetConfirm').checked = !!s.require_confirm;
-      document.getElementById('mSetInsecure').checked = !!s.insecure_tls;
+      document.getElementById('mSetPin').value = s.tls_pin || '';
+      document.getElementById('mSetAllowExec').checked = !!s.allow_exec;
+      document.getElementById('mSetAutoStart').checked = !!s.auto_start;
+      syncPermissions('mSet');
       document.getElementById('mSetAuditLog').checked = state.audit_log_enabled !== false;
       const pm = s.proxy_mode === 'direct' || s.proxy_mode === 'custom' ? s.proxy_mode : 'default';
       document.getElementById('mSetProxyMode').value = pm;
@@ -1879,7 +2074,10 @@
       document.getElementById('setShell').value = s.shell || 'auto';
       document.getElementById('setReadOnly').checked = !!s.read_only;
       document.getElementById('setConfirm').checked = !!s.require_confirm;
-      document.getElementById('setInsecure').checked = !!s.insecure_tls;
+      document.getElementById('setPin').value = s.tls_pin || '';
+      document.getElementById('setAllowExec').checked = !!s.allow_exec;
+      document.getElementById('setAutoStart').checked = !!s.auto_start;
+      syncPermissions('set');
       document.getElementById('setAuditLog').checked = next.audit_log_enabled !== false;
       const pm = s.proxy_mode === 'direct' || s.proxy_mode === 'custom' ? s.proxy_mode : 'default';
       document.getElementById('setProxyMode').value = pm;
@@ -1894,6 +2092,7 @@
     }
 
     async function saveSettingsFromModal() {
+      syncPermissions('mSet');
       const payload = {
         server: document.getElementById('mSetServer').value.trim(),
         server_key: document.getElementById('mSetServerKey').value.trim(),
@@ -1903,7 +2102,9 @@
         shell: document.getElementById('mSetShell').value,
         read_only: document.getElementById('mSetReadOnly').checked,
         require_confirm: document.getElementById('mSetConfirm').checked,
-        insecure_tls: document.getElementById('mSetInsecure').checked,
+        tls_pin: document.getElementById('mSetPin').value.trim(),
+        allow_exec: document.getElementById('mSetAllowExec').checked,
+        auto_start: document.getElementById('mSetAutoStart').checked,
         audit_log: document.getElementById('mSetAuditLog').checked,
         proxy_mode: document.getElementById('mSetProxyMode').value,
         proxy_url: buildProxyURLFromFields('mSetProxyMode', 'mSet'),
@@ -1917,7 +2118,7 @@
         render(next);
         syncInlineSettingsFromState(next);
         closeSettingsModal();
-        toast('设置已保存并应用');
+        toast(state.agent_running ? '设置已保存并应用' : '设置已保存，本机被控未启动');
       } catch (e) { toast(e.message, true); }
     }
 
@@ -1994,6 +2195,9 @@
     }
 
     function render(next) {
+      if(next.agent?.paired && next.agent.paired!==state.agent?.paired) showAlert('ok','已被远程连接',next.agent.paired,3000);
+      const ctrl = document.getElementById('ctrlServer');
+      if (!settingsLoaded || (ctrl.value === state.settings?.server && state.settings?.server !== next.settings?.server)) ctrl.value = next.settings?.server || '';
       state = next;
       const isNative = next.native_mode !== false;
       const wc = document.getElementById('winControls');
@@ -2003,19 +2207,17 @@
       updateWinMaxIcon(!!next.maximized);
       const a = next.agent || {};
       const running = !!next.agent_running;
-      document.getElementById('agentID').textContent = a.formatted_id || '--- --- ---';
-      document.getElementById('agentCode').textContent = a.formatted_code || '---- ----';
+      document.getElementById('agentID').textContent = (a.ready && a.formatted_id) || '--- --- ---';
+      document.getElementById('agentCode').textContent = (a.ready && a.formatted_code) || '---- ----';
 
       const dot = document.getElementById('topDot');
       const status = document.getElementById('topStatus');
       dot.className = 'dot';
       const hasServer = !!(next.settings && next.settings.server);
       document.getElementById('setupBanner').classList.toggle('hidden', hasServer);
-      if (!hasServer && !settingsLoaded) {
-        document.getElementById('settingsPanel').classList.remove('hidden');
-        const txt = document.getElementById('settingsToggleTxt');
-        if (txt) txt.textContent = '收起';
-      }
+      document.getElementById('tabAgent').classList.toggle('initial',!hasServer);
+      for(const b of document.querySelectorAll('.hero button[onclick^="copy"]')) b.disabled=!running||!a.ready;
+      document.getElementById('aTabLog').closest('.card').classList.toggle('hidden',!running && !(a.logs||[]).length && !(next.agent_transfers||[]).length);
 
       if (!running) { status.textContent = hasServer ? '被控已暂停' : '待配置中继'; }
       else if (a.paired) { dot.classList.add('ok'); status.textContent = '远程连接中'; }
@@ -2023,14 +2225,16 @@
       else if (a.last_error) { dot.classList.add('err'); status.textContent = '连接重试中'; }
       else { dot.classList.add('warn'); status.textContent = '连接中...'; }
 
-      const mode = a.read_only ? '只读' : '命令+文件';
+      const mode = a.read_only ? '只读' : a.files_only ? '仅文件管理' : '完整控制';
       const root = a.root_dir ? ` | 目录: ${a.root_dir}` : '';
       renderAgentRelay();
       document.getElementById('agentMeta').textContent =
         `| 权限: ${mode} | Shell: ${a.shell || '-'}${root}`;
 
       document.getElementById('btnToggleAgent').textContent = running ? '暂停被控' : '启动被控';
-      document.getElementById('btnRefreshCode').disabled = !!a.has_static_code;
+      document.getElementById('hostCodeLabel').textContent=a.has_static_code?'固定验证码':'临时验证码';
+      document.getElementById('btnRefreshCode').disabled = !running || !a.ready || !!a.has_static_code;
+      document.getElementById('btnToggleAgent').disabled = !hasServer;
       document.getElementById('btnKick').classList.toggle('hidden', !a.paired);
 
       const pb = document.getElementById('pairedBadge');
@@ -2058,9 +2262,7 @@
         seenAgentLogLen = allRawLogs.length;
         for (const l of fresh) {
           const m = l.message || '';
-          if (m.startsWith('已连接主控端:')) {
-            showAlert('ok', '已被远程连接', m.replace('已连接主控端:', '').trim(), 3000);
-          } else if (m.includes('验证码错误') || m.includes('已锁定')) {
+          if (m.includes('验证码错误') || m.includes('已锁定')) {
             showAlert('err', '被连接验证失败', m.replace(/^\[安全\]\s*/, ''), 0);
           } else if (m.startsWith('确认超时')) {
             showAlert('warn', '连接请求已超时', '已自动拒绝本次远程连接请求', 3200);
@@ -2073,26 +2275,10 @@
       if (txRootEl) txRootEl.textContent = a.root_dir ? `默认传输目录：${a.root_dir}` : '默认传输目录：不限制（当前工作目录）';
 
       if (!settingsLoaded && next.settings) {
+        if (next.settings_warning) showAlert("warn","配置未加载",next.settings_warning,0);
         settingsLoaded = true;
         const s = next.settings;
-        document.getElementById('setServer').value = s.server || '';
-        document.getElementById('setServerKey').value = s.server_key || '';
-        document.getElementById('setRoot').value = s.root_dir || '';
-        document.getElementById('setDownloadDir').value = s.download_dir || '';
-        document.getElementById('setStaticCode').value = s.static_code || '';
-        document.getElementById('setShell').value = s.shell || 'auto';
-        document.getElementById('setReadOnly').checked = !!s.read_only;
-        document.getElementById('setConfirm').checked = !!s.require_confirm;
-        document.getElementById('setInsecure').checked = !!s.insecure_tls;
-        document.getElementById('setAuditLog').checked = next.audit_log_enabled !== false;
-        const pm = s.proxy_mode === 'direct' || s.proxy_mode === 'custom' ? s.proxy_mode : 'default';
-        document.getElementById('setProxyMode').value = pm;
-        applyProxyURLToUI(s.proxy_url || '');
-        onProxyModeChange();
-        document.getElementById('setLocalAddr').value = s.local_addr || '';
-        document.getElementById('setUIPort').value = s.ui_port > 0 ? String(s.ui_port) : '0';
-        const twCtrl = document.getElementById('ctrlTransferWindow');
-        if (twCtrl) twCtrl.value = String(s.transfer_window > 0 ? s.transfer_window : 1);
+        syncInlineSettingsFromState(next);
         if (!document.getElementById('ctrlServer').value) {
           document.getElementById('ctrlServer').value = s.server || '';
         }
@@ -2112,14 +2298,25 @@
       const openLogBtn = document.getElementById('btnOpenLogDir');
       if (openLogBtn) openLogBtn.classList.toggle('hidden', !next.audit_log_path);
 
-      document.getElementById('mcpConfigBox').textContent = next.mcp_config || '';
       refreshAIPrompts();
 
       const cc = next.controller || {};
       const badge = document.getElementById('ctrlBadge');
       document.getElementById('btnCtrlConnect').classList.toggle('hidden', !!cc.connected);
       document.getElementById('btnCtrlDisconnect').classList.toggle('hidden', !cc.connected);
-      document.getElementById('btnExecRun').disabled = !cc.connected || execBusy;
+      remoteReadOnly=!!cc.connected && !!cc.sys_info?.read_only;
+      remoteFilesOnly=remoteReadOnly || (!!cc.connected && !!cc.sys_info?.files_only);
+      const restricted=remoteReadOnly||!cc.connected;
+      for (const id of ['uploadInput','uploadDirInput','btnMkdir']) document.getElementById(id).disabled=restricted;
+      document.getElementById('dropZone').setAttribute('aria-disabled',String(restricted));
+      document.getElementById('permissionNote').textContent=remoteReadOnly?'只读连接 · 可浏览和下载，无法执行命令、上传、修改或删除文件。':remoteFilesOnly?'仅文件管理 · 目标设备未允许执行命令。':'';
+      if(restricted) {
+        document.getElementById('editSave').disabled=true;
+        document.getElementById('editArea').readOnly=true;
+        editRevision='';
+      }
+      document.getElementById('btnExecRun').disabled = !cc.connected || execBusy || remoteFilesOnly;
+      document.getElementById('execCmd').disabled = remoteFilesOnly;
 
       // Disconnect notice banner + instant toast
       const db = document.getElementById('disconnectBanner');
@@ -2156,7 +2353,7 @@
         }
         wasCtrlConnected = false;
         badge.className = 'badge badge-muted';
-        badge.textContent = cc.notice ? '已解除控制' : '未连接';
+        badge.textContent = cc.waiting_confirm ? '等待对方确认' : cc.notice ? '已解除控制' : '未连接';
         if (rHostBadge) {
           rHostBadge.className = 'badge badge-muted';
           rHostBadge.textContent = '未连接';
@@ -2186,6 +2383,11 @@
       el.textContent = label;
     }
 
+    function pingErrorLabel(msg) {
+      if (/timeout|deadline exceeded|超时/i.test(msg)) return '测速超时';
+      if (/tls|证书|指纹|x509|certificate/i.test(msg)) return '证书验证失败';
+      return '连接失败';
+    }
     async function testLatency(where) {
       const pill = document.getElementById(where === 'agent' ? 'agentPingPill' : 'ctrlPingPill');
       const server = where === 'ctrl'
@@ -2193,10 +2395,16 @@
         : ((state.settings && state.settings.server) || '');
       pill.classList.remove('hidden', 'fast', 'mid', 'slow');
       pill.textContent = '测速中...';
+      pill.title = '';
       try {
         const res = await api('/api/relay/ping?server=' + encodeURIComponent(server));
         if (!res.ok) {
-          applyPingPill(pill, 0, '失败: ' + (res.error || '超时'), true);
+          const rawErr = res.error || '超时';
+          const short = pingErrorLabel(rawErr);
+          pill.classList.add('hidden');
+          pill.textContent = '';
+          pill.title = '';
+          showAlert('err', short, rawErr, 4500);
           return;
         }
         let text = `中继 ${res.latency_ms}ms`;
@@ -2210,9 +2418,14 @@
         } else if (res.online_devices !== undefined) {
           text += ` · ${res.online_devices}在线`;
         }
+        pill.title = '';
         applyPingPill(pill, worst, text, false);
       } catch (e) {
-        applyPingPill(pill, 0, '测速失败', true);
+        const msg = e.message || '请求失败';
+        pill.classList.add('hidden');
+        pill.textContent = '';
+        pill.title = '';
+        showAlert('err', '测速失败', msg, 4500);
       }
     }
 
@@ -2262,6 +2475,7 @@
         const res = await api('/api/dialog/pick-folder?title=' + encodeURIComponent(title || '选择文件夹'));
         if (res.path) {
           document.getElementById(inputId).value = res.path;
+          document.getElementById(inputId).dispatchEvent(new Event('input'));
           toast('已选择目录');
         }
       } catch (e) { toast(e.message, true); }
@@ -2397,7 +2611,7 @@
         seenAgentLogLen = 0;
         lastLogKey = null;
         renderLogs(true);
-        toast('已清空日志');
+        toast('已清空视图，磁盘审计日志保留');
       } catch (e) {
         clearedLogCount = allRawLogs.length;
         lastLogKey = null;
@@ -2427,33 +2641,31 @@
     }
 
     // ---- AI handoff prompt builders (Argus-style) ----
+    function selectedRelay() {
+      return document.getElementById('ctrlServer').value.trim() || state.settings?.server || '';
+    }
     function buildMCPArgs() {
-      const s = state.settings || {};
-      const srv = (document.getElementById('ctrlServer').value || s.server || '').trim();
-      const args = ['mcp'];
-      if (srv) args.push('--server', srv);
-      if (s.insecure_tls) args.push('--insecure');
-      if (s.server_key) args.push('--server-key', s.server_key);
-      return args;
+      const value=selectedRelay();
+      let server='';
+      try {
+        const parsed=new URL(value.includes('://')?value:'wss://'+value);
+        if (['ws:','wss:','http:','https:'].includes(parsed.protocol) && !parsed.username && !parsed.password && !parsed.search && !parsed.hash) server=value;
+      } catch {}
+      return ['mcp','--desktop-profile',...(server?['--server',server]:[])];
     }
-
+    function buildMCPConfig() {
+      return JSON.stringify({mcpServers:{agentrelay:{command:state.exe_path || 'AgentRelay.exe',args:buildMCPArgs()}}},null,2);
+    }
     function buildMCPCmd() {
-      const exe = state.exe_path || 'AgentRelay.exe';
-      return `"${exe}" ${buildMCPArgs().join(' ')}`;
+      const quote=value=>"'"+value.replace(/'/g,"''")+"'";
+      return '& '+[state.exe_path || 'AgentRelay.exe',...buildMCPArgs()].map(quote).join(' ');
     }
-
     function buildAIPrompt() {
-      const exe = state.exe_path || 'AgentRelay.exe';
-      const argsStr = buildMCPArgs().join(' ');
-      return `请将 AgentRelay 添加为本机的 MCP 服务器（名称 agentrelay，传输方式 stdio，命令 \`${exe}\`，参数 \`${argsStr}\`），写入当前 AI 客户端的 MCP 配置，并说明如何重新加载使其生效。`;
+      return '请将以下 JSON 作为本机 stdio MCP 服务 agentrelay 的配置，保留参数数组。仅引用本机与中继匹配的桌面凭据。请说明如何重新加载。\n'+buildMCPConfig();
     }
-
-    function buildAITakeoverPrompt() {
-      const rawID = getPairID();
-      const rawCode = getPairCode();
-      const fmtID = rawID.length === 9 ? `${rawID.slice(0,3)} ${rawID.slice(3,6)} ${rawID.slice(6,9)}` : (rawID || '<识别码>');
-      const fmtCode = rawCode.length === 8 ? `${rawCode.slice(0,4)}-${rawCode.slice(4,8)}` : (rawCode || '<验证码>');
-      return `请通过 agentrelay MCP 调用 remote_connect 连接目标机（识别码：${fmtID}，验证码：${fmtCode}），连接后先调用 remote_status 查看目标机信息并等待我的指令。`;
+    function buildAITakeoverPrompt(grant) {
+      if(!grant) return '点击复制时生成授权，2 分钟内仅可配对一次。请保持本机窗口开启。撤销只影响未使用的授权。';
+      return '请通过本机 agentrelay MCP 调用 remote_connect，参数为 '+JSON.stringify({authorization:grant})+'。授权 2 分钟内有效，仅使用一次。连接后调用 remote_status 并等待我的指令。';
     }
 
     function isTargetOccupiedByGUI() {
@@ -2494,43 +2706,38 @@
       try { await navigator.clipboard.writeText(txt); return true; } catch { return false; }
     }
 
+    async function revokeGrant() {
+      try {await api('/api/mcp/revoke',{method:'POST'});toast('已撤销未使用的授权');}
+      catch(e){toast(e.message,true);}
+    }
     async function copyAITakeover() {
-      const prompt = buildAITakeoverPrompt();
-      const occ = isTargetOccupiedByGUI();
-      const autoEl = document.getElementById('aiAutoRelease');
-      const autoRel = !autoEl || autoEl.checked;
-
-      if (occ && autoRel) {
-        if (hasActiveGUIOperation()) {
-          await copySilent(prompt);
-          showAlert('warn', '已复制，但暂未断开连接', '当前有传输或命令正在运行，完成后请先点「断开连接」再发给 AI', 4600);
-          return;
+      const occupied=isTargetOccupiedByGUI();
+      const release=occupied && document.getElementById('aiAutoRelease').checked;
+      if(release && hasActiveGUIOperation()) return toast('有正在进行的操作，完成后再授权',true);
+      const button=document.getElementById('btnCopyAITakeover');
+      button.disabled=true;
+      let created=false;
+      try {
+        const result=await api('/api/mcp/grant',{method:'POST',json:{server:selectedRelay(),id:getPairID(),code:getPairCode()}});
+        created=true;
+        if (!await copySilent(buildAITakeoverPrompt(result.authorization))) throw Error('剪贴板不可用，未释放连接');
+        if(release) {
+          if(hasActiveGUIOperation())throw Error('操作进行中，未释放连接');
+          await api('/api/ctrl/disconnect',{method:'POST'});
         }
-        try {
-          await api('/api/ctrl/disconnect', { method: 'POST' });
-          resetFileBrowser();
-          render(await api('/api/state'));
-          const ok = await copySilent(prompt);
-          showAlert(ok ? 'ok' : 'warn', ok ? '已释放连接并复制接管指令' : '已释放连接（请手动复制指令）', ok ? '直接粘贴发给 AI 即可接管目标机' : '', 3400);
-          return;
-        } catch (e) {
-          await copySilent(prompt);
-          showAlert('err', '自动断开失败，请手动断开', e.message || '', 4000);
-          return;
-        }
-      }
-
-      const ok = await copySilent(prompt);
-      if (!ok) {
-        showAlert('err', '复制失败', '请手动选中下方指令文本复制', 3200);
-      } else if (occ) {
-        showAlert('warn', '已复制接管指令', '本窗口仍占用连接，发给 AI 前请先点「断开连接」', 4200);
-      } else {
-        showAlert('ok', '已复制接管指令', '直接粘贴发给 AI 即可接管目标机', 2400);
-      }
+        showAlert('ok','已复制一次性授权', (occupied&&!release?'请先断开当前连接。':'')+'请在 2 分钟内使用，保持本机窗口开启。',4000);
+      } catch(e) {
+        if(created) await revokeGrant();
+        showAlert('err','未完成接管',e.message,4000);
+      } finally{button.disabled=false;}
     }
 
     function refreshAIPrompts() {
+      state.mcp_config = buildMCPConfig();
+      const srv=buildMCPArgs()[3]||'';
+      const ref=srv && srv.replace(/\/+$/,'')===(state.settings?.server||'').replace(/\/+$/,'') ? '匹配本机桌面配置' : '无匹配凭据，如需密钥请先保存该中继';
+      document.getElementById('mcpTarget').textContent='agentrelay · '+(srv||'未选择中继')+' · '+ref;
+      document.getElementById('mcpConfigBox').textContent = state.mcp_config;
       const p = buildAIPrompt();
       const c = buildMCPCmd();
       const t = buildAITakeoverPrompt();
@@ -2540,7 +2747,7 @@
       const e4 = document.getElementById('aiTakeoverBox');
       if (e1) e1.textContent = p;
       if (e2) e2.textContent = p;
-      if (e3) e3.textContent = c;
+      if (e3) e3.textContent = state.mcp_config+'\n\nPowerShell\n'+c;
       if (e4) e4.textContent = t;
       refreshAIHandoffState();
     }
@@ -2550,13 +2757,17 @@
       catch (e) { toast(e.message, true); }
     }
     async function kickCtrl() {
-      try { render(await api('/api/agent/kick', { method: 'POST' })); toast('已断开主控并刷新验证码'); }
+      try { const res=await api('/api/agent/kick',{method:'POST'});render(res);toast(res.code_rotated?'已断开主控并刷新验证码':'已断开主控，固定验证码仍然有效'); }
       catch (e) { toast(e.message, true); }
     }
     async function toggleAgent() {
       try {
         const path = state.agent_running ? '/api/agent/stop' : '/api/agent/start';
-        render(await api(path, { method: 'POST' }));
+        const next = await api(path, { method: 'POST' });
+        render(next);
+        if (!next.agent_running) {
+          for (const id of ['setAutoStart','mSetAutoStart']) document.getElementById(id).checked = false;
+        }
       } catch (e) { toast(e.message, true); }
     }
     async function sendConfirm(allow) {
@@ -2567,6 +2778,7 @@
       catch (e) { toast(e.message, true); }
     }
     async function saveSettings() {
+      syncPermissions('set');
       const payload = {
         server: document.getElementById('setServer').value.trim(),
         server_key: document.getElementById('setServerKey').value.trim(),
@@ -2576,7 +2788,9 @@
         shell: document.getElementById('setShell').value,
         read_only: document.getElementById('setReadOnly').checked,
         require_confirm: document.getElementById('setConfirm').checked,
-        insecure_tls: document.getElementById('setInsecure').checked,
+        tls_pin: document.getElementById('setPin').value.trim(),
+        allow_exec: document.getElementById('setAllowExec').checked,
+        auto_start: document.getElementById('setAutoStart').checked,
         audit_log: document.getElementById('setAuditLog').checked,
         proxy_mode: document.getElementById('setProxyMode').value,
         proxy_url: buildProxyURLFromUI(),
@@ -2586,7 +2800,7 @@
       };
       try {
         render(await api('/api/agent/settings', { method: 'POST', json: payload }));
-        toast('设置已保存并应用');
+        toast(state.agent_running ? '设置已保存并应用' : '设置已保存，本机被控未启动');
       } catch (e) { toast(e.message, true); }
     }
 
@@ -2611,8 +2825,10 @@
       try {
         const res = await api('/api/ctrl/connect', { method: 'POST', json: { server, id, code } });
         const info = res.sys_info || {};
+        remoteReadOnly = !!info.read_only;
+        remoteFilesOnly = remoteReadOnly || !!info.files_only;
         const el = document.getElementById('ctrlSysInfo');
-        el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${info.read_only ? ' | 只读' : ''}`;
+        el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${info.read_only ? ' | 只读' : info.files_only ? ' | 仅文件管理' : ''}`;
         resetFileBrowser();
         document.getElementById('execCwd').placeholder = info.cwd ? `默认: ${info.cwd}` : '留空使用目标默认目录';
         currentDir = info.cwd || '';
@@ -2622,7 +2838,7 @@
         render(await api('/api/state'));
         document.getElementById('execCmd').focus();
       } catch (e) {
-        showAlert('err', '连接失败', e.message || '无法连接到目标机，请检查识别码和验证码', 0);
+        showAlert('err', connectionProblem(e.message), e.message || '无法连接到目标机，请检查识别码和验证码', 0);
       } finally {
         btn.disabled = false; btn.textContent = '连接目标机';
       }
@@ -2709,7 +2925,7 @@
       if (cmdHistory[cmdHistory.length - 1] !== cmd) {
         cmdHistory.push(cmd);
         if (cmdHistory.length > 50) cmdHistory = cmdHistory.slice(-50);
-        try { localStorage.setItem(HIST_KEY, JSON.stringify(cmdHistory)); } catch {}
+
       }
       histIdx = -1;
       histDraft = '';
@@ -2720,6 +2936,7 @@
       const items = transcript.map((t, idx) => Object.assign({ source: 'manual', manualIdx: idx, ts: t.ts || 0 }, t));
       if (showMCP && Array.isArray(state.mcp_events)) {
         for (const ev of state.mcp_events) {
+          if (hiddenEvents.has(ev.id)) continue;
           const isInfo = ev.kind === 'connect' || ev.kind === 'disconnect';
           const isErr = !isInfo && (ev.exit_code !== 0 || !!ev.timed_out || !!ev.canceled);
           const metaParts = ['AI MCP'];
@@ -2758,12 +2975,16 @@
         : `man:${t.manualIdx != null ? t.manualIdx : 0}:${t.ts || 0}`;
     }
 
+    function stripAnsi(s) {
+      return String(s || '').replace(/\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~])/g, '');
+    }
+
     function renderTranscript() {
       const out = document.getElementById('execOut');
       const items = mergedTranscript();
       updateExecFoldUI();
       if (!items.length) {
-        out.innerHTML = '<div class="term-empty">连接目标机后，在此输入命令运行（也会实时显示 AI MCP 执行的命令记录）...</div>';
+        out.innerHTML = '<div class="term-empty">连接目标机后，在此输入命令运行（也会实时显示 AI MCP 事件摘要）...</div>';
         return;
       }
       window._lastMergedTerm = items;
@@ -2783,7 +3004,7 @@
           const lineCount = rawOut ? rawOut.split(/\r?\n/).length : 0;
           body = `<div class="term-collapsed-hint">${lineCount ? `已折叠（${lineCount} 行输出，点击标题展开）` : '已折叠（无输出）'}</div>`;
         } else {
-          const s = esc(t.stdout || '') + (t.stderr ? `<span class="term-err">${esc(t.stderr)}</span>` : '');
+          const s = esc(stripAnsi(t.stdout || '')) + (t.stderr ? `<span class="term-err">${esc(stripAnsi(t.stderr))}</span>` : '');
           body = `<div class="term-body">${s || '<span style="color:#64748b">(无输出)</span>'}</div>`;
         }
         const meta = (!isFolded && t.meta) ? `<div class="term-meta">${esc(t.meta)}</div>` : '';
@@ -2800,24 +3021,34 @@
     function copyOneTranscript(idx) {
       const t = (window._lastMergedTerm || [])[idx];
       if (!t) return;
-      copyText(`$ ${t.cmd}\n${t.stdout || ''}${t.stderr || ''}`.trimEnd(), '已复制该条输出');
+      copyText(`$ ${t.cmd}\n${stripAnsi(t.stdout || '')}${stripAnsi(t.stderr || '')}`.trimEnd(), '已复制该条输出');
     }
 
     function copyTranscript() {
       const items = window._lastMergedTerm || mergedTranscript();
       if (!items.length) return toast('没有可复制的输出', true);
-      copyText(items.map(t => `${t.source === 'mcp' ? '[AI MCP] ' : ''}$ ${t.cmd}\n${t.stdout || ''}${t.stderr || ''}`).join('\n\n').trimEnd(), '已复制全部输出');
+      copyText(items.map(t => `${t.source === 'mcp' ? '[AI MCP] ' : ''}$ ${t.cmd}\n${stripAnsi(t.stdout || '')}${stripAnsi(t.stderr || '')}`).join('\n\n').trimEnd(), '已复制全部输出');
     }
 
-    async function clearTranscript() {
-      transcript = [];
-      const showMCP = !document.getElementById('showMCPEvents') || document.getElementById('showMCPEvents').checked;
-      if (showMCP && state.mcp_events && state.mcp_events.length) {
-        try { await api('/api/mcp/events/clear', { method: 'POST' }); } catch {}
-        state.mcp_events = [];
-        lastMCPEventsKey = '0|';
-      }
+    function clearTranscript() {
+      transcript=[];hiddenEvents=new Set((state.mcp_events||[]).map(e=>e.id));
       renderTranscript();
+    }
+    async function deleteLocalHistory() {
+      const ok = await appConfirm({
+        title: '删除本机历史',
+        message: '删除本机 MCP 历史及 .old 副本、命令输入历史和当前输出？被控端独立审计日志将保留。',
+        okText: '确认删除',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api('/api/mcp/events/clear',{method:'POST'});
+        localStorage.removeItem(HIST_KEY);
+        cmdHistory=[];histIdx=-1;histDraft='';
+        state.mcp_events=[];lastMCPEventsKey=null;
+        clearTranscript();toast('已删除本机历史，独立审计日志已保留');
+      } catch(e){toast('未能完全删除历史 · '+e.message,true);}
     }
 
     async function cancelExec() {
@@ -2828,6 +3059,7 @@
     }
 
     async function runExec() {
+      if (remoteFilesOnly) return toast('目标机未授权执行命令', true);
       if (!state.controller.connected) return toast('请先连接目标机', true);
       if (execBusy) return;
       const el = document.getElementById('execCmd');
@@ -2871,7 +3103,7 @@
         entry.meta = '执行失败';
       } finally {
         execBusy = false;
-        btnRun.disabled = !state.controller.connected;
+        btnRun.disabled = !state.controller.connected || remoteFilesOnly;
         btnRun.textContent = '运行';
         btnCancel.classList.add('hidden');
         renderTranscript();
@@ -2909,6 +3141,7 @@
           + `<div class="ctx-sep"></div>`
           + `<button class="danger" onclick="ctxAction('delete')">${isMine ? '直接删除（本机上传）…' : '删除文件…'}</button>`;
       }
+      m.querySelector('.danger').disabled=remoteReadOnly;
       m.classList.remove('hidden');
       const rect = m.getBoundingClientRect();
       const x = Math.min(e.clientX, window.innerWidth - rect.width - 10);
@@ -2988,7 +3221,13 @@
     }
 
     async function promptMkdir() {
-      const name = prompt('输入新文件夹名称：');
+      if(remoteReadOnly || !state.controller?.connected) return toast('当前连接不可写',true);
+      const name = await appPrompt({
+        title: '新建文件夹',
+        message: '输入新文件夹名称：',
+        placeholder: '例如 new-folder',
+        okText: '创建',
+      });
       if (!name) return;
       const sep = currentDir.includes('\\') ? '\\' : '/';
       const full = currentDir ? currentDir.replace(/[\\/]+$/, '') + sep + name.trim() : name.trim();
@@ -3010,7 +3249,15 @@
       return os === 'windows';
     }
 
+    function copyDelExpectedName() {
+      const name = document.getElementById('delExpectedName').textContent;
+      if (!name) return;
+      copyText(name, '已复制名称，可直接粘贴');
+      document.getElementById('delConfirmInput').focus();
+    }
+
     function delPath(p, rec, isUploaded) {
+      if(remoteReadOnly || !state.controller?.connected) return toast('当前连接不可写',true);
       if (!state.controller || !state.controller.connected) {
         resetFileBrowser();
         return toast('当前未连接目标机', true);
@@ -3069,6 +3316,7 @@
     }
 
     async function confirmDelete() {
+      if(remoteReadOnly || !state.controller?.connected) return toast('当前连接不可写',true);
       if (!pendingDel) return;
       if (!state.controller || !state.controller.connected) {
         closeDelModal();
@@ -3100,11 +3348,17 @@
 
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
+        if (!document.getElementById('appDialogModal').classList.contains('hidden')) {
+          closeAppDialog(false);
+          return;
+        }
         hideFileCtxMenu();
         if (!document.getElementById('settingsModal').classList.contains('hidden')) closeSettingsModal();
         if (!document.getElementById('delModal').classList.contains('hidden')) closeDelModal();
         if (!document.getElementById('upConfirmModal').classList.contains('hidden')) closeUpConfirm();
         if (!document.getElementById('dlConfirmModal').classList.contains('hidden')) closeDlConfirm();
+        if (!document.getElementById('rdirModal').classList.contains('hidden')) closeRemoteDirPicker();
+        if (!document.getElementById('editModal').classList.contains('hidden')) closeEditor();
       }
     });
 
@@ -3114,19 +3368,42 @@
         if (res.is_binary) return toast('这是二进制文件，请直接点击“下载”', true);
         editingPath = res.path;
         document.getElementById('editTitle').textContent = res.path;
-        document.getElementById('editArea').value = res.content || '';
-        document.getElementById('editInfo').textContent = `总大小: ${fmtSize(res.total_size)}${res.eof ? '' : '（仅加载前 1 MB）'}`;
+        const area = document.getElementById('editArea');
+        const complete = res.eof && !res.offset && res.bytes_read === res.total_size;
+        editRevision = complete && !remoteReadOnly ? res.revision || '' : '';
+        area.readOnly = !editRevision;
+        area.value = res.content || '';
+        originalText = area.value;
+        editEol = /\r\n/.test(res.content) && !/(^|[^\r])\n/.test(res.content) ? '\r\n' : '\n';
+        document.getElementById('editSave').disabled=!editRevision;
+        document.getElementById('editSave').classList.toggle('hidden', !editRevision);
+        const download = document.getElementById('editDownload');
+        download.classList.toggle('hidden', !!editRevision);
+        download.dataset.size = res.total_size;
+        const reason = !complete ? ' · 只读预览，文件未完整加载' : remoteReadOnly ? ' · 只读' : !editRevision ? ' · 只读，请更新被控端后再编辑' : '';
+        document.getElementById('editInfo').textContent = fmtSize(res.total_size) + reason;
         document.getElementById('editModal').classList.remove('hidden');
       } catch (e) { toast(e.message, true); }
     }
-    function closeEditor() { document.getElementById('editModal').classList.add('hidden'); }
+    function closeEditor() {
+      document.getElementById('editModal').classList.add('hidden');
+      editRevision = originalText = '';
+    }
     async function saveEditor() {
+      if (!editRevision || !editingPath) return;
+      const area = document.getElementById('editArea');
+      if (area.value === originalText) return closeEditor();
+      const btn = document.getElementById('editSave');
+      if (btn.disabled) return;
+      btn.disabled = true;
       try {
-        await api('/api/ctrl/write', { method: 'POST', json: { path: editingPath, content: document.getElementById('editArea').value } });
+        const content = area.value.replace(/\n/g, editEol);
+        await api('/api/ctrl/write', { method: 'POST', json: { path: editingPath, content, expected_revision: editRevision } });
         toast('文件已保存');
         closeEditor();
         loadDir(currentDir);
       } catch (e) { toast(e.message, true); }
+      finally { btn.disabled = false; }
     }
 
     function fmtSpeed(bps) {
@@ -3282,12 +3559,30 @@
     }
 
     async function clearFinishedDownloads() {
+      if ((state.downloads||[]).some(t=>t.retryable)) {
+        const ok = await appConfirm({
+          title: '清除下载任务',
+          message: '清除后将丢弃可重试任务及本机断点，确定清除？',
+          okText: '确认清除',
+          danger: true,
+        });
+        if (!ok) return;
+      }
       try {
         await api('/api/ctrl/download/clear', { method: 'POST' });
         lastDownloadKey = null;
       } catch (e) { toast(e.message, true); }
     }
 
+    function eta(task,bytes) {
+      if (!task.speed_bps || task.size<=bytes || !['uploading','downloading'].includes(task.status)) return '';
+      const sec=Math.ceil((task.size-bytes)/task.speed_bps);
+      return ' · 剩余约 '+(sec>=3600?Math.ceil(sec/3600)+' 小时':sec>=60?Math.ceil(sec/60)+' 分钟':sec+' 秒');
+    }
+    async function retryTransfer(id) {
+      try { await api('/api/ctrl/retry',{method:'POST',json:{id}}); }
+      catch(e){toast(e.message,true);}
+    }
     function renderDownloads(items) {
       const list = document.getElementById('downloadList');
       const hint = document.getElementById('downloadEmptyHint');
@@ -3329,7 +3624,7 @@
       }
       clearBtn.classList.toggle('hidden', finishedCnt === 0);
 
-      const key = items.map(d => `${d.id}:${d.status}:${d.received}:${d.size}:${d.speed_bps || 0}:${d.error || ''}`).join('|');
+      const key = items.map(d => `${d.id}:${d.status}:${d.received}:${d.size}:${d.speed_bps || 0}:${d.error || ''}:${d.retryable ? 1 : 0}`).join('|');
       if (key === lastDownloadKey) return;
       lastDownloadKey = key;
 
@@ -3341,7 +3636,7 @@
       }
       if (hint) hint.classList.add('hidden');
       list.classList.remove('hidden');
-      const labels = { downloading: '下载中', queued: '排队中', done: '已完成', canceled: '已取消', error: '失败' };
+      const labels = { downloading: '下载中', queued: '排队中', done: '已校验', canceled: '已取消', error: '失败' };
       list.innerHTML = items.map(d => {
         const pct = d.status === 'done' ? 100 : (d.percent || 0);
         const canCancel = d.status === 'downloading' || d.status === 'queued';
@@ -3351,14 +3646,15 @@
           ? `<span class="err">${esc(d.error || '下载失败')}</span>`
           : (d.status === 'canceled'
             ? `<span>${esc(d.error || '已取消')} · ${fmtSize(d.received || 0)} / ${fmtSize(d.size || 0)}</span>`
-            : `<span>${fmtSize(d.received || 0)} / ${fmtSize(d.size || 0)} · ${pct}%${spdTag}</span>`);
+            : `<span>${fmtSize(d.received || 0)} / ${fmtSize(d.size || 0)} · ${pct}%${spdTag}${eta(d,d.received)}</span>`);
         const metaRight = `<span>${esc(d.finished_at || d.started_at || '')}</span>`;
         const parent = parentOfPath(d.local_path);
         const actBtns = canCancel
           ? `<button class="btn btn-sm btn-danger" onclick="cancelDownload(${jq(d.id)})">取消</button>`
           : `<div style="display:flex;gap:6px;flex-shrink:0">`
+            + (d.retryable ? `<button class="btn btn-sm" onclick="retryTransfer(${jq(d.id)})">重试 / 续传</button>` : '')
             + (d.status === 'done' ? `<button class="btn btn-sm" onclick="openLocalDir(${jq(parent || state.download_dir)})">打开目录</button>` : '')
-            + `<button class="btn btn-sm" title="仅移除本条记录" onclick="removeDownloadRecord(${jq(d.id)})">删除记录</button>`
+            + `<button class="btn btn-sm" title="移除记录并丢弃本机断点" onclick="removeDownloadRecord(${jq(d.id)})">删除记录</button>`
             + `</div>`;
         return `<div class="up-item ${d.status === 'canceled' ? 'canceled' : ''}">
           <div class="up-row-top">
@@ -3441,7 +3737,7 @@
       clearBtn.classList.toggle('hidden', finishedCnt === 0);
 
       const curID = (state.controller && state.controller.target && state.controller.target.device_id) || '';
-      const key = `${curID}|` + items.map(u => `${u.id}:${u.status}:${u.sent}:${u.size}:${u.speed_bps || 0}:${u.error || ''}`).join('|');
+      const key = `${curID}|${remoteReadOnly}|` + items.map(u => `${u.id}:${u.status}:${u.sent}:${u.size}:${u.speed_bps || 0}:${u.error || ''}:${u.retryable ? 1 : 0}`).join('|');
       if (key === lastUploadKey) return;
       lastUploadKey = key;
 
@@ -3451,24 +3747,25 @@
         return;
       }
       list.classList.remove('hidden');
-      const labels = { uploading: '上传中', queued: '排队中', done: '已完成', deleted: '已删远程', canceled: '已取消', error: '失败' };
+      const labels = { uploading: '上传中', queued: '排队中', done: '已校验', deleted: '已删远程', canceled: '已取消', error: '失败' };
       list.innerHTML = items.map(u => {
         const pct = (u.status === 'done' || u.status === 'deleted') ? 100 : (u.percent || 0);
         const canCancel = u.status === 'uploading' || u.status === 'queued';
-        const canDelRemote = u.status === 'done' && state.controller && state.controller.connected && (!u.target_id || !curID || u.target_id === curID);
+        const canDelRemote = !remoteReadOnly && u.status === 'done' && state.controller && state.controller.connected && (!u.target_id || !curID || u.target_id === curID);
         const spd = fmtSpeed(u.speed_bps);
         const spdTag = spd ? ((u.status === 'done' || u.status === 'deleted') ? ` · 均速 ${spd}` : ` · ${spd}`) : '';
         const metaLeft = u.status === 'error'
           ? `<span class="err">${esc(u.error || '上传失败')}</span>`
           : (u.status === 'canceled' || u.status === 'deleted'
             ? `<span>${esc(u.error || labels[u.status])} · ${fmtSize(u.sent || 0)} / ${fmtSize(u.size || 0)}</span>`
-            : `<span>${fmtSize(u.sent || 0)} / ${fmtSize(u.size || 0)} · ${pct}%${spdTag}</span>`);
+            : `<span>${fmtSize(u.sent || 0)} / ${fmtSize(u.size || 0)} · ${pct}%${spdTag}${eta(u,u.sent)}</span>`);
         const metaRight = `<span>${esc(u.finished_at || u.started_at || '')}</span>`;
         const actBtns = canCancel
           ? `<button class="btn btn-sm btn-danger" onclick="cancelUpload(${jq(u.id)})">取消</button>`
           : `<div style="display:flex;gap:6px;flex-shrink:0">`
+            + (u.retryable && !remoteReadOnly ? `<button class="btn btn-sm" onclick="retryTransfer(${jq(u.id)})">重试 / 续传</button>` : '')
             + (canDelRemote ? `<button class="btn btn-sm btn-danger" title="直接从目标机永久删除（不进回收站）" onclick="deleteUploadedRemote(${jq(u.id)})">直接删除</button>` : '')
-            + `<button class="btn btn-sm" title="仅移除本条记录" onclick="removeUploadRecord(${jq(u.id)})">删除记录</button>`
+            + `<button class="btn btn-sm" title="移除记录并丢弃本机断点" onclick="removeUploadRecord(${jq(u.id)})">删除记录</button>`
             + `</div>`;
         return `<div class="up-item ${(u.status === 'canceled' || u.status === 'deleted') ? 'canceled' : ''}">
           <div class="up-row-top">
@@ -3486,6 +3783,7 @@
     }
 
     async function deleteUploadedRemote(id) {
+      if(remoteReadOnly || !state.controller?.connected) return toast('当前连接不可写',true);
       try {
         const res = await api('/api/ctrl/upload/delete', { method: 'POST', json: { id } });
         toast(res.already_gone ? '目标机上已不存在，已更新为已删远程' : '已直接删除目标机上的上传文件（未进回收站）');
@@ -3507,6 +3805,15 @@
     }
 
     async function clearFinishedUploads() {
+      if ((state.uploads||[]).some(t=>t.retryable)) {
+        const ok = await appConfirm({
+          title: '清除上传任务',
+          message: '清除后将丢弃可重试任务及本机断点，确定清除？',
+          okText: '确认清除',
+          danger: true,
+        });
+        if (!ok) return;
+      }
       try {
         await api('/api/ctrl/upload/clear', { method: 'POST' });
         lastUploadKey = null;
@@ -3551,6 +3858,7 @@
     }
 
     async function enqueueUploadItems(items, targetDir) {
+      if(remoteReadOnly || !state.controller?.connected) return toast('当前连接不可写',true);
       if (!items.length) return;
       if (!state.controller || !state.controller.connected) {
         resetFileBrowser();
@@ -3575,6 +3883,7 @@
     }
 
     async function submitUploadBatch(items, folderCount) {
+      if(remoteReadOnly || !state.controller?.connected) return toast('当前连接不可写',true);
       if (!state.controller || !state.controller.connected) {
         resetFileBrowser();
         return toast('请先连接目标机后再上传', true);
@@ -3653,6 +3962,7 @@
     filePanel.addEventListener('dragenter', e => {
       if (!hasFiles(e)) return;
       e.preventDefault();
+      if (remoteReadOnly || !state.controller?.connected) { e.dataTransfer.dropEffect='none'; return; }
       dragDepth++;
       dragTarget.textContent = currentDir || '默认目录';
       dragOverlay.classList.remove('hidden');
@@ -3661,6 +3971,7 @@
     filePanel.addEventListener('dragover', e => {
       if (!hasFiles(e)) return;
       e.preventDefault();
+      if (remoteReadOnly || !state.controller?.connected) { e.dataTransfer.dropEffect='none'; return; }
     });
     filePanel.addEventListener('dragleave', e => {
       if (!hasFiles(e)) return;
@@ -3673,6 +3984,7 @@
     filePanel.addEventListener('drop', async e => {
       if (!hasFiles(e)) return;
       e.preventDefault();
+      if (remoteReadOnly || !state.controller?.connected) { e.dataTransfer.dropEffect='none'; return; }
       dragDepth = 0;
       dragOverlay.classList.add('hidden');
       dz.classList.remove('drag');
@@ -3703,10 +4015,29 @@
     }
 
     // Connect live SSE stream
+    function applyUpdate(message) {
+      if (!message.delta) return render(message);
+      const patches=message.delta;
+      const next={...state,...patches};
+      for(const name of ['uploads','downloads','mcp_events']) {
+        const patch=patches[name];
+        if (!patch) continue;
+        const index=new Map((state[name]||[]).map(x=>[x.id,x]));
+        for (const row of patch.rows) index.set(row.id,row);
+        next[name]=patch.order ? patch.order.map(id=>index.get(id)).filter(Boolean) : [...index.values()];
+      }
+      if (Object.keys(patches).every(k=>k==='uploads'||k==='downloads')) {
+        state=next;
+        if (patches.uploads) renderUploads(next.uploads);
+        if (patches.downloads) renderDownloads(next.downloads);
+        refreshAIHandoffState();
+      } else render(next);
+    }
+
     function connectEvents() {
       const es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
       es.onmessage = ev => {
-        try { render(JSON.parse(ev.data)); } catch {}
+        applyUpdate(JSON.parse(ev.data));
       };
       es.onerror = () => {
         es.close();

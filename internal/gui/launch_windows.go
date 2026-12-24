@@ -29,6 +29,7 @@ var (
 	procSetProcessDPIAware               = user32.NewProc("SetProcessDPIAware")
 	imm32                                = syscall.NewLazyDLL("imm32.dll")
 	procGetModuleHandleW                 = kernel32.NewProc("GetModuleHandleW")
+	procRtlMoveMemory                    = kernel32.NewProc("RtlMoveMemory")
 	procRegisterClassExW                 = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW                  = user32.NewProc("CreateWindowExW")
 	procShowWindow                       = user32.NewProc("ShowWindow")
@@ -222,11 +223,13 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	case wmNcCalcSize:
 		// Remove only the native top caption bar while keeping DWM shadow,
 		// rounded corners, Aero Snap, and left/right/bottom resize borders.
-		if wParam != 0 {
-			p := (*ncCalcSizeParams)(unsafe.Pointer(lParam))
-			origTop := p.rgrc[0].top
+		if wParam != 0 && lParam != 0 {
+			var rect winRect
+			_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&rect)), lParam, unsafe.Sizeof(rect))
+			origTop := rect.top
 			procDefWindowProcW.Call(hwnd, uintptr(message), wParam, lParam)
-			p.rgrc[0].top = origTop
+			_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&rect)), lParam, unsafe.Sizeof(rect))
+			rect.top = origTop
 			if z, _, _ := procIsZoomed.Call(hwnd); z != 0 {
 				pad := int32(8)
 				if procGetSystemMetricsForDpi.Find() == nil && procGetDpiForWindow.Find() == nil {
@@ -240,8 +243,9 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 					b, _, _ := procGetSystemMetrics.Call(smCxPaddedBorder)
 					pad = int32(f + b)
 				}
-				p.rgrc[0].top = origTop + pad
+				rect.top = origTop + pad
 			}
+			_, _, _ = procRtlMoveMemory.Call(lParam, uintptr(unsafe.Pointer(&rect)), unsafe.Sizeof(rect))
 			return 0
 		}
 	case wmAppStartDrag:
@@ -257,7 +261,11 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmGetMinMaxInfo:
-		mmi := (*minMaxInfo)(unsafe.Pointer(lParam))
+		if lParam == 0 {
+			return 0
+		}
+		var mmi minMaxInfo
+		_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&mmi)), lParam, unsafe.Sizeof(mmi))
 		scale := uintptr(96)
 		if procGetDpiForWindow.Find() == nil && hwnd != 0 {
 			if d, _, _ := procGetDpiForWindow.Call(hwnd); d > 0 {
@@ -266,6 +274,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		}
 		mmi.ptMinTrackSize.x = int32(760 * scale / 96)
 		mmi.ptMinTrackSize.y = int32(560 * scale / 96)
+		_, _, _ = procRtlMoveMemory.Call(lParam, uintptr(unsafe.Pointer(&mmi)), unsafe.Sizeof(mmi))
 		return 0
 	case wmClose:
 		winMu.Lock()

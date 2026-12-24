@@ -10,7 +10,11 @@ import (
 )
 
 func TestAllButtonEndpoints(t *testing.T) {
-	t.Setenv("APPDATA", t.TempDir())
+	root := t.TempDir()
+	t.Setenv("APPDATA", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
 	app := New(Options{NoOpen: true, NoAutoExit: true})
 	srv := httptest.NewServer(app.handler())
 	defer srv.Close()
@@ -52,8 +56,8 @@ func TestAllButtonEndpoints(t *testing.T) {
 		want   int
 	}{
 		{"GET", "/api/state", nil, 200},
-		{"POST", "/api/agent/refresh", nil, 200},
-		{"POST", "/api/agent/kick", nil, 200},
+		{"POST", "/api/agent/refresh", nil, 409},
+		{"POST", "/api/agent/kick", nil, 409},
 		{"POST", "/api/agent/logs/clear", nil, 200},
 		{"POST", "/api/agent/confirm", map[string]any{"allow": false}, 200},
 		{"POST", "/api/ctrl/notice/clear", nil, 200},

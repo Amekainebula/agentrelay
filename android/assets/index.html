@@ -133,6 +133,17 @@
     .hidden { display: none !important; }
     .hint { font-size: 12px; color: #cbd5e1; margin-top: 8px; }
     .err { color: #fca5a5; font-size: 12px; margin-top: 6px; }
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(15,23,42,.55); display: flex;
+      align-items: center; justify-content: center; padding: 20px; z-index: 80;
+    }
+    .modal-card {
+      background: #fff; border-radius: 14px; width: 100%; max-width: 360px;
+      overflow: hidden; box-shadow: 0 18px 42px rgba(15,23,42,.32);
+    }
+    .modal-head { padding: 13px 16px; border-bottom: 1px solid #e2e8f0; font-weight: 700; font-size: 14.5px; color: #0f172a; }
+    .modal-body { padding: 14px 16px; font-size: 13.5px; line-height: 1.55; color: #334155; }
+    .modal-foot { padding: 10px 16px; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 8px; }
   </style>
 </head>
 <body>
@@ -244,7 +255,7 @@
           </div>
         </div>
         <div class="field">
-          <label>目录沙盒限制（可选，限制仅允许访问此目录）</label>
+          <label>文件管理根目录（设置后禁止命令执行）</label>
           <div class="dir-row" style="margin:0">
             <input id="rootDir" type="text" placeholder="留空表示不限制" />
             <button class="dir-save" style="background:#f1f5f9;color:#0f172a;border:1px solid var(--border)" onclick="AndroidBridge.pickFolder('rootDir')">选择</button>
@@ -259,15 +270,30 @@
           <input id="staticCode" type="text" autocomplete="off" style="text-transform:uppercase" placeholder="留空每次随机" oninput="formatCodeInput(this)" />
         </div>
         <label class="toggle"><input id="rootMode" type="checkbox" /> Root 模式运行（调用 su，需已授权）</label>
-        <label class="toggle"><input id="insecure" type="checkbox" /> 信任自签 TLS 证书</label>
+        <div class="field">
+          <label>中继证书 SHA-256 指纹（系统信任的证书留空）</label>
+          <input id="tlsPin" type="text" autocomplete="off" placeholder="请通过管理员核对指纹" />
+        </div>
+        <label class="toggle"><input id="allowExec" type="checkbox" /> 完整控制（允许执行系统命令）</label>
         <label class="toggle"><input id="readOnly" type="checkbox" /> 只读模式</label>
         <label class="toggle"><input id="confirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
         <div class="row" style="margin-top:10px">
-          <button class="btn btn-primary" onclick="saveAndApply()">保存并重启</button>
+          <button class="btn btn-primary" onclick="saveAndApply()">保存并应用</button>
         </div>
       </div>
     </div>
   </main>
+
+  <div id="appDialogModal" class="modal-bg hidden" onclick="if(event.target===this) closeAppConfirm(false)">
+    <div class="modal-card">
+      <div id="appDialogTitle" class="modal-head">确认操作</div>
+      <div id="appDialogMsg" class="modal-body"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn" onclick="closeAppConfirm(false)">取消</button>
+        <button id="btnAppDialogOk" type="button" class="btn btn-danger" onclick="closeAppConfirm(true)">确认授权</button>
+      </div>
+    </div>
+  </div>
 
   <div id="alertDock" class="alert-dock" onclick="closeAlert()">
     <div id="alertPill" class="alert-pill ok">
@@ -401,6 +427,7 @@
       if (!path) return;
       const el = document.getElementById(target);
       if (el) el.value = path;
+      if (target === 'rootDir') syncPermissions();
       if (target === 'txDefaultDir') {
         document.getElementById('defaultDir').value = path;
         showAlert('ok', '已选择目录', path + '（点击保存生效）', 2400);
@@ -471,13 +498,13 @@
     }
     function pingRelay() {
       const srv = (document.getElementById('server').value || (cur.settings && cur.settings.server) || '').trim();
-      const ins = document.getElementById('insecure').checked;
+      const pin = document.getElementById('tlsPin').value.trim();
       const btn = document.getElementById('btnPing');
       if (!srv) { showAlert('warn', '未配置中继', '请先展开设置填写中继服务器地址', 2400); return; }
       btn.textContent = '测速中...';
       setTimeout(() => {
         try {
-          const res = JSON.parse(AndroidBridge.pingRelay(srv, ins));
+          const res = JSON.parse(AndroidBridge.pingRelay(srv, pin));
           if (res.ok) {
             btn.textContent = `${res.latency_ms}ms`;
             showAlert('ok', `中继延迟 ${res.latency_ms}ms`, srv, 2200);
@@ -491,16 +518,18 @@
         }
       }, 30);
     }
+    let pendingAction = null;
     function refreshCode() {
+      if (!cur.ready) return;
       if (!cur.running) { showAlert('warn', '被控未启动', '请先点击“启动被控”', 2000); return; }
-      if (cur.settings && cur.settings.static_code) { showAlert('warn', '当前为固定验证码', '清空设置中的固定验证码后才能随机刷新', 2600); return; }
+      if (cur.settings && (cur.settings.has_static_code || cur.settings.static_code)) { showAlert('warn', '当前为固定验证码', '清空设置中的固定验证码后才能随机刷新', 2600); return; }
       AndroidBridge.refreshCode();
-      showAlert('ok', '已刷新验证码', '', 1600);
+      pendingAction = {kick:false, rotations:cur.rotations, time:Date.now()};
     }
     function kickCtrl() {
       if (!cur.paired) { showAlert('warn', '当前无主控连接', '', 1800); return; }
       AndroidBridge.kickCtrl();
-      showAlert('ok', '已断开当前主控', '', 1800);
+      pendingAction = {kick:true, fixed:!!(cur.settings.has_static_code || cur.settings.static_code), rotations:cur.rotations, time:Date.now()};
     }
     function toggleSettings() {
       const el = document.getElementById('settingsBody');
@@ -532,7 +561,6 @@
         btn.textContent = '停止中...';
         AndroidBridge.stopService();
       } else {
-        saveSettingsOnly();
         if (!document.getElementById('server').value.trim()) {
           toggleBusy = false;
           btn.disabled = false;
@@ -540,23 +568,65 @@
           showAlert('warn', '未配置中继', '请先填写中继服务器地址', 2600);
           return;
         }
+        if (!saveSettingsOnly()) { toggleBusy = false; btn.disabled = false; return; }
         btn.textContent = '启动中...';
         AndroidBridge.startService();
       }
       setTimeout(() => { toggleBusy = false; btn.disabled = false; poll(); }, 900);
     }
+    function syncPermissions() {
+      const exec = document.getElementById('allowExec');
+      exec.disabled = !!document.getElementById('rootDir').value.trim() || document.getElementById('readOnly').checked;
+      if (exec.disabled) exec.checked = false;
+    }
+    for (const id of ['readOnly','rootDir']) document.getElementById(id).addEventListener('input', syncPermissions);
+    document.getElementById('server').addEventListener('input', () => {
+      for (const id of ['serverKey','staticCode','tlsPin']) document.getElementById(id).value = '';
+    });
+    let appConfirmResolve = null;
+    function appConfirm(title, message) {
+      if (appConfirmResolve) closeAppConfirm(false);
+      return new Promise(resolve => {
+        appConfirmResolve = resolve;
+        document.getElementById('appDialogTitle').textContent = title;
+        document.getElementById('appDialogMsg').textContent = message;
+        document.getElementById('appDialogModal').classList.remove('hidden');
+      });
+    }
+    function closeAppConfirm(ok) {
+      const r = appConfirmResolve;
+      if (!r) return;
+      appConfirmResolve = null;
+      document.getElementById('appDialogModal').classList.add('hidden');
+      r(!!ok);
+    }
+
+    for (const id of ['rootMode','allowExec']) document.getElementById(id).addEventListener('change', async e => {
+      if (!e.target.checked) return;
+      const el = e.target;
+      el.checked = false;
+      const ok = await appConfirm(
+        id === 'rootMode' ? '确认启用 Root 模式' : '确认授权完整控制',
+        id === 'rootMode' ? '将以 Root 身份运行被控服务，确认授权？' : '允许远程执行系统命令，确认授权？'
+      );
+      if (ok) el.checked = true;
+    });
     function saveSettingsOnly() {
-      AndroidBridge.saveSettings(JSON.stringify({
+      syncPermissions();
+      const ok = AndroidBridge.saveSettings(JSON.stringify({
         server: document.getElementById('server').value.trim(),
         server_key: document.getElementById('serverKey').value.trim(),
         default_dir: document.getElementById('defaultDir').value.trim() || '/sdcard/Download',
         root_dir: document.getElementById('rootDir').value.trim(),
         static_code: document.getElementById('staticCode').value.trim(),
         root_mode: document.getElementById('rootMode').checked,
-        insecure_tls: document.getElementById('insecure').checked,
+        tls_pin: document.getElementById('tlsPin').value.trim(),
+        allow_exec: document.getElementById('allowExec').checked,
         read_only: document.getElementById('readOnly').checked,
         require_confirm: document.getElementById('confirm').checked,
       }));
+      if (!ok) showAlert('warn', '无法保存', '请核对证书指纹，切换中继时先清空旧密钥、指纹和固定码', 3600);
+      return ok;
     }
     function saveAndApply() {
       if (toggleBusy) return;
@@ -564,8 +634,12 @@
         showAlert('warn', '未配置中继', '请先填写中继服务器地址', 2600);
         return;
       }
+      if (!saveSettingsOnly()) return;
+      if (!JSON.parse(AndroidBridge.getState()).running) {
+        showAlert('ok', '设置已保存', '被控服务未启动', 2100);
+        return;
+      }
       toggleBusy = true;
-      saveSettingsOnly();
       AndroidBridge.stopService();
       showAlert('ok', '设置已保存，正在重启服务', '', 2200);
       setTimeout(() => {
@@ -578,7 +652,24 @@
     }
     function poll() {
       try {
-        cur = JSON.parse(AndroidBridge.getState());
+        const prevPaired = cur.paired;
+        cur = JSON.parse(loaded && AndroidBridge.getStatus ? AndroidBridge.getStatus() : AndroidBridge.getState());
+        if(cur.ready && cur.paired && cur.paired!==prevPaired) showAlert('ok', '已被远程连接', cur.paired, 3000);
+        const ready = !!(cur.running && cur.ready);
+        if (!ready) { cur.device_id = cur.access_code = cur.paired = ''; }
+        for (const action of ['copyID','copyCode','refreshCode']) {
+          document.querySelector('[onclick="'+action+'()"]').disabled = !ready || (action==='refreshCode' && !!(cur.settings?.has_static_code || cur.settings?.static_code));
+        }
+        if (pendingAction) {
+          const p = pendingAction;
+          if (ready && (!p.kick || !cur.paired) && (p.fixed || cur.rotations > p.rotations)) {
+            showAlert('ok', p.kick ? '已断开当前主控' : '刷新成功', p.fixed ? '固定验证码仍然有效' : '验证码已刷新', 2400);
+            pendingAction = null;
+          } else if (Date.now() - p.time > 5000) {
+            showAlert('warn', '尚未收到中继确认', '请查看当前状态', 2200);
+            pendingAction = null;
+          }
+        }
         document.getElementById('devID').textContent = cur.device_id || '--- --- ---';
         document.getElementById('devCode').textContent = cur.access_code || '---- ----';
 
@@ -586,8 +677,8 @@
         const st = document.getElementById('statusTxt');
         dot.className = 'dot';
         if (cur.running && cur.paired) { dot.classList.add('ok'); st.textContent = '已连接主控'; }
-        else if (cur.running && cur.device_id) { dot.classList.add('ok'); st.textContent = '已上线'; }
-        else if (cur.running) { st.textContent = '连接中...'; }
+        else if (ready) { dot.classList.add('ok'); st.textContent = '已上线'; }
+        else if (cur.running) { st.textContent = cur.last_error ? '重连中...' : '连接中...'; }
         else if (cur.last_error) { dot.classList.add('err'); st.textContent = '出错'; }
         else { st.textContent = '未启动'; }
 
@@ -622,8 +713,10 @@
           document.getElementById('rootDir').value = cur.settings.root_dir || '';
           document.getElementById('staticCode').value = cur.settings.static_code || '';
           document.getElementById('rootMode').checked = !!cur.settings.root_mode;
-          document.getElementById('insecure').checked = !!cur.settings.insecure_tls;
+          document.getElementById('tlsPin').value = cur.settings.tls_pin || '';
+          document.getElementById('allowExec').checked = !!cur.settings.allow_exec;
           document.getElementById('readOnly').checked = !!cur.settings.read_only;
+          syncPermissions();
           document.getElementById('confirm').checked = !!cur.settings.require_confirm;
           if (cur.settings.server) {
             document.getElementById('settingsBody').classList.add('hidden');
@@ -643,9 +736,7 @@
           seenLogLen = rawLogs.length;
           for (const l of fresh) {
             const m = l.message || '';
-            if (m.startsWith('已连接主控端:')) {
-              showAlert('ok', '已被远程连接', m.replace('已连接主控端:', '').trim(), 3000);
-            } else if (m.includes('验证码错误') || m.includes('已锁定')) {
+            if (m.includes('验证码错误') || m.includes('已锁定')) {
               showAlert('err', '被连接验证失败', m.replace(/^\[安全\]\s*/, ''), 0);
             } else if (m.startsWith('确认超时')) {
               showAlert('warn', '连接请求已超时', '已自动拒绝本次远程连接请求', 3200);

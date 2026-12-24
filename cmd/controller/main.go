@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
 
 	"agentrelay/internal/controller"
+	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
 )
 
@@ -70,28 +70,19 @@ func addConnFlags(fs *flag.FlagSet) *controller.Profile {
 	fs.StringVar(&p.Server, "server", "", "relay server URL")
 	fs.StringVar(&p.DeviceID, "id", "", "target pairing ID")
 	fs.StringVar(&p.AccessCode, "code", "", "target access code")
-	fs.StringVar(&p.ServerKey, "server-key", os.Getenv("AGENTRELAY_SERVER_KEY"), "optional relay shared key")
-	fs.BoolVar(&p.InsecureTLS, "insecure", false, "skip TLS verification")
+	fs.StringVar(&p.ServerKey, "server-key", "", "optional relay shared key")
+	fs.StringVar(&p.TLSPin, "tls-pin", "", "trusted SHA-256 certificate fingerprint")
 	return &p
 }
 
 func mergeProfile(override *controller.Profile) controller.Profile {
-	saved, _ := controller.LoadProfile()
-	p := saved
-	if override.Server != "" {
-		p.Server = override.Server
+	saved, err := controller.LoadProfile()
+	if err != nil {
+		fatalf("无法读取登录配置，请检查系统凭据或使用 logout 清理本机配置: %v", err)
 	}
-	if override.DeviceID != "" {
-		p.DeviceID = override.DeviceID
-	}
-	if override.AccessCode != "" {
-		p.AccessCode = override.AccessCode
-	}
-	if override.ServerKey != "" {
-		p.ServerKey = override.ServerKey
-	}
-	if override.InsecureTLS {
-		p.InsecureTLS = true
+	p := controller.MergeProfile(saved, *override, "")
+	if p.ServerKey == "" {
+		p.ServerKey = netutil.EnvServerKey(p.Server)
 	}
 	return p
 }
@@ -269,30 +260,14 @@ func cmdCat(args []string) {
 func cmdWrite(args []string) {
 	fs := flag.NewFlagSet("write", flag.ExitOnError)
 	ov := addConnFlags(fs)
-	content := fs.String("content", "", "text content to write")
-	fromStdin := fs.Bool("stdin", false, "read content from stdin")
-	appendMode := fs.Bool("append", false, "append instead of overwrite")
-	_ = fs.Parse(args)
-	if fs.NArg() < 1 {
-		fatalf("usage: agentrelay write [flags] <remote_path>")
-	}
-	text := *content
-	if *fromStdin {
-		b, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			fatalf("%v", err)
-		}
-		text = string(b)
+	req, err := controller.ParseWrite(fs, args, os.Stdin)
+	if err != nil {
+		fatalf("%v", err)
 	}
 	c, cancel := connectOnce(ov, 25*time.Second)
 	defer cancel()
 	defer c.Close()
-	resp, err := c.WriteFile(context.Background(), protocol.WriteFileReq{
-		Path:         fs.Arg(0),
-		Content:      text,
-		Append:       *appendMode,
-		MkdirParents: true,
-	})
+	resp, err := c.WriteFile(context.Background(), req)
 	if err != nil {
 		fatalf("%v", err)
 	}
@@ -443,19 +418,19 @@ func printUsage() {
 	fmt.Print(`agentrelay - 配对码远程命令与文件传输工具 (CLI + MCP Server)
 
 用法:
-  agentrelay login  --server wss://HOST:9443 --id "123 456 789" --code ABCD-EFGH [--insecure]
+  agentrelay login  --server wss://HOST:9443 --id "123 456 789" --code ABCD-EFGH [--tls-pin SHA256]
   agentrelay logout
   agentrelay info
   agentrelay exec   [--cwd DIR] [--shell pwsh|powershell|cmd|bash|sh] [--timeout 30] <command>
   agentrelay ls     [remote_path]
   agentrelay stat   <remote_path>
   agentrelay cat    [--offset 0] [--limit 262144] <remote_path>
-  agentrelay write  [--content TEXT | --stdin] [--append] <remote_path>
+  agentrelay write  (--content TEXT | --stdin) [--append] <remote_path>
   agentrelay mkdir  <remote_path>
   agentrelay rm     [-r] <remote_path>
   agentrelay push   <local_path> <remote_path>
   agentrelay pull   <remote_path> <local_path>
   agentrelay shell
-  agentrelay mcp    [--server wss://...] [--id ...] [--code ...] [--insecure]
+  agentrelay mcp    [--server wss://...] [--id ...] [--code ...] [--tls-pin SHA256]
 `)
 }

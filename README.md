@@ -5,7 +5,7 @@
   <p>
     <a href="https://github.com/Amekainebula/agentrelay/releases/latest"><img src="https://img.shields.io/github/v/release/Amekainebula/agentrelay?style=flat-square&color=0ea5e9&label=Release" alt="Release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/Amekainebula/agentrelay?style=flat-square&color=10b981&label=License" alt="License" /></a>
-    <img src="https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22+" />
+    <img src="https://img.shields.io/badge/Go-1.26.4-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26.4" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-334155?style=flat-square" alt="Platform" />
   </p>
   <p>
@@ -29,7 +29,7 @@ Go 编写、单文件、零运行时依赖。无需在目标机配置 OpenSSH、
   - 9 位识别码 + 8 位随机验证码（排除易混淆字符 `0O1Il`）
   - 挑战-响应认证：`HMAC-SHA256(SHA256(id:code), nonce)`，中继服务端**不存储、不传输明文验证码**
   - 防爆破：单设备连续输错 5 次锁定 60 秒 + 单 IP 每分钟限流 15 次
-  - 可选私有中继密钥（`-server-key`）、目录沙盒（`-root`）、只读模式（`-readonly`）、首次连入本机弹窗确认（允许/拒绝）
+  - 可选私有中继密钥（`-server-key`）、文件管理根目录（`-root`，同时禁止执行命令）、只读模式（`-readonly`）、首次连入本机弹窗确认（允许/拒绝）
   - 本机回环 UI API 受每次启动随机生成的 Token 保护
 - **AI Agent 接入 (MCP Server)**：内置标准 JSON-RPC 2.0 stdio MCP Server，提供 12 个工具（`remote_connect`、`remote_exec`、`remote_list_dir`、`remote_read_file`、`remote_write_file`、`remote_upload_file`、`remote_download_file` 等）。
 
@@ -37,7 +37,7 @@ Go 编写、单文件、零运行时依赖。无需在目标机配置 OpenSSH、
 
 ## 快速构建
 
-环境要求：Go 1.22+（无 CGO 依赖）。
+环境要求：Go 1.26.4（无 CGO 依赖）。
 
 ```powershell
 # 1. 编译 Linux 中继服务端（部署到你的 VPS / 云服务器）
@@ -52,9 +52,9 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 > **可选：编译时预置默认中继地址**
 > 可通过 `-ldflags` 注入默认地址：
 > ```powershell
-> go build -trimpath -ldflags="-s -w -H=windowsgui -X agentrelay/internal/gui.DefaultServerURL=wss://relay.example.com:9443 -X agentrelay/internal/gui.DefaultInsecureTLS=false" -o dist/AgentRelay.exe ./cmd/agentrelay
+> go build -trimpath -ldflags="-s -w -H=windowsgui -X agentrelay/internal/gui.DefaultServerURL=wss://relay.example.com:9443" -o dist/AgentRelay.exe ./cmd/agentrelay
 > ```
-> 若使用自签证书，可将 `DefaultInsecureTLS` 设为 `true`。
+> 自签证书请在客户端填写管理员核对过的 SHA-256 证书指纹。旧的 `DefaultInsecureTLS`、`--insecure` 和 `insecure_tls` 不能再关闭校验。
 
 ---
 
@@ -68,7 +68,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
    ./relay-server -addr 127.0.0.1:8080
    ```
 3. 参考 [deploy/Caddyfile.example](deploy/Caddyfile.example) 反向代理到 `127.0.0.1:8080`。
-4. 客户端中继地址填：`wss://relay.example.com`（**无需**勾选“信任自签 TLS 证书”）。
+4. 客户端中继地址填：`wss://relay.example.com`（证书指纹留空）。
 
 ### 方式 B：无域名、直接用 IP + 自签 TLS（快速自用）
 
@@ -81,25 +81,26 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
    ```bash
    PUBLIC_IP=<你的服务器公网IP> AGENTRELAY_SERVER_KEY="你的长随机密钥" bash install-on-aws.sh /tmp/relay-server-linux-amd64
    ```
-3. 检查健康状态：
+3. 脚本会用 OpenSSL 生成并保留 `/opt/agentrelay/relay.crt` 与 `relay.key`，并打印证书指纹和到期日。可在可信服务器终端重新查看：
    ```bash
-   curl -sk https://<你的服务器公网IP>:9443/healthz
+   sudo openssl x509 -in /opt/agentrelay/relay.crt -noout -sha256 -fingerprint -enddate
    ```
-4. 客户端中继地址填：`wss://<你的服务器公网IP>:9443`，并勾选“信任自签 TLS 证书”。
+4. 两端填 `wss://<你的服务器公网IP>:9443` 和核对过的证书指纹。证书更新后需重新核对。直接使用 `-self-signed-ip` 启动的旧服务每次重启都会换证，建议改用固定的 `-tls-cert`、`-tls-key`。更换中继时需为新地址单独配置密钥及指纹。
+
 
 ---
 
 ## 2. 使用图形界面 (`AgentRelay.exe`)
 
 1. 双击 `AgentRelay.exe`，打开独立应用窗口。
-2. 首次使用在 **本机被控 → 安全与连接设置** 中填入你的中继服务器地址（例如 `wss://relay.example.com`），点击 **保存并应用**。
-3. 本机上线后会显示 **9 位识别码** + **8 位临时验证码**。
+2. 在首屏填写中继地址。可选填证书指纹和中继密钥。**测试连接**检查中继可达性和证书，密钥在实际连接时验证。
+3. 默认选择**仅控制其他设备**。临时协助会启动被控并要求本机确认。无人值守会在以后打开应用时启动被控，持有配对码的主控无需本机确认。三种角色默认均未开启命令执行。暂停会取消自动启动。被控就绪后才显示 9 位识别码和验证码。
 4. 在另一台电脑切换到 **远程控制** 标签页，输入识别码与验证码点击 **连接**，即可使用：
    - **命令终端**：远程执行命令、指定 Shell / 工作目录 / 超时
    - **文件管理与传输**：浏览目录、查看/编辑文本、拖拽上传、下载、新建文件夹与删除
    - **MCP 接入配置**：一键复制 JSON 配置
 
-> 如果目标机需要在连接前人工确认，开启“连接需本机确认”，连入时界面顶部会弹出 **允许 / 拒绝** 提示条。
+> 编辑器仅允许保存完整加载的文本。超过 1 MiB 或旧版被控端未返回文件版本时，请下载完整文件。远端内容已改变时请重新打开。
 
 ---
 
@@ -112,13 +113,22 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
   "mcpServers": {
     "agentrelay": {
       "command": "C:\\path\\to\\AgentRelay.exe",
-      "args": ["mcp", "--server", "wss://relay.example.com"]
+      "args": ["mcp", "--desktop-profile", "--server", "wss://relay.example.com"]
     }
   }
 }
 ```
 
-如果中继使用自签证书，在 `args` 中追加 `"--insecure"`；如果设置了私有密钥，追加 `"--server-key", "你的密钥"`。
+`--desktop-profile` 仅供统一版 `AgentRelay.exe` 使用。先在本机保存匹配该中继的密钥和证书指纹。导出的 JSON、PowerShell 命令和提示词共用参数，均不包含密钥。修改配置后重新启动 MCP 客户端。该模式不会自动登录 CLI 上次配对的设备。
+
+在桌面控制端填好目标信息，点击**复制接管指令**。请保持桌面窗口开启，仅将指令发给可信的本机 MCP 客户端。授权绑定中继，2 分钟有效，仅能为一次配对生成验证响应。重新生成或撤销会使未使用的授权失效。已配对会话需要另行断开。若目标要求本机确认，接管仍需确认。
+
+### 记录与传输
+
+- Windows 桌面设置与 CLI 登录配置用当前用户的 DPAPI 保护凭据，Android 使用 Keystore。旧明文设置在成功迁移后改写。非 Windows Go 客户端保存秘密需要可用的系统密钥环与 `secret-tool`。手工编写的 `agent.json`、旧备份、终端命令行和外部 AI 客户端历史不在迁移范围内。
+- MCP 默认只记录事件摘要，终端输入历史仅在当前页面保留。**清空视图**不删除磁盘文件。**删除本地历史及副本**同时删除 MCP 历史和 `.old`，保留被控端独立审计日志。
+- 上传、下载完成前校验大小和 SHA-256。传输按连续进展计时，2 分钟无进展会中止，调用方的主动取消或更短期限仍有效。速度和剩余时间为估算值。
+- 桌面队列中断后，在 30 分钟内重新连接同一中继和设备并点击**重试 / 续传**。MCP 在原进程内重复同一对路径即可。两端应使用支持续传的版本，不能跨进程恢复。源文件变化会停止续传，旧版对端可能需要从头传输。
 
 ---
 
@@ -135,13 +145,15 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 .\AgentRelay.exe exec "whoami"
 .\AgentRelay.exe ls "C:\Users"
 .\AgentRelay.exe cat "C:\temp\notes.txt"
-.\AgentRelay.exe write "C:\temp\hi.txt" --content "hello"
+.\AgentRelay.exe write --content "hello" "C:\temp\hi.txt"
 .\AgentRelay.exe push .\local.zip "C:\temp\local.zip"
 .\AgentRelay.exe pull "C:\temp\local.zip" .\downloaded.zip
 
 # 无界面被控端（适合 Linux / 树莓派 / 已 root 安卓手机）
 .\AgentRelay.exe agent -server wss://relay.example.com -root C:\workspace -readonly
 ```
+
+`write` 选项放在路径前，使用 `--content` 或 `--stdin`，显式清空使用 `--content=`。无界面被控端用 `-files-only` 禁止命令，`-readonly` 同时禁写。未指定这些选项或根目录的无界面被控端仍允许命令。客户端从环境变量读取 `AGENTRELAY_SERVER_KEY` 时必须用 `AGENTRELAY_SERVER` 指定对应地址。
 
 ### Android（ARM64）
 
@@ -151,7 +163,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 chmod +x agentrelay-agent-linux-arm64
 ./agentrelay-agent-linux-arm64 -server wss://relay.example.com:9443
 ```
-> 若中继使用自签证书，追加 `-insecure`；在无 Termux 环境的原生 Android root shell 中，程序会自动回退使用 `/system/bin/sh`。
+> 若中继使用自签证书，追加 `-tls-pin <证书 SHA-256 指纹>`；在无 Termux 环境的原生 Android root shell 中，程序会自动回退使用 `/system/bin/sh`。
 
 ---
 

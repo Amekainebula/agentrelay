@@ -1,18 +1,22 @@
 package controller
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"agentrelay/internal/credentials"
+	"agentrelay/internal/netutil"
 )
 
 // Profile stores default connection details for the host CLI/MCP client.
 type Profile struct {
+	grant          string
 	Server         string `json:"server"`
 	DeviceID       string `json:"device_id"`
 	AccessCode     string `json:"access_code"`
 	ServerKey      string `json:"server_key,omitempty"`
-	InsecureTLS    bool   `json:"insecure_tls,omitempty"`
+	TLSPin         string `json:"tls_pin,omitempty"`
 	ClientName     string `json:"client_name,omitempty"`
 	ProxyMode      string `json:"proxy_mode,omitempty"`
 	ProxyURL       string `json:"proxy_url,omitempty"`
@@ -43,7 +47,7 @@ func LoadProfile() (Profile, error) {
 		return Profile{}, err
 	}
 	var p Profile
-	if err := json.Unmarshal(data, &p); err != nil {
+	if err := credentials.Load(path, data, &p); err != nil {
 		return Profile{}, err
 	}
 	return p, nil
@@ -58,11 +62,7 @@ func SaveProfile(p Profile) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o600)
+	return credentials.Save(path, p)
 }
 
 // ClearProfile deletes the saved profile.
@@ -71,8 +71,34 @@ func ClearProfile() error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return err
+	return credentials.Remove(path)
+}
+
+// ForRelay drops all saved pairing and trust data when the destination changes.
+func (p Profile) ForRelay(server string) Profile {
+	server = strings.TrimSpace(server)
+	if server == "" || netutil.SameRelay(server, p.Server) {
+		return p
 	}
-	return nil
+	return Profile{Server: server, ProxyMode: p.ProxyMode, ProxyURL: p.ProxyURL, LocalAddr: p.LocalAddr, TransferWindow: p.TransferWindow}
+}
+
+func MergeProfile(saved, override Profile, defaultServer string) Profile {
+	if saved.Server == "" && override.Server == "" {
+		override.Server = defaultServer
+	}
+	p := saved.ForRelay(override.Server)
+	if override.DeviceID != "" {
+		p.DeviceID = override.DeviceID
+	}
+	if override.AccessCode != "" {
+		p.AccessCode = override.AccessCode
+	}
+	if override.ServerKey != "" {
+		p.ServerKey = override.ServerKey
+	}
+	if override.TLSPin != "" {
+		p.TLSPin = override.TLSPin
+	}
+	return p
 }

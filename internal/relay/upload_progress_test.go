@@ -47,7 +47,8 @@ func TestUploadProgressAndCancel(t *testing.T) {
 
 	ctrl := controller.New()
 	defer ctrl.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Includes pairing and four transfers. The race detector can add substantial time to base64/JSON encoding.
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	if _, err := ctrl.Connect(ctx, controller.Profile{
 		Server:     wsBase,
@@ -57,6 +58,7 @@ func TestUploadProgressAndCancel(t *testing.T) {
 		t.Fatalf("connect failed: %v", err)
 	}
 
+	ctrl.SetTransferWindow(4)
 	// 1. Progress callback reports monotonic chunks ending at total size (8 x 512 KiB parallel chunks).
 	src := filepath.Join(t.TempDir(), "progress.bin")
 	payload := make([]byte, 4<<20) // 4 MiB = 8 x FastChunkBytes (512 KiB)

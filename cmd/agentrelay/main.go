@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"agentrelay/internal/agent"
 	"agentrelay/internal/controller"
 	"agentrelay/internal/gui"
+	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
 )
 
@@ -80,7 +80,7 @@ func runGUI(args []string) {
 	fs := flag.NewFlagSet("gui", flag.ExitOnError)
 	noOpen := fs.Bool("no-open", false, "do not auto-open app window")
 	noAutoExit := fs.Bool("no-auto-exit", false, "keep running when window closes")
-	addr := fs.String("listen", "127.0.0.1:0", "local UI listen address")
+	addr := fs.String("listen", "", "local UI listen address (overrides saved ui_port)")
 	_ = fs.Parse(args)
 
 	opts := gui.Options{
@@ -99,16 +99,20 @@ func runGUI(args []string) {
 func runHeadlessAgent(args []string) {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
 	server := fs.String("server", gui.DefaultServerURL, "relay server URL")
-	serverKey := fs.String("server-key", os.Getenv("AGENTRELAY_SERVER_KEY"), "optional relay shared key")
+	serverKey := fs.String("server-key", "", "optional relay shared key")
 	deviceID := fs.String("id", "", "optional preferred 9-digit device ID")
 	staticCode := fs.String("code", "", "optional fixed access code")
-	rootDir := fs.String("root", "", "optional sandbox root directory")
+	rootDir := fs.String("root", "", "file root (disables command execution)")
 	readOnly := fs.Bool("readonly", false, "read-only mode")
 	confirm := fs.Bool("confirm", false, "require confirmation on target")
 	shell := fs.String("shell", "auto", "default shell")
-	insecure := fs.Bool("insecure", strings.EqualFold(gui.DefaultInsecureTLS, "true"), "skip TLS verification")
+	pin := fs.String("tls-pin", "", "trusted SHA-256 certificate fingerprint")
+	filesOnly := fs.Bool("files-only", false, "allow file management but disable remote commands")
 	_ = fs.Parse(args)
 
+	if *serverKey == "" {
+		*serverKey = netutil.EnvServerKey(*server)
+	}
 	ag, err := agent.New(agent.Config{
 		ServerURL:      *server,
 		ServerKey:      *serverKey,
@@ -118,7 +122,8 @@ func runHeadlessAgent(args []string) {
 		ReadOnly:       *readOnly,
 		RequireConfirm: *confirm,
 		Shell:          *shell,
-		InsecureTLS:    *insecure,
+		TLSPin:         *pin,
+		FilesOnly:      *filesOnly,
 		NoInteractive:  false,
 	})
 	if err != nil {
@@ -133,34 +138,22 @@ func runHeadlessAgent(args []string) {
 
 func addConnFlags(fs *flag.FlagSet) *controller.Profile {
 	var p controller.Profile
-	fs.StringVar(&p.Server, "server", gui.DefaultServerURL, "relay server URL")
+	fs.StringVar(&p.Server, "server", "", "relay server URL")
 	fs.StringVar(&p.DeviceID, "id", "", "target pairing ID")
 	fs.StringVar(&p.AccessCode, "code", "", "target access code")
-	fs.StringVar(&p.ServerKey, "server-key", os.Getenv("AGENTRELAY_SERVER_KEY"), "optional relay shared key")
-	fs.BoolVar(&p.InsecureTLS, "insecure", strings.EqualFold(gui.DefaultInsecureTLS, "true"), "skip TLS verification")
+	fs.StringVar(&p.ServerKey, "server-key", "", "optional relay shared key")
+	fs.StringVar(&p.TLSPin, "tls-pin", "", "trusted SHA-256 certificate fingerprint")
 	return &p
 }
 
 func mergeProfile(override *controller.Profile) controller.Profile {
-	saved, _ := controller.LoadProfile()
-	p := saved
-	if p.Server == "" {
-		p.Server = gui.DefaultServerURL
+	saved, err := controller.LoadProfile()
+	if err != nil {
+		fatalf("无法读取登录配置，请检查系统凭据或使用 logout 清理本机配置: %v", err)
 	}
-	if override.Server != "" {
-		p.Server = override.Server
-	}
-	if override.DeviceID != "" {
-		p.DeviceID = override.DeviceID
-	}
-	if override.AccessCode != "" {
-		p.AccessCode = override.AccessCode
-	}
-	if override.ServerKey != "" {
-		p.ServerKey = override.ServerKey
-	}
-	if override.InsecureTLS {
-		p.InsecureTLS = true
+	p := controller.MergeProfile(saved, *override, gui.DefaultServerURL)
+	if p.ServerKey == "" {
+		p.ServerKey = netutil.EnvServerKey(p.Server)
 	}
 	return p
 }
@@ -304,25 +297,14 @@ func cmdCat(args []string) {
 func cmdWrite(args []string) {
 	fs := flag.NewFlagSet("write", flag.ExitOnError)
 	ov := addConnFlags(fs)
-	content := fs.String("content", "", "text content")
-	fromStdin := fs.Bool("stdin", false, "read from stdin")
-	appendMode := fs.Bool("append", false, "append")
-	_ = fs.Parse(args)
-	if fs.NArg() < 1 {
-		fatalf("usage: AgentRelay write <remote_path>")
-	}
-	text := *content
-	if *fromStdin {
-		b, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			fatalf("%v", err)
-		}
-		text = string(b)
+	req, err := controller.ParseWrite(fs, args, os.Stdin)
+	if err != nil {
+		fatalf("%v", err)
 	}
 	c, cancel := connectOnce(ov, 25*time.Second)
 	defer cancel()
 	defer c.Close()
-	resp, err := c.WriteFile(context.Background(), protocol.WriteFileReq{Path: fs.Arg(0), Content: text, Append: *appendMode, MkdirParents: true})
+	resp, err := c.WriteFile(context.Background(), req)
 	if err != nil {
 		fatalf("%v", err)
 	}
@@ -400,9 +382,16 @@ func cmdPull(args []string) {
 
 func cmdMCP(args []string) {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	desktop := fs.Bool("desktop-profile", false, "use local desktop credentials for this server only")
 	ov := addConnFlags(fs)
 	_ = fs.Parse(args)
-	srv := controller.NewMCPServer(mergeProfile(ov))
+	var profile controller.Profile
+	if *desktop {
+		profile = gui.DesktopProfile(ov.Server)
+	} else {
+		profile = mergeProfile(ov)
+	}
+	srv := controller.NewMCPServer(profile)
 	if err := srv.Serve(context.Background()); err != nil {
 		fatalf("mcp server error: %v", err)
 	}
@@ -421,7 +410,7 @@ func fatalf(format string, args ...any) {
 func printUsage() {
 	fmt.Print(`AgentRelay - 单文件远程配对控制工具 (GUI + CLI + MCP)
 
-直接双击 AgentRelay.exe 打开图形界面（内置 AWS 中继，无需任何 json 配置文件）。
+直接双击 AgentRelay.exe 打开图形界面。配置中继后，按需点击「启动被控」。
 
 命令行子命令:
   AgentRelay.exe gui | agent | login | logout | info | exec | ls | stat | cat | write | mkdir | rm | push | pull | mcp

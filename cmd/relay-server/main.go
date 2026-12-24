@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -48,6 +49,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("generate self-signed cert: %v", err)
 		}
+		log.Printf("ephemeral certificate SHA-256: %x (changes on restart)", sha256.Sum256(cert.Certificate[0]))
 		httpSrv.TLSConfig = &tls.Config{
 			Certificates: []tls.Certificate{cert},
 			MinVersion:   tls.VersionTLS12,

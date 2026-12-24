@@ -371,7 +371,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		_ = sendErr(conn, "", "internal error generating challenge")
 		return
 	}
-	chPayload, _ := protocol.MarshalPayload(protocol.PairChallengePayload{
+	chPayload, _ := protocol.MarshalPayload(protocol.PairChallengePayload{RequireConfirm: dev.requireConfirm,
 		DeviceID: deviceID,
 		Nonce:    nonce,
 	})

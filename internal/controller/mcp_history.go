@@ -3,6 +3,7 @@ package controller
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,12 +12,10 @@ import (
 
 const (
 	maxMCPHistoryBytes = 1 << 20 // 1 MiB
-	maxMCPStdoutBytes  = 8 << 10 // 8 KiB
-	maxMCPStderrBytes  = 4 << 10 // 4 KiB
 )
 
 // MCPEvent records one command or session event executed via the stdio MCP server
-// so the desktop GUI terminal can display AI-driven commands live.
+// for the desktop event summary. Sensitive fields are discarded before storage.
 type MCPEvent struct {
 	ID         int64  `json:"id"`
 	TS         int64  `json:"ts"`
@@ -26,7 +25,7 @@ type MCPEvent struct {
 	Cmd        string `json:"cmd"`
 	Shell      string `json:"shell,omitempty"`
 	Cwd        string `json:"cwd,omitempty"`
-	ExitCode   int    `json:"exit_code,omitempty"`
+	ExitCode   int    `json:"exit_code"`
 	DurationMs int64  `json:"duration_ms,omitempty"`
 	Stdout     string `json:"stdout,omitempty"`
 	Stderr     string `json:"stderr,omitempty"`
@@ -59,9 +58,7 @@ func AppendMCPEvent(ev MCPEvent) {
 	if ev.Time == "" {
 		ev.Time = now.Format("15:04:05")
 	}
-	ev.Stdout = clipUTF8(ev.Stdout, maxMCPStdoutBytes)
-	ev.Stderr = clipUTF8(ev.Stderr, maxMCPStderrBytes)
-
+	ev = summary(ev)
 	data, err := json.Marshal(ev)
 	if err != nil {
 		return
@@ -103,7 +100,7 @@ func LoadMCPEvents(limit int) []MCPEvent {
 	for sc.Scan() {
 		var ev MCPEvent
 		if err := json.Unmarshal(sc.Bytes(), &ev); err == nil {
-			all = append(all, ev)
+			all = append(all, summary(ev))
 		}
 	}
 	if len(all) > limit {
@@ -120,19 +117,19 @@ func ClearMCPEvents() error {
 	p := MCPHistoryPath()
 	mcpHistMu.Lock()
 	defer mcpHistMu.Unlock()
-	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-		return err
+	var result error
+	for _, file := range []string{p, p + ".old"} {
+		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+			result = errors.Join(result, err)
+		}
 	}
-	return nil
+	return result
 }
 
-func clipUTF8(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && (s[cut]&0xC0) == 0x80 {
-		cut--
-	}
-	return s[:cut] + "\n...(输出已截断)"
+func summary(e MCPEvent) MCPEvent {
+	e.Cmd = map[string]string{"exec": "已执行命令", "connect": "已连接", "disconnect": "已断开"}[e.Kind]
+	e.Stdout, e.Stderr, e.Cwd, e.Target, e.Shell = "", "", "", "", ""
+	// Keep IDs exact in JavaScript, including legacy nanosecond timestamps.
+	e.ID = e.ID & ((1 << 53) - 1)
+	return e
 }

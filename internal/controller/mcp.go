@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
 )
 
@@ -57,7 +58,13 @@ type mcpToolCallParams struct {
 
 // Serve runs the stdio loop until EOF or ctx cancellation.
 func (s *MCPServer) Serve(ctx context.Context) error {
+	return s.ServeStreams(ctx, s.in, s.out)
+}
+
+// ServeStreams handles the same protocol over caller-provided streams.
+func (s *MCPServer) ServeStreams(ctx context.Context, in io.Reader, out io.Writer) error {
 	defer s.client.Close()
+	defer s.client.ForgetTransfers("")
 
 	// Auto-connect if a full profile is pre-configured (best effort).
 	if s.defProfile.Server != "" && s.defProfile.DeviceID != "" && s.defProfile.AccessCode != "" {
@@ -66,9 +73,9 @@ func (s *MCPServer) Serve(ctx context.Context) error {
 		cancel()
 	}
 
-	scanner := bufio.NewScanner(s.in)
+	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	enc := json.NewEncoder(s.out)
+	enc := json.NewEncoder(out)
 
 	for scanner.Scan() {
 		select {
@@ -168,29 +175,38 @@ func (s *MCPServer) callTool(ctx context.Context, name string, raw json.RawMessa
 	switch name {
 	case "remote_connect":
 		var args struct {
-			ID          string `json:"id"`
-			Code        string `json:"code"`
-			Server      string `json:"server"`
-			ServerKey   string `json:"server_key"`
-			InsecureTLS bool   `json:"insecure_tls"`
+			ID             string `json:"id"`
+			Code           string `json:"code"`
+			Server         string `json:"server"`
+			ServerKey      string `json:"server_key"`
+			TLSPin         string `json:"tls_pin"`
+			Authorization  string `json:"authorization"`
+			LegacyInsecure bool   `json:"insecure_tls"`
 		}
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return err.Error(), true
 		}
-		p := s.defProfile
-		if args.Server != "" {
-			p.Server = args.Server
+		if args.LegacyInsecure {
+			return "不再支持跳过 TLS 校验，请设置 tls_pin", true
 		}
-		if args.ServerKey != "" {
-			p.ServerKey = args.ServerKey
-		}
-		if args.InsecureTLS {
-			p.InsecureTLS = true
-		}
+		p := MergeProfile(s.defProfile, Profile{Server: args.Server, ServerKey: args.ServerKey, TLSPin: args.TLSPin}, "")
 		p.DeviceID = args.ID
 		p.AccessCode = args.Code
 		cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		defer cancel()
+		if args.Authorization != "" {
+			if args.ID != "" || args.Code != "" || args.ServerKey != "" || args.TLSPin != "" || !netutil.SameRelay(p.Server, s.defProfile.Server) {
+				return "本机授权只能使用已配置的中继，不能覆盖配对信息或凭据", true
+			}
+			p.grant = args.Authorization
+			id, err := p.redeem(cctx, "")
+			if err != nil {
+				return err.Error(), true
+			}
+			p.DeviceID = id
+		} else if args.ID == "" || args.Code == "" {
+			return "请提供一次性 authorization 或同时提供 id 和 code", true
+		}
 		target, err := s.client.Connect(cctx, p)
 		if err != nil {
 			msg := err.Error()
@@ -364,7 +380,7 @@ func (s *MCPServer) callTool(ctx context.Context, name string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return err.Error(), true
 		}
-		cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		cctx, cancel := context.WithCancel(WithResume(ctx, "mcp"))
 		defer cancel()
 		resp, err := s.client.UploadFile(cctx, args.LocalPath, args.RemotePath)
 		if err != nil {
@@ -380,7 +396,7 @@ func (s *MCPServer) callTool(ctx context.Context, name string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return err.Error(), true
 		}
-		cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		cctx, cancel := context.WithCancel(WithResume(ctx, "mcp"))
 		defer cancel()
 		resp, err := s.client.DownloadFile(cctx, args.RemotePath, args.LocalPath)
 		if err != nil {
@@ -417,14 +433,15 @@ func mcpTools() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "remote_connect",
-			"description": "Connect and pair to a target machine using its pairing ID and access code.",
+			"description": "Connect and pair to a target machine with a single-use local authorization, or both id and code.",
 			"inputSchema": objSchema(map[string]any{
-				"id":           strProp("Target pairing ID, e.g. '482 917 305'"),
-				"code":         strProp("Target temporary access code, e.g. 'K7M9-P4X2'"),
-				"server":       strProp("Optional relay server URL (defaults to configured server)"),
-				"server_key":   strProp("Optional relay shared server key"),
-				"insecure_tls": boolProp("Skip TLS certificate verification (only for self-signed testing)"),
-			}, "id", "code"),
+				"authorization": strProp("Local single-use desktop grant, valid for 2 minutes"),
+				"id":            strProp("Target pairing ID, e.g. '482 917 305'"),
+				"code":          strProp("Target temporary access code, e.g. 'K7M9-P4X2'"),
+				"server":        strProp("Optional relay server URL (defaults to configured server)"),
+				"server_key":    strProp("Optional relay shared server key"),
+				"tls_pin":       strProp("Optional trusted SHA-256 fingerprint of this relay certificate"),
+			}),
 		},
 		{
 			"name":        "remote_disconnect",

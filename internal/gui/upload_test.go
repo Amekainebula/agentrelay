@@ -16,11 +16,11 @@ import (
 
 func TestSanitizeRelUploadPath(t *testing.T) {
 	cases := map[string]string{
-		"":                        "",
-		"dir/sub/file.txt":        "dir/sub/file.txt",
-		`dir\sub\file.txt`:        "dir/sub/file.txt",
-		"../../etc/passwd":        "etc/passwd",
-		"/abs/./a/../b/c.txt":     "abs/a/b/c.txt",
+		"":                    "",
+		"dir/sub/file.txt":    "dir/sub/file.txt",
+		`dir\sub\file.txt`:    "dir/sub/file.txt",
+		"../../etc/passwd":    "etc/passwd",
+		"/abs/./a/../b/c.txt": "abs/a/b/c.txt",
 	}
 	for in, want := range cases {
 		if got := sanitizeRelUploadPath(in); got != want {
@@ -54,8 +54,7 @@ func TestDeleteUploadedFileGuardAndPermanentDelete(t *testing.T) {
 		t.Fatal("agent failed to register")
 	}
 
-	app := New(Options{NoOpen: true, NoAutoExit: true})
-	defer app.ctrlClient.Close()
+	app := testGUI(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

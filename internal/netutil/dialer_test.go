@@ -88,7 +88,7 @@ func TestSOCKS5DialerRoundTrip(t *testing.T) {
 	tr, err := NewHTTPTransport(OutboundOptions{
 		ProxyMode: "custom",
 		ProxyURL:  "socks5://" + proxyLn.Addr().String(),
-	}, false)
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

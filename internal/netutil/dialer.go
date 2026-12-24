@@ -84,13 +84,13 @@ func ConfigureWSDialer(d *websocket.Dialer, opts OutboundOptions) error {
 }
 
 // NewHTTPTransport builds an http.Transport respecting outbound routing and TLS settings.
-func NewHTTPTransport(opts OutboundOptions, insecureTLS bool) (*http.Transport, error) {
+func NewHTTPTransport(opts OutboundOptions, config *tls.Config) (*http.Transport, error) {
 	base, err := makeBaseDialer(opts.LocalAddr)
 	if err != nil {
 		return nil, err
 	}
 	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: insecureTLS},
+		TLSClientConfig: config,
 	}
 	mode := NormalizeProxyMode(opts.ProxyMode)
 	switch mode {

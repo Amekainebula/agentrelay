@@ -34,10 +34,6 @@ public class AgentRelayService extends Service {
     public static final String ACTION_START = "com.agentrelay.app.START";
     public static final String ACTION_STOP = "com.agentrelay.app.STOP";
 
-    private static final Pattern PAT_ID = Pattern.compile("识别码\\s*\\(ID\\)\\s*:\\s*([0-9 ]+)");
-    private static final Pattern PAT_CODE = Pattern.compile("验证码\\s*:\\s*([A-Z0-9-]+)");
-    private static final Pattern PAT_LOG = Pattern.compile("^\\[(\\d\\d:\\d\\d:\\d\\d)\\]\\s*(.*)$");
-    private static final Pattern PAT_CONFIRM = Pattern.compile("\\[确认\\]\\s*主控端\\s*(.+?)\\s*请求连接");
     private static final Pattern PAT_UPLOAD_DONE = Pattern.compile("^UPLOAD DONE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
     private static final Pattern PAT_WRITE = Pattern.compile("^WRITE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
     private static final Pattern PAT_DOWNLOAD = Pattern.compile("^DOWNLOAD START\\s+(.+)$");
@@ -48,6 +44,8 @@ public class AgentRelayService extends Service {
     private static final Object LOCK = new Object();
     private static long sRunGen = 0;
     private static volatile boolean sRunning = false;
+    private static boolean sReady;
+    private static long sRotations;
     private static volatile String sDeviceId = "";
     private static volatile String sAccessCode = "";
     private static volatile String sPaired = "";
@@ -114,13 +112,22 @@ public class AgentRelayService extends Service {
             }
             SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
             final String server = sp.getString("server", "").trim();
-            final String serverKey = sp.getString("server_key", "").trim();
+            final String serverKey, staticCode;
+            try {
+                serverKey = Secrets.get(sp, "server_key").trim();
+                staticCode = Secrets.get(sp, "static_code").trim();
+            } catch (Exception e) {
+                sLastError = "无法解锁凭据，请重新保存设置";
+                stopForeground(true);
+                stopSelf();
+                return;
+            }
             final String rootDir = sp.getString("root_dir", "").trim();
             final String defaultDir = sp.getString("default_dir", DEFAULT_ANDROID_DIR).trim();
-            final String staticCode = sp.getString("static_code", "").trim();
-            final boolean insecure = sp.getBoolean("insecure_tls", false);
+            final String pin = sp.getString("tls_pin", "").trim();
+            final boolean allowExec = sp.getBoolean("allow_exec", false);
             final boolean readOnly = sp.getBoolean("read_only", false);
-            final boolean confirm = sp.getBoolean("require_confirm", false);
+            final boolean confirm = sp.getBoolean("require_confirm", true);
             final boolean rootMode = sp.getBoolean("root_mode", false);
 
             if (server.isEmpty()) {
@@ -133,21 +140,20 @@ public class AgentRelayService extends Service {
             final String binPath = new File(getApplicationInfo().nativeLibraryDir, "libagentrelay.so").getAbsolutePath();
             final List<String> args = new ArrayList<>();
             args.add(binPath);
+            args.add("-no-config");
             args.add("-server");
             args.add(server);
-            if (!serverKey.isEmpty()) {
-                args.add("-server-key");
-                args.add(serverKey);
-            }
+            args.add("-status-json");
+            args.add("-credentials-stdin");
             if (!rootDir.isEmpty()) {
                 args.add("-root");
                 args.add(rootDir);
             }
-            if (!staticCode.isEmpty()) {
-                args.add("-code");
-                args.add(staticCode);
+            if (!pin.isEmpty()) {
+                args.add("-tls-pin");
+                args.add(pin);
             }
-            if (insecure) args.add("-insecure");
+            if (!allowExec) args.add("-files-only");
             if (readOnly) args.add("-readonly");
             if (confirm) args.add("-confirm");
 
@@ -158,6 +164,8 @@ public class AgentRelayService extends Service {
             sStdin = null;
 
             sRunning = true;
+            sReady = false;
+            sRotations = 0;
             sDeviceId = "";
             sAccessCode = "";
             sPaired = "";
@@ -204,6 +212,9 @@ public class AgentRelayService extends Service {
                             terminatePair(bw, p, rootMode);
                             return;
                         }
+                        bw.write(new JSONObject().put("server_key", serverKey).put("static_code", staticCode).toString());
+                        bw.newLine();
+                        bw.flush();
                         sProcess = p;
                         sStdin = bw;
                     }
@@ -213,8 +224,8 @@ public class AgentRelayService extends Service {
                     while ((line = br.readLine()) != null) {
                         synchronized (LOCK) {
                             if (sRunGen != myGen) break;
+                            parseLine(line);
                         }
-                        parseLine(line);
                     }
                     int code = p.waitFor();
                     boolean isCurrent;
@@ -239,6 +250,8 @@ public class AgentRelayService extends Service {
                     synchronized (LOCK) {
                         if (sRunGen == myGen) {
                             sRunning = false;
+                            sReady = false;
+                            sDeviceId = sAccessCode = "";
                             sProcess = null;
                             sStdin = null;
                             sPaired = "";
@@ -259,72 +272,28 @@ public class AgentRelayService extends Service {
     }
 
     private void parseLine(String raw) {
-        String line = raw.trim();
-        if (line.isEmpty()) return;
-
-        Matcher mid = PAT_ID.matcher(line);
-        if (mid.find()) {
-            sDeviceId = mid.group(1).trim();
-            sLastError = "";
-            updateNotification();
-            return;
-        }
-        Matcher mcode = PAT_CODE.matcher(line);
-        if (mcode.find()) {
-            sAccessCode = mcode.group(1).trim();
-            sLastError = "";
-            updateNotification();
-            return;
-        }
-        Matcher mconf = PAT_CONFIRM.matcher(line);
-        if (mconf.find()) {
-            sPendingConfirm = mconf.group(1).trim();
-            appendLog("SAFE", line);
-            return;
-        }
-        Matcher mlog = PAT_LOG.matcher(line);
-        if (mlog.find()) {
-            String ts = mlog.group(1);
-            String msg = mlog.group(2);
-            if (msg.startsWith("已连接主控端:")) {
-                sPaired = msg.replace("已连接主控端:", "").trim();
-                sPendingConfirm = "";
-                sLastError = "";
-                updateNotification();
-            } else if (msg.startsWith("确认超时")) {
-                sPendingConfirm = "";
-            } else if (msg.startsWith("主控端已断开")) {
-                sPaired = "";
-                updateNotification();
-            } else if (msg.startsWith("连接断开:")) {
-                sPaired = "";
-                sLastError = msg;
-                updateNotification("重连中...");
+        try {
+            JSONObject state = new JSONObject(raw);
+            if (!state.has("ready")) return;
+            sReady = state.getBoolean("ready");
+            sRotations = state.optLong("rotations");
+            sDeviceId = sReady ? state.optString("formatted_id") : "";
+            sAccessCode = sReady ? state.optString("formatted_code") : "";
+            sPaired = state.optString("paired");
+            sLastError = state.optString("last_error");
+            JSONObject pending = state.optJSONObject("pending_confirm");
+            sPendingConfirm = pending == null ? "" : pending.optString("client_name") + " (" + pending.optString("remote_addr") + ")";
+            JSONArray logs = state.optJSONArray("logs");
+            if (logs != null) for (int i = 0; i < logs.length(); i++) {
+                JSONObject entry = logs.getJSONObject(i);
+                String msg = entry.optString("message");
+                appendLogAt(entry.optString("time"), entry.optString("kind"), msg);
+                trackTransfer(msg);
             }
-            String kind = classifyLog(msg);
-            appendLogAt(ts, kind, msg);
-            trackTransfer(msg);
-            return;
+            updateNotification();
+        } catch (org.json.JSONException e) {
+            sLastError = "被控进程状态异常，请检查设置";
         }
-        // Surface any unexpected stderr/error lines instead of hiding them silently.
-        if (!line.startsWith("=") && !line.startsWith("-") && !line.startsWith("操作:")
-                && !line.startsWith("AgentRelay") && !line.startsWith("中继服务器")
-                && !line.startsWith("权限模式") && !line.startsWith("目录限制")
-                && !line.startsWith("默认 Shell")) {
-            appendLog("INFO", line);
-        }
-    }
-
-    private static String classifyLog(String msg) {
-        if (msg.startsWith("EXEC ")) return "EXEC";
-        if (msg.startsWith("READ ")) return "READ";
-        if (msg.startsWith("WRITE ")) return "WRITE";
-        if (msg.startsWith("UPLOAD ")) return "UPLOAD";
-        if (msg.startsWith("DOWNLOAD ")) return "DOWNLOAD";
-        if (msg.startsWith("DELETE ")) return "DELETE";
-        if (msg.startsWith("MKDIR ")) return "MKDIR";
-        if (msg.startsWith("[安全]")) return "SAFE";
-        return "INFO";
     }
 
     private static void appendLog(String kind, String msg) {
@@ -356,6 +325,9 @@ public class AgentRelayService extends Service {
             oldProc = sProcess;
             oldIn = sStdin;
             sRunning = false;
+            sReady = false;
+            sDeviceId = "";
+            sAccessCode = "";
             sProcess = null;
             sStdin = null;
             sPaired = "";
@@ -417,12 +389,14 @@ public class AgentRelayService extends Service {
         }).start();
     }
 
-    public static String getStateJson(Context ctx) {
+    public static String getStateJson(Context ctx, boolean includeCredentials) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, MODE_PRIVATE);
         JSONObject out = new JSONObject();
         synchronized (LOCK) {
             try {
                 out.put("running", sRunning);
+                out.put("ready", sReady);
+                out.put("rotations", sRotations);
                 out.put("device_id", sDeviceId);
                 out.put("access_code", sAccessCode);
                 out.put("paired", sPaired);
@@ -453,13 +427,21 @@ public class AgentRelayService extends Service {
 
                 JSONObject st = new JSONObject();
                 st.put("server", sp.getString("server", ""));
-                st.put("server_key", sp.getString("server_key", ""));
+                st.put("has_static_code", sp.contains("static_code_sealed") || !sp.getString("static_code", "").isEmpty());
+                if (includeCredentials) {
+                    try {
+                        st.put("server_key", Secrets.get(sp, "server_key"));
+                        st.put("static_code", Secrets.get(sp, "static_code"));
+                    } catch (Exception e) {
+                        out.put("last_error", "无法解锁凭据，请重新保存设置");
+                    }
+                }
                 st.put("root_dir", sp.getString("root_dir", ""));
                 st.put("default_dir", sp.getString("default_dir", DEFAULT_ANDROID_DIR));
-                st.put("static_code", sp.getString("static_code", ""));
-                st.put("insecure_tls", sp.getBoolean("insecure_tls", false));
+                st.put("tls_pin", sp.getString("tls_pin", ""));
+                st.put("allow_exec", sp.getBoolean("allow_exec", false));
                 st.put("read_only", sp.getBoolean("read_only", false));
-                st.put("require_confirm", sp.getBoolean("require_confirm", false));
+                st.put("require_confirm", sp.getBoolean("require_confirm", true));
                 st.put("root_mode", sp.getBoolean("root_mode", false));
                 out.put("settings", st);
             } catch (Exception ignored) {}
@@ -468,12 +450,8 @@ public class AgentRelayService extends Service {
     }
 
     private void updateNotification() {
-        String text = sDeviceId.isEmpty()
-                ? "正在连接中继..."
-                : "识别码: " + sDeviceId + "  |  验证码: " + sAccessCode;
-        if (!sPaired.isEmpty()) {
-            text = "已连接: " + sPaired;
-        }
+        String text = !sReady ? (sLastError.isEmpty() ? "正在连接中继..." : "重连中...")
+                : !sPaired.isEmpty() ? "已连接主控" : !sPendingConfirm.isEmpty() ? "等待本机确认" : "已上线，等待配对";
         updateNotification(text);
     }
 
@@ -494,6 +472,7 @@ public class AgentRelayService extends Service {
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         b.setContentTitle("AgentRelay")
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentText(text)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentIntent(pi)

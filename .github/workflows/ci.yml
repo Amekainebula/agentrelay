@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet and race tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Cross-platform builds
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/relay-server ./cmd/agent ./cmd/controller ./internal/gui
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./cmd/relay-server ./cmd/agent
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ./cmd/agent
+      - name: Check JS syntax
+        run: |
+          node -e '
+          const fs = require("fs");
+          const vm = require("vm");
+          for (const f of ["internal/gui/ui/index.html", "android/assets/index.html"]) {
+            const html = fs.readFileSync(f, "utf8");
+            const matches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+            if (!matches.length) throw new Error("no script in " + f);
+            for (const [i, m] of matches.entries()) {
+              new vm.Script(m[1], { filename: `${f}#${i}` });
+            }
+          }
+          '
+      - name: Verify README CLI examples
+        run: |
+          grep -q 'write --content "hello"' README.md
+          grep -q 'write --content "hello"' README_EN.md
+          grep -q 'Go 1.26.4' README.md
+          grep -q 'Go 1.26.4' README_EN.md
+          go build -o /tmp/agentrelay ./cmd/agentrelay
+          if /tmp/agentrelay write "hi.txt" --content "hello" 2>/dev/null; then
+            echo "legacy wrong arg order should fail" >&2
+            exit 1
+          fi
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet, race tests, and desktop build
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+          go build -trimpath -ldflags="-s -w -H=windowsgui" -o $env:RUNNER_TEMP\AgentRelay.exe ./cmd/agentrelay
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Compile Android resources and Java sources
+        run: |
+          sdkmanager "platforms;android-31" "build-tools;34.0.0"
+          BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          JAR="$ANDROID_SDK_ROOT/platforms/android-31/android.jar"
+          WORK="$(mktemp -d)"
+          mkdir -p "$WORK/gen" "$WORK/classes"
+          "$BT/aapt2" compile --dir android/res -o "$WORK/compiled.zip"
+          "$BT/aapt2" link -o "$WORK/unsigned.apk" -I "$JAR" --manifest android/AndroidManifest.xml --java "$WORK/gen" -A android/assets "$WORK/compiled.zip" --auto-add-overlay
+          javac -encoding UTF-8 --release 8 -cp "$JAR" -d "$WORK/classes" $(find android/src "$WORK/gen" -name '*.java')

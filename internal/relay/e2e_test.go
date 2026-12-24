@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"fmt"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -86,13 +89,12 @@ func TestEndToEndPairingExecAndFileTransfer(t *testing.T) {
 		t.Fatal("expected sandbox root dir in sysinfo")
 	}
 
-	// Exec (with UTF-8 output)
-	execResp, err := ctrl.Exec(ctx, protocol.ExecReq{Command: `echo agentrelay-ok`})
-	if err != nil {
-		t.Fatalf("exec failed: %v", err)
+	// The file root must disable the shell even for a direct RPC client.
+	if !info.FilesOnly {
+		t.Fatal("rooted host advertised command execution")
 	}
-	if execResp.ExitCode != 0 || !strings.Contains(execResp.Stdout, "agentrelay-ok") {
-		t.Fatalf("unexpected exec resp: %+v", execResp)
+	if _, err := ctrl.Exec(ctx, protocol.ExecReq{Command: "echo agentrelay-ok"}); err == nil || !strings.Contains(err.Error(), "禁止执行") {
+		t.Fatalf("rooted exec: %v", err)
 	}
 
 	// Write / Read / List / Stat / Mkdir
@@ -180,5 +182,62 @@ func TestEndToEndPairingExecAndFileTransfer(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("expected controller disconnect callback when target kicks")
+	}
+}
+
+func TestPinnedTLSAndHostPermissions(t *testing.T) {
+	ts := httptest.NewTLSServer(relay.New(relay.Config{}).Handler())
+	defer ts.Close()
+	pin := fmt.Sprintf("%x", sha256.Sum256(ts.Certificate().Raw))
+	for _, tc := range []struct {
+		name                string
+		filesOnly, readOnly bool
+	}{
+		{"full", false, false}, {"files", true, false}, {"readonly", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			ag, err := agent.New(agent.Config{ServerURL: ts.URL, TLSPin: pin, NoInteractive: true, FilesOnly: tc.filesOnly, ReadOnly: tc.readOnly, ProxyMode: "direct"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ag.SetOutput(io.Discard)
+			defer ag.Stop()
+			go ag.Run(ctx)
+			for i := 0; i < 200 && !ag.Ready(); i++ {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if !ag.Ready() {
+				t.Fatal(ag.Snapshot().LastError)
+			}
+			c := controller.New()
+			defer c.Close()
+			p := controller.Profile{Server: ts.URL, ProxyMode: "direct", DeviceID: ag.DeviceID(), AccessCode: ag.AccessCode(), TLSPin: strings.Repeat("0", 64)}
+			if _, err := c.Connect(ctx, p); err == nil || !strings.Contains(err.Error(), "指纹") {
+				t.Fatalf("wrong pin: %v", err)
+			}
+			p.TLSPin = pin
+			if _, err := c.Connect(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			info, err := c.SysInfo(ctx)
+			if err != nil || info.FilesOnly != (tc.readOnly || tc.filesOnly) || info.ReadOnly != tc.readOnly {
+				t.Fatalf("sysinfo: %+v %v", info, err)
+			}
+			resp, err := c.Exec(ctx, protocol.ExecReq{Command: "echo agentrelay-ok"})
+			if tc.filesOnly || tc.readOnly {
+				if err == nil {
+					t.Fatal("command allowed")
+				}
+			} else if err != nil || resp.ExitCode != 0 || !strings.Contains(resp.Stdout, "agentrelay-ok") {
+				t.Fatalf("full control: %+v %v", resp, err)
+			}
+			path := filepath.Join(t.TempDir(), "edit.txt")
+			_, err = c.WriteFile(ctx, protocol.WriteFileReq{Path: path, Content: "test"})
+			if (err != nil) != tc.readOnly {
+				t.Fatalf("write: %v", err)
+			}
+		})
 	}
 }

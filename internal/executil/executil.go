@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -72,6 +73,7 @@ func Run(ctx context.Context, req protocol.ExecReq, defaultShell, defaultCwd str
 
 	cmd := buildCommand(execCtx, shell, req.Command)
 	cmd.Dir = cwd
+	cmd.Env = envWithoutColor(os.Environ())
 	configureProcGroup(cmd)
 
 	stdout := newLimitedBuffer(maxOut)
@@ -128,10 +130,21 @@ func Run(ctx context.Context, req protocol.ExecReq, defaultShell, defaultCwd str
 	return resp
 }
 
+func envWithoutColor(base []string) []string {
+	out := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		if len(kv) >= 9 && strings.EqualFold(kv[:9], "NO_COLOR=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "NO_COLOR=1")
+}
+
 func buildCommand(ctx context.Context, shell, command string) *exec.Cmd {
 	switch strings.ToLower(shell) {
 	case "powershell", "pwsh":
-		wrapped := "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); " + command
+		wrapped := "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); if (Get-Variable PSStyle -ErrorAction SilentlyContinue) { $PSStyle.OutputRendering = 'PlainText' }; " + command
 		return exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", wrapped)
 	case "cmd":
 		return exec.CommandContext(ctx, "cmd.exe", "/C", "chcp 65001 >nul && "+command)

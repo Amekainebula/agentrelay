@@ -108,8 +108,9 @@ type PairInitPayload struct {
 
 // PairChallengePayload returns a random one-time nonce to the controller.
 type PairChallengePayload struct {
-	DeviceID string `json:"device_id"`
-	Nonce    string `json:"nonce"`
+	RequireConfirm bool   `json:"require_confirm,omitempty"`
+	DeviceID       string `json:"device_id"`
+	Nonce          string `json:"nonce"`
 }
 
 // PairAuthPayload proves possession of the access code without sending it in plaintext.
@@ -152,34 +153,36 @@ type AuthFailedPayload struct {
 
 // RPC action names handled by the target agent.
 const (
-	ActionSysInfo        = "sys_info"
-	ActionExec           = "exec"
-	ActionListDir        = "list_dir"
-	ActionStatFile       = "stat_file"
-	ActionReadFile       = "read_file"
-	ActionWriteFile      = "write_file"
-	ActionMkdir          = "mkdir"
-	ActionDeletePath     = "delete_path"
-	ActionUploadBegin    = "upload_begin"
-	ActionUploadChunk    = "upload_chunk"
-	ActionUploadCommit   = "upload_commit"
-	ActionUploadAbort    = "upload_abort"
-	ActionDownloadBegin  = "download_begin"
-	ActionDownloadChunk  = "download_chunk"
-	ActionDownloadEnd    = "download_end"
+	ActionSysInfo       = "sys_info"
+	ActionExec          = "exec"
+	ActionListDir       = "list_dir"
+	ActionStatFile      = "stat_file"
+	ActionReadFile      = "read_file"
+	ActionEditFile      = "edit_file" // Older agents must reject conditional saves rather than overwrite.
+	ActionWriteFile     = "write_file"
+	ActionMkdir         = "mkdir"
+	ActionDeletePath    = "delete_path"
+	ActionUploadBegin   = "upload_begin"
+	ActionUploadChunk   = "upload_chunk"
+	ActionUploadCommit  = "upload_commit"
+	ActionUploadAbort   = "upload_abort"
+	ActionDownloadBegin = "download_begin"
+	ActionDownloadChunk = "download_chunk"
+	ActionDownloadEnd   = "download_end"
 )
 
 // SysInfoResp describes the target machine environment.
 type SysInfoResp struct {
-	Hostname string `json:"hostname"`
-	OS       string `json:"os"`
-	Arch     string `json:"arch"`
-	Username string `json:"username"`
-	HomeDir  string `json:"home_dir"`
-	Cwd      string `json:"cwd"`
-	Shell    string `json:"shell"`
-	RootDir  string `json:"root_dir,omitempty"`
-	ReadOnly bool   `json:"read_only"`
+	FilesOnly bool   `json:"files_only"`
+	Hostname  string `json:"hostname"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	Username  string `json:"username"`
+	HomeDir   string `json:"home_dir"`
+	Cwd       string `json:"cwd"`
+	Shell     string `json:"shell"`
+	RootDir   string `json:"root_dir,omitempty"`
+	ReadOnly  bool   `json:"read_only"`
 }
 
 // ExecReq requests remote command execution.
@@ -249,6 +252,7 @@ type ReadFileReq struct {
 
 // ReadFileResp returns text/binary content of a remote file slice.
 type ReadFileResp struct {
+	Revision  string `json:"revision,omitempty"` // only complete text reads are editable
 	Path      string `json:"path"`
 	Content   string `json:"content"`
 	IsBinary  bool   `json:"is_binary,omitempty"`
@@ -260,10 +264,11 @@ type ReadFileResp struct {
 
 // WriteFileReq writes or appends UTF-8 text to a remote file.
 type WriteFileReq struct {
-	Path         string `json:"path"`
-	Content      string `json:"content"`
-	Append       bool   `json:"append,omitempty"`
-	MkdirParents bool   `json:"mkdir_parents,omitempty"`
+	ExpectedRevision string `json:"expected_revision,omitempty"`
+	Path             string `json:"path"`
+	Content          string `json:"content"`
+	Append           bool   `json:"append,omitempty"`
+	MkdirParents     bool   `json:"mkdir_parents,omitempty"`
 }
 
 // WriteFileResp confirms bytes written.
@@ -298,6 +303,8 @@ type DeleteResp struct {
 
 // UploadBeginReq initializes a chunked file upload to the target.
 type UploadBeginReq struct {
+	ResumeID     string `json:"resume_id,omitempty"`
+	Resumable    bool   `json:"resumable,omitempty"`
 	Path         string `json:"path"`
 	Size         int64  `json:"size"`
 	SHA256       string `json:"sha256,omitempty"`
@@ -306,6 +313,8 @@ type UploadBeginReq struct {
 
 // UploadBeginResp returns the upload transfer ID.
 type UploadBeginResp struct {
+	Offset     int64  `json:"offset,omitempty"`
+	Resumable  bool   `json:"resumable,omitempty"`
 	TransferID string `json:"transfer_id"`
 	Path       string `json:"path"`
 	ChunkSize  int    `json:"chunk_size"`
@@ -345,11 +354,13 @@ type UploadAbortReq struct {
 
 // DownloadBeginReq starts a chunked file download from the target.
 type DownloadBeginReq struct {
-	Path string `json:"path"`
+	WantDigest bool   `json:"want_digest,omitempty"`
+	Path       string `json:"path"`
 }
 
 // DownloadBeginResp returns download metadata.
 type DownloadBeginResp struct {
+	SHA256     string `json:"sha256,omitempty"`
 	TransferID string `json:"transfer_id"`
 	Path       string `json:"path"`
 	Size       int64  `json:"size"`

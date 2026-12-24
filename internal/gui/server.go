@@ -20,6 +20,7 @@ import (
 
 	"agentrelay/internal/agent"
 	"agentrelay/internal/controller"
+	"agentrelay/internal/credentials"
 	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
 )
@@ -31,18 +32,17 @@ var embeddedFS embed.FS
 // -ldflags "-X agentrelay/internal/gui.DefaultServerURL=wss://your-relay.example.com:9443"
 var DefaultServerURL = ""
 
-// DefaultInsecureTLS can be set to "true" at build time for private self-signed relays.
-var DefaultInsecureTLS = "false"
-
 // Settings stores user-editable preferences in %APPDATA%\AgentRelay\settings.json.
 type Settings struct {
 	Server         string `json:"server"`
 	ServerKey      string `json:"server_key,omitempty"`
-	InsecureTLS    bool   `json:"insecure_tls"`
+	TLSPin         string `json:"tls_pin,omitempty"`
+	AutoStart      bool   `json:"auto_start"`
+	AllowExec      bool   `json:"allow_exec"`
 	RootDir        string `json:"root_dir,omitempty"`
 	StaticCode     string `json:"static_code,omitempty"`
 	ReadOnly       bool   `json:"read_only,omitempty"`
-	RequireConfirm bool   `json:"require_confirm,omitempty"`
+	RequireConfirm bool   `json:"require_confirm"`
 	Shell          string `json:"shell,omitempty"`
 	KeepBackground bool   `json:"keep_background,omitempty"`
 	AuditLog       *bool  `json:"audit_log,omitempty"`
@@ -52,6 +52,30 @@ type Settings struct {
 	LocalAddr      string `json:"local_addr,omitempty"`
 	TransferWindow int    `json:"transfer_window,omitempty"`
 	UIPort         int    `json:"ui_port,omitempty"`
+}
+
+func DesktopProfile(server string) controller.Profile {
+	if strings.TrimSpace(server) == "" {
+		return controller.Profile{}
+	}
+	s, err := readSettings()
+	if err != nil {
+		return controller.Profile{}
+	}
+	return s.profileFor(server)
+}
+
+func (s Settings) profileFor(server string) controller.Profile {
+	profile := controller.Profile{
+		Server:         s.Server,
+		ServerKey:      s.ServerKey,
+		TLSPin:         s.TLSPin,
+		ProxyMode:      s.ProxyMode,
+		ProxyURL:       s.ProxyURL,
+		LocalAddr:      s.LocalAddr,
+		TransferWindow: s.effectiveWindow(),
+	}
+	return profile.ForRelay(server)
 }
 
 func (s Settings) effectiveWindow() int {
@@ -107,7 +131,7 @@ func defaultSettings() Settings {
 	auditOn := true
 	return Settings{
 		Server:         DefaultServerURL,
-		InsecureTLS:    strings.EqualFold(DefaultInsecureTLS, "true"),
+		RequireConfirm: true,
 		Shell:          "auto",
 		KeepBackground: false,
 		AuditLog:       &auditOn,
@@ -124,13 +148,20 @@ func settingsPath() string {
 }
 
 func loadSettings() Settings {
+	s, _ := readSettings()
+	return s
+}
+func readSettings() (Settings, error) {
 	s := defaultSettings()
 	data, err := os.ReadFile(settingsPath())
 	if err != nil {
-		return s
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		return defaultSettings(), err
 	}
-	if err := json.Unmarshal(data, &s); err != nil {
-		return defaultSettings()
+	if err := credentials.Load(settingsPath(), data, &s); err != nil {
+		return defaultSettings(), err
 	}
 	if strings.TrimSpace(s.Server) == "" {
 		s.Server = DefaultServerURL
@@ -138,7 +169,7 @@ func loadSettings() Settings {
 	if strings.TrimSpace(s.Shell) == "" {
 		s.Shell = "auto"
 	}
-	return s
+	return s, nil
 }
 
 func saveSettings(s Settings) error {
@@ -146,11 +177,7 @@ func saveSettings(s Settings) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(p, data, 0o600)
+	return credentials.Save(p, s)
 }
 
 // DisconnectNotice informs the controller UI that remote control has ended.
@@ -171,6 +198,7 @@ type UploadTask struct {
 	Size       int64  `json:"size"`
 	Sent       int64  `json:"sent"`
 	Percent    int    `json:"percent"`
+	Retryable  bool   `json:"retryable,omitempty"`
 	SpeedBps   int64  `json:"speed_bps"`
 	Status     string `json:"status"` // queued, uploading, done, canceled, deleted, error
 	Error      string `json:"error,omitempty"`
@@ -183,6 +211,8 @@ type uploadEntry struct {
 	tmpPath    string
 	cancel     context.CancelFunc
 	lastPush   time.Time
+	peer       string
+	expiry     *time.Timer
 	startedAtT time.Time
 	lastSpeedT time.Time
 	lastSpeedB int64
@@ -198,6 +228,7 @@ type DownloadTask struct {
 	Size       int64  `json:"size"`
 	Received   int64  `json:"received"`
 	Percent    int    `json:"percent"`
+	Retryable  bool   `json:"retryable,omitempty"`
 	SpeedBps   int64  `json:"speed_bps"`
 	Status     string `json:"status"` // queued, downloading, done, canceled, error
 	Error      string `json:"error,omitempty"`
@@ -209,6 +240,8 @@ type downloadEntry struct {
 	task       DownloadTask
 	cancel     context.CancelFunc
 	lastPush   time.Time
+	peer       string
+	expiry     *time.Timer
 	startedAtT time.Time
 	lastSpeedT time.Time
 	lastSpeedB int64
@@ -223,31 +256,37 @@ const (
 
 // App coordinates the local loopback UI server, target agent, and remote controller.
 type App struct {
-	token   string
-	exePath string
+	settingsWarning string
+	grant           *handoff
+	token           string
+	exePath         string
 
-	mu           sync.Mutex
-	settings     Settings
-	agentClient  *agent.Client
-	agentCancel  context.CancelFunc
-	agentRunning bool
-	ctrlClient   *controller.Client
-	ctrlNotice   *DisconnectNotice
-	ctrlLastID   string
-	ctrlLastHost string
-	execCancel   context.CancelFunc
-	uploads      []*uploadEntry
-	uploadBusy   bool
-	downloads    []*downloadEntry
-	downloadBusy bool
-	sseClients   map[chan []byte]struct{}
-	activeSSE    int
-	shuttingDown bool
-	shutdownCh   chan struct{}
-	shutdownOnce sync.Once
-	exitTimer    *time.Timer
-	noAutoExit   bool
-	nativeMode   bool
+	lifecycle      sync.Mutex // serialize host settings, pause and start
+	mu             sync.Mutex
+	settings       Settings
+	agentClient    *agent.Client
+	agentCancel    context.CancelFunc
+	agentRunning   bool
+	ctrlClient     *controller.Client
+	ctrlNotice     *DisconnectNotice
+	ctrlLastID     string
+	ctrlInfo       protocol.SysInfoResp
+	waitingConfirm bool
+	history        []controller.MCPEvent
+	ctrlLastHost   string
+	execCancel     context.CancelFunc
+	uploads        []*uploadEntry
+	uploadBusy     bool
+	downloads      []*downloadEntry
+	downloadBusy   bool
+	sseClients     map[chan struct{}]struct{}
+	activeSSE      int
+	shuttingDown   bool
+	shutdownCh     chan struct{}
+	shutdownOnce   sync.Once
+	exitTimer      *time.Timer
+	noAutoExit     bool
+	nativeMode     bool
 }
 
 // Options configures GUI runtime behavior.
@@ -265,14 +304,19 @@ func New(opts Options) *App {
 	if exe == "" {
 		exe = "AgentRelay.exe"
 	}
+	settings, loadErr := readSettings()
 	app := &App{
 		token:      hex.EncodeToString(buf),
 		exePath:    exe,
-		settings:   loadSettings(),
+		settings:   settings,
+		history:    controller.LoadMCPEvents(40),
 		ctrlClient: controller.New(),
-		sseClients: make(map[chan []byte]struct{}),
+		sseClients: make(map[chan struct{}]struct{}),
 		shutdownCh: make(chan struct{}),
 		noAutoExit: opts.NoAutoExit,
+	}
+	if loadErr != nil {
+		app.settingsWarning = "无法读取本机配置或解锁凭据，未启动被控。请检查系统账户，重新保存将替换原配置。"
 	}
 	app.ctrlClient.SetOnDisconnect(func(reason string) {
 		app.mu.Lock()
@@ -288,30 +332,28 @@ func New(opts Options) *App {
 			DeviceID: protocol.FormatDeviceID(id),
 			Time:     time.Now().Format("15:04:05"),
 		}
-		cancels := app.cancelAllUploadsLocked("连接已断开")
-		cancels = append(cancels, app.cancelAllDownloadsLocked("连接已断开")...)
 		app.mu.Unlock()
-		for _, fn := range cancels {
-			fn()
-		}
 		app.broadcastState()
 	})
 	return app
 }
 
+func resolveListenAddr(explicit string, savedPort int) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s
+	}
+	if savedPort >= 1024 && savedPort <= 65535 {
+		return fmt.Sprintf("127.0.0.1:%d", savedPort)
+	}
+	return "127.0.0.1:0"
+}
+
 // Run starts the loopback HTTP server, launches the app window, starts the agent, and blocks until shutdown.
 func (a *App) Run(ctx context.Context, opts Options) error {
-	addr := opts.ListenAddr
-	if addr == "" {
-		a.mu.Lock()
-		p := a.settings.UIPort
-		a.mu.Unlock()
-		if p >= 1024 && p <= 65535 {
-			addr = fmt.Sprintf("127.0.0.1:%d", p)
-		} else {
-			addr = "127.0.0.1:0"
-		}
-	}
+	a.mu.Lock()
+	p := a.settings.UIPort
+	a.mu.Unlock()
+	addr := resolveListenAddr(opts.ListenAddr, p)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -322,19 +364,19 @@ func (a *App) Run(ctx context.Context, opts Options) error {
 		Handler:           a.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// Startup is opt-in. An address alone is not permission to accept control.
+	if a.settings.AutoStart && strings.TrimSpace(a.settings.Server) != "" {
+		if err := a.startAgent(); err != nil {
+			fmt.Fprintf(os.Stderr, "start agent warning: %v\n", err)
+		}
+	}
+
 	go func() {
 		_ = httpSrv.Serve(ln)
 	}()
 
 	url := fmt.Sprintf("http://%s/?token=%s", ln.Addr().String(), a.token)
 	fmt.Printf("AgentRelay UI: %s\n", url)
-
-	// Start target agent immediately if a relay server URL is configured.
-	if strings.TrimSpace(a.settings.Server) != "" {
-		if err := a.startAgent(); err != nil {
-			fmt.Fprintf(os.Stderr, "start agent warning: %v\n", err)
-		}
-	}
 
 	// Watch shared MCP command history file so AI-executed commands appear live in the terminal.
 	go a.watchMCPHistory()
@@ -373,6 +415,7 @@ func (a *App) Run(ctx context.Context, opts Options) error {
 	a.cancelAllUploads("应用已退出")
 	a.cancelAllDownloads("应用已退出")
 	a.ctrlClient.Close()
+	a.ctrlClient.ForgetTransfers("")
 	shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shCtx)
@@ -383,6 +426,7 @@ func (a *App) requestShutdown() {
 	a.shutdownOnce.Do(func() {
 		a.mu.Lock()
 		a.shuttingDown = true
+		a.revokeLocked()
 		if a.exitTimer != nil {
 			a.exitTimer.Stop()
 		}
@@ -413,7 +457,8 @@ func (a *App) startAgent() error {
 		ReadOnly:       s.ReadOnly,
 		RequireConfirm: s.RequireConfirm,
 		Shell:          s.Shell,
-		InsecureTLS:    s.InsecureTLS,
+		TLSPin:         s.TLSPin,
+		FilesOnly:      !s.AllowExec,
 		NoInteractive:  true,
 		LogFile:        logFile,
 		ProxyMode:      s.ProxyMode,
@@ -476,47 +521,33 @@ func (a *App) buildState() map[string]any {
 	a.mu.Unlock()
 
 	var snap agent.Snapshot
-	if ag != nil {
+	if ag != nil && running {
 		snap = ag.Snapshot()
 	} else {
 		snap = agent.Snapshot{
 			ServerURL: s.Server,
 			ReadOnly:  s.ReadOnly,
+			FilesOnly: !s.AllowExec || s.ReadOnly || s.RootDir != "",
 			RootDir:   s.RootDir,
 			Shell:     s.Shell,
 			Logs:      []agent.LogEntry{},
 		}
 	}
 
-	mcpArgs := []string{"mcp", "--server", s.Server}
-	if s.InsecureTLS {
-		mcpArgs = append(mcpArgs, "--insecure")
-	}
-	if s.ServerKey != "" {
-		mcpArgs = append(mcpArgs, "--server-key", s.ServerKey)
-	}
-	mcpObj := map[string]any{
-		"mcpServers": map[string]any{
-			"agentrelay": map[string]any{
-				"command": a.exePath,
-				"args":    mcpArgs,
-			},
-		},
-	}
-	mcpJSON, _ := json.MarshalIndent(mcpObj, "", "  ")
-
 	var ctrlInfo map[string]any
 	a.mu.Lock()
+	warning := a.settingsWarning
 	notice := a.ctrlNotice
+	info, history, waiting := a.ctrlInfo, a.history, a.waitingConfirm
 	a.mu.Unlock()
 	if a.ctrlClient.Connected() {
 		ctrlInfo = map[string]any{
-			"connected": true,
-			"target":    a.ctrlClient.Target(),
+			"connected": true, "sys_info": info,
+			"target": a.ctrlClient.Target(),
 		}
 	} else {
 		ctrlInfo = map[string]any{
-			"connected": false,
+			"connected": false, "waiting_confirm": waiting,
 		}
 		if notice != nil {
 			ctrlInfo["notice"] = notice
@@ -524,6 +555,7 @@ func (a *App) buildState() map[string]any {
 	}
 
 	return map[string]any{
+		"settings_warning":  warning,
 		"agent_running":     running,
 		"agent":             snap,
 		"agent_transfers":   buildAgentTransfers(snap.Logs),
@@ -534,11 +566,10 @@ func (a *App) buildState() map[string]any {
 		"controller":        ctrlInfo,
 		"uploads":           a.uploadSnapshots(),
 		"downloads":         a.downloadSnapshots(),
-		"mcp_events":        controller.LoadMCPEvents(40),
+		"mcp_events":        history,
 		"native_mode":       a.nativeMode,
 		"maximized":         winIsMaximized(),
 		"exe_path":          a.exePath,
-		"mcp_config":        string(mcpJSON),
 	}
 }
 
@@ -549,24 +580,21 @@ func (a *App) broadcastState() {
 }
 
 func (a *App) broadcastStateLocked() {
-	if len(a.sseClients) == 0 {
-		return
+	// One coalesced wakeup per subscriber. Only the writer snapshots current state.
+	for ch := range a.sseClients {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
 	}
-	// Snapshot outside lock would be cleaner; marshal minimal trigger + fetch full asynchronously via goroutine.
-	go func() {
-		payload, err := json.Marshal(a.buildState())
-		if err != nil {
-			return
-		}
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		for ch := range a.sseClients {
-			select {
-			case ch <- payload:
-			default:
-			}
-		}
-	}()
+}
+
+func (a *App) reloadHistory() {
+	h := controller.LoadMCPEvents(40)
+	a.mu.Lock()
+	a.history = h
+	a.broadcastStateLocked()
+	a.mu.Unlock()
 }
 
 func (a *App) checkAuth(r *http.Request) bool {
@@ -579,6 +607,7 @@ func (a *App) checkAuth(r *http.Request) bool {
 
 func (a *App) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/mcp/redeem", a.handleRedeem)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -623,6 +652,8 @@ func (a *App) handler() http.Handler {
 	mux.HandleFunc("/api/events", api(a.handleSSE))
 
 	mux.HandleFunc("/api/agent/start", api(func(w http.ResponseWriter, r *http.Request) {
+		a.lifecycle.Lock()
+		defer a.lifecycle.Unlock()
 		if err := a.startAgent(); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -631,7 +662,19 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/agent/stop", api(func(w http.ResponseWriter, r *http.Request) {
+		a.lifecycle.Lock()
+		defer a.lifecycle.Unlock()
 		a.stopAgent()
+		a.mu.Lock()
+		if a.settings.AutoStart {
+			a.settings.AutoStart = false
+			if err := saveSettings(a.settings); err != nil {
+				a.mu.Unlock()
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "已暂停，但无法关闭下次自动启动: " + err.Error()})
+				return
+			}
+		}
+		a.mu.Unlock()
 		writeJSON(w, http.StatusOK, a.buildState())
 	}))
 
@@ -639,20 +682,62 @@ func (a *App) handler() http.Handler {
 		a.mu.Lock()
 		ag := a.agentClient
 		a.mu.Unlock()
-		if ag != nil {
-			ag.RefreshCode()
+		if ag == nil {
+			writeJSON(w, 409, map[string]string{"error": "被控未启动"})
+			return
 		}
-		writeJSON(w, http.StatusOK, a.buildState())
+		before := ag.Snapshot()
+		if err := ag.RefreshCode(); err != nil {
+			writeJSON(w, 409, map[string]string{"error": err.Error()})
+			return
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			snap := ag.Snapshot()
+			rotated := snap.Rotations > before.Rotations
+			if (rotated || before.HasStaticCode) && (true) && snap.Ready {
+				res := a.buildState()
+				res["code_rotated"] = rotated
+				writeJSON(w, 200, res)
+				return
+			}
+			if time.Now().After(deadline) || !snap.Connected || r.Context().Err() != nil {
+				writeJSON(w, 409, map[string]string{"error": "尚未收到中继确认，请查看当前状态"})
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
 	}))
 
 	mux.HandleFunc("/api/agent/kick", api(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		ag := a.agentClient
 		a.mu.Unlock()
-		if ag != nil {
-			ag.Kick()
+		if ag == nil {
+			writeJSON(w, 409, map[string]string{"error": "被控未启动"})
+			return
 		}
-		writeJSON(w, http.StatusOK, a.buildState())
+		before := ag.Snapshot()
+		if err := ag.Kick(); err != nil {
+			writeJSON(w, 409, map[string]string{"error": err.Error()})
+			return
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			snap := ag.Snapshot()
+			rotated := snap.Rotations > before.Rotations
+			if (rotated || before.HasStaticCode) && (snap.Paired == "") && snap.Ready {
+				res := a.buildState()
+				res["code_rotated"] = rotated
+				writeJSON(w, 200, res)
+				return
+			}
+			if time.Now().After(deadline) || !snap.Connected || r.Context().Err() != nil {
+				writeJSON(w, 409, map[string]string{"error": "尚未收到中继确认，请查看当前状态"})
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
 	}))
 
 	mux.HandleFunc("/api/agent/logs/clear", api(func(w http.ResponseWriter, r *http.Request) {
@@ -680,6 +765,8 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/agent/settings", api(func(w http.ResponseWriter, r *http.Request) {
+		a.lifecycle.Lock()
+		defer a.lifecycle.Unlock()
 		var s Settings
 		if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -718,18 +805,40 @@ func (a *App) handler() http.Handler {
 				return
 			}
 		}
+		a.mu.Lock()
+		prev := a.settings
+		wasRunning := a.agentRunning
+		a.mu.Unlock()
+		if !netutil.SameRelay(prev.Server, s.Server) && prev.Server != "" {
+			if (s.ServerKey != "" && s.ServerKey == prev.ServerKey) ||
+				(s.TLSPin != "" && s.TLSPin == prev.TLSPin) ||
+				(s.StaticCode != "" && s.StaticCode == prev.StaticCode) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "更换中继不能沿用原密钥、指纹或固定验证码。请先清空后保存，再为新中继配置。"})
+				return
+			}
+		}
+		if _, err := netutil.RelayTLS(s.Server, s.TLSPin); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		s.TLSPin = strings.TrimSpace(s.TLSPin)
+		if s.RootDir != "" || s.ReadOnly {
+			s.AllowExec = false
+		}
 		if err := saveSettings(s); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
 		a.mu.Lock()
-		prev := a.settings
+		a.revokeLocked()
+		a.settingsWarning = ""
 		a.settings = s
 		a.mu.Unlock()
 		a.ctrlClient.SetTransferWindow(s.effectiveWindow())
 		needRestart := prev.Server != s.Server ||
 			prev.ServerKey != s.ServerKey ||
-			prev.InsecureTLS != s.InsecureTLS ||
+			prev.TLSPin != s.TLSPin ||
+			prev.AllowExec != s.AllowExec ||
 			prev.RootDir != s.RootDir ||
 			prev.StaticCode != s.StaticCode ||
 			prev.ReadOnly != s.ReadOnly ||
@@ -739,7 +848,7 @@ func (a *App) handler() http.Handler {
 			prev.ProxyMode != s.ProxyMode ||
 			prev.ProxyURL != s.ProxyURL ||
 			prev.LocalAddr != s.LocalAddr
-		if needRestart {
+		if needRestart && wasRunning {
 			if err := a.restartAgent(); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
@@ -750,12 +859,14 @@ func (a *App) handler() http.Handler {
 		writeJSON(w, http.StatusOK, a.buildState())
 	}))
 
+	mux.HandleFunc("/api/mcp/grant", api(a.handleGrant))
+	mux.HandleFunc("/api/mcp/revoke", api(a.handleGrant))
+	mux.HandleFunc("/api/ctrl/retry", api(a.handleRetry))
 	mux.HandleFunc("/api/ctrl/connect", api(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			ID       string `json:"id"`
-			Code     string `json:"code"`
-			Server   string `json:"server"`
-			Insecure *bool  `json:"insecure_tls,omitempty"`
+			ID     string `json:"id"`
+			Code   string `json:"code"`
+			Server string `json:"server"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -772,35 +883,33 @@ func (a *App) handler() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请先填写中继服务器地址"})
 			return
 		}
-		insecure := s.InsecureTLS
-		if body.Insecure != nil {
-			insecure = *body.Insecure
-		}
+		profile := s.profileFor(srv)
+		profile.DeviceID = body.ID
+		profile.AccessCode = body.Code
 		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 		defer cancel()
-		target, err := a.ctrlClient.Connect(ctx, controller.Profile{
-			Server:         srv,
-			ServerKey:      s.ServerKey,
-			InsecureTLS:    insecure,
-			DeviceID:       body.ID,
-			AccessCode:     body.Code,
-			ProxyMode:      s.ProxyMode,
-			ProxyURL:       s.ProxyURL,
-			LocalAddr:      s.LocalAddr,
-			TransferWindow: s.effectiveWindow(),
-		})
+		await := func(wait bool) { a.mu.Lock(); a.waitingConfirm = wait; a.broadcastStateLocked(); a.mu.Unlock() }
+		target, err := a.ctrlClient.ConnectWithStatus(ctx, profile, await)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 		a.mu.Lock()
 		a.ctrlNotice = nil
+		a.ctrlInfo = protocol.SysInfoResp{ReadOnly: true, FilesOnly: true}
 		a.ctrlLastID = target.DeviceID
 		a.ctrlLastHost = target.Hostname
 		a.mu.Unlock()
 		infoCtx, icancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer icancel()
-		info, _ := a.ctrlClient.SysInfo(infoCtx)
+		info, infoErr := a.ctrlClient.SysInfo(infoCtx)
+		if infoErr != nil {
+			info.ReadOnly = true
+			info.FilesOnly = true
+		}
+		a.mu.Lock()
+		a.ctrlInfo = info
+		a.mu.Unlock()
 		a.broadcastState()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"target":   target,
@@ -839,7 +948,7 @@ func (a *App) handler() http.Handler {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		a.broadcastState()
+		a.reloadHistory()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
@@ -865,36 +974,11 @@ func (a *App) handler() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请先填写中继服务器地址"})
 			return
 		}
-		healthURL := relayHealthURL(raw)
-		tr, err := netutil.NewHTTPTransport(s.outboundOptions(), s.InsecureTLS)
-		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "latency_ms": 0})
-			return
+		profile := s.profileFor(raw)
+		if r.URL.Query().Has("pin") {
+			profile.TLSPin = r.URL.Query().Get("pin")
 		}
-		client := &http.Client{Transport: tr, Timeout: 6 * time.Second}
-		start := time.Now()
-		resp, err := client.Get(healthURL)
-		ms := time.Since(start).Milliseconds()
-		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "latency_ms": ms})
-			return
-		}
-		defer resp.Body.Close()
-		var body map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&body)
-		out := map[string]any{
-			"ok":         resp.StatusCode == http.StatusOK,
-			"status":     resp.StatusCode,
-			"latency_ms": ms,
-			"url":        healthURL,
-		}
-		if v, ok := body["online_devices"]; ok {
-			out["online_devices"] = v
-		}
-		if resp.StatusCode != http.StatusOK {
-			out["error"] = fmt.Sprintf("HTTP %d", resp.StatusCode)
-		}
-		writeJSON(w, http.StatusOK, out)
+		writeJSON(w, http.StatusOK, netutil.PingRelay(raw, profile.TLSPin, s.outboundOptions()))
 	}))
 
 	mux.HandleFunc("/api/ctrl/ping", api(func(w http.ResponseWriter, r *http.Request) {
@@ -983,10 +1067,14 @@ func (a *App) handler() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		req.MkdirParents = true
+		if req.ExpectedRevision == "" || req.Append || req.MkdirParents {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "仅完整加载的文本文件可以保存，请重新打开文件"})
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		resp, err := a.ctrlClient.WriteFile(ctx, req)
+		var resp protocol.WriteFileResp
+		err := a.ctrlClient.Call(ctx, protocol.ActionEditFile, req, &resp)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -1042,7 +1130,8 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/ctrl/upload", api(func(w http.ResponseWriter, r *http.Request) {
-		if !a.ctrlClient.Connected() {
+		peer := a.ctrlClient.Peer()
+		if peer == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未连接目标机"})
 			return
 		}
@@ -1084,7 +1173,12 @@ func (a *App) handler() http.Handler {
 		}
 		tmpPath := tmp.Name()
 		written, err := io.Copy(tmp, file)
-		_ = tmp.Close()
+		if closeErr := tmp.Close(); err == nil {
+			err = closeErr
+		}
+		if err == nil && written != header.Size {
+			err = io.ErrUnexpectedEOF
+		}
 		if err != nil {
 			_ = os.Remove(tmpPath)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -1100,7 +1194,7 @@ func (a *App) handler() http.Handler {
 		}
 		a.mu.Lock()
 		targetID := a.ctrlLastID
-		entry := &uploadEntry{
+		entry := &uploadEntry{peer: peer,
 			task: UploadTask{
 				ID:         taskID,
 				TargetID:   targetID,
@@ -1199,7 +1293,8 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/ctrl/download/enqueue", api(func(w http.ResponseWriter, r *http.Request) {
-		if !a.ctrlClient.Connected() {
+		peer := a.ctrlClient.Peer()
+		if peer == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未连接目标机"})
 			return
 		}
@@ -1238,7 +1333,7 @@ func (a *App) handler() http.Handler {
 			buf := make([]byte, 8)
 			_, _ = rand.Read(buf)
 			id := hex.EncodeToString(buf)
-			a.downloads = append(a.downloads, &downloadEntry{
+			a.downloads = append(a.downloads, &downloadEntry{peer: peer,
 				task: DownloadTask{
 					ID:         id,
 					TargetID:   targetID,
@@ -1296,6 +1391,8 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/ctrl/download/dir", api(func(w http.ResponseWriter, r *http.Request) {
+		a.lifecycle.Lock()
+		defer a.lifecycle.Unlock()
 		var body struct {
 			Path string `json:"path"`
 		}
@@ -1327,6 +1424,8 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/ctrl/transfer-window", api(func(w http.ResponseWriter, r *http.Request) {
+		a.lifecycle.Lock()
+		defer a.lifecycle.Unlock()
 		var body struct {
 			Window int `json:"window"`
 		}
@@ -1368,7 +1467,7 @@ func (a *App) handler() http.Handler {
 		_ = tmp.Close()
 		defer os.Remove(tmpPath)
 
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		if _, err := a.ctrlClient.DownloadFile(ctx, remotePath, tmpPath); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1457,7 +1556,7 @@ func (a *App) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	ch := make(chan []byte, 8)
+	ch := make(chan struct{}, 1)
 	a.mu.Lock()
 	a.sseClients[ch] = struct{}{}
 	a.activeSSE++
@@ -1484,7 +1583,8 @@ func (a *App) handleSSE(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 	}()
 
-	if initData, err := json.Marshal(a.buildState()); err == nil {
+	prev := a.buildState()
+	if initData, err := json.Marshal(prev); err == nil {
 		fmt.Fprintf(w, "data: %s\n\n", initData)
 		flusher.Flush()
 	}
@@ -1495,7 +1595,17 @@ func (a *App) handleSSE(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case data := <-ch:
+		case <-ch:
+			next := a.buildState()
+			patch := stateDelta(prev, next)
+			if len(patch) == 0 {
+				continue
+			}
+			data, err := json.Marshal(map[string]any{"delta": patch})
+			if err != nil {
+				continue
+			}
+			prev = next
 			fmt.Fprintf(w, "data: %s\n\n", data)
 			flusher.Flush()
 		case <-ticker.C:
@@ -1531,6 +1641,8 @@ func (a *App) pruneUploadsLocked() {
 		if finished < maxUploadHistory {
 			finished++
 			kept = append(kept, e)
+		} else {
+			a.dropUploadLocked(e)
 		}
 	}
 	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
@@ -1554,20 +1666,16 @@ func (a *App) runUploadQueue() {
 			a.mu.Unlock()
 			return
 		}
-		if !a.ctrlClient.Connected() {
-			next.task.Status = "canceled"
-			next.task.Error = "连接已断开"
+		if next.peer == "" || a.ctrlClient.Peer() != next.peer {
+			next.task.Status = "error"
+			next.task.Error = "连接已断开，请重新连接原设备后重试"
 			next.task.FinishedAt = time.Now().Format("15:04:05")
-			tmp := next.tmpPath
-			next.tmpPath = ""
+			a.holdUploadLocked(next)
+			a.broadcastStateLocked()
 			a.mu.Unlock()
-			if tmp != "" {
-				_ = os.Remove(tmp)
-			}
-			a.broadcastState()
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithCancel(controller.WithResume(controller.ForPeer(context.Background(), next.peer), next.task.ID))
 		nowStart := time.Now()
 		next.task.Status = "uploading"
 		next.task.SpeedBps = 0
@@ -1598,6 +1706,10 @@ func (a *App) runUploadQueue() {
 				next.task.Percent = 100
 			}
 			now := time.Now()
+			if next.lastPush.IsZero() {
+				next.lastSpeedT = now
+				next.lastSpeedB = sent
+			}
 			if dt := now.Sub(next.lastSpeedT).Seconds(); dt >= 0.15 && sent >= next.lastSpeedB {
 				inst := float64(sent-next.lastSpeedB) / dt
 				if next.task.SpeedBps > 0 {
@@ -1618,13 +1730,8 @@ func (a *App) runUploadQueue() {
 			}
 		})
 		cancel()
-		if tmpPath != "" {
-			_ = os.Remove(tmpPath)
-		}
-
 		a.mu.Lock()
 		next.cancel = nil
-		next.tmpPath = ""
 		if next.task.Status != "canceled" {
 			next.task.FinishedAt = time.Now().Format("15:04:05")
 			switch {
@@ -1635,7 +1742,7 @@ func (a *App) runUploadQueue() {
 				if el := time.Since(next.startedAtT).Seconds(); el > 0 && next.task.Size > 0 {
 					next.task.SpeedBps = int64(float64(next.task.Size) / el)
 				}
-			case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+			case errors.Is(err, context.Canceled):
 				next.task.Status = "canceled"
 				next.task.SpeedBps = 0
 				next.task.Error = "已取消"
@@ -1646,6 +1753,11 @@ func (a *App) runUploadQueue() {
 			}
 		} else {
 			next.task.SpeedBps = 0
+		}
+		if next.task.Status == "error" && (a.ctrlClient.Peer() != next.peer || errors.Is(err, controller.ErrIdle) || a.ctrlClient.HasCheckpoint(next.task.ID)) {
+			a.holdUploadLocked(next)
+		} else {
+			a.dropUploadLocked(next)
 		}
 		a.pruneUploadsLocked()
 		a.mu.Unlock()
@@ -1698,14 +1810,11 @@ func (a *App) cancelAllUploadsLocked(reason string) []context.CancelFunc {
 	var cancels []context.CancelFunc
 	now := time.Now().Format("15:04:05")
 	for _, e := range a.uploads {
-		if e.task.Status == "queued" {
+		if e.task.Retryable || e.task.Status == "queued" {
+			a.dropUploadLocked(e)
 			e.task.Status = "canceled"
 			e.task.Error = reason
 			e.task.FinishedAt = now
-			if e.tmpPath != "" {
-				_ = os.Remove(e.tmpPath)
-				e.tmpPath = ""
-			}
 		} else if e.task.Status == "uploading" {
 			e.task.Status = "canceled"
 			e.task.Error = reason
@@ -1957,6 +2066,7 @@ func (a *App) removeUploadRecord(id string) bool {
 	for _, e := range a.uploads {
 		if e.task.ID == id && e.task.Status != "queued" && e.task.Status != "uploading" {
 			removed = true
+			a.dropUploadLocked(e)
 			continue
 		}
 		kept = append(kept, e)
@@ -2028,7 +2138,7 @@ func (a *App) deleteUploadedFile(ctx context.Context, id string) (bool, error) {
 
 func (a *App) watchMCPHistory() {
 	path := controller.MCPHistoryPath()
-	var lastSig string
+	lastSig := "initial"
 	ticker := time.NewTicker(1200 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -2044,7 +2154,7 @@ func (a *App) watchMCPHistory() {
 				prev := lastSig
 				lastSig = sig
 				if prev != "" || sig != "" {
-					a.broadcastState()
+					a.reloadHistory()
 				}
 			}
 		}
@@ -2057,6 +2167,8 @@ func (a *App) clearFinishedUploads() {
 	for _, e := range a.uploads {
 		if e.task.Status == "queued" || e.task.Status == "uploading" {
 			active = append(active, e)
+		} else {
+			a.dropUploadLocked(e)
 		}
 	}
 	a.uploads = active
@@ -2176,6 +2288,8 @@ func (a *App) pruneDownloadsLocked() {
 		if finished < maxDownloadHistory {
 			finished++
 			kept = append(kept, e)
+		} else {
+			a.dropDownloadLocked(e)
 		}
 	}
 	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
@@ -2199,17 +2313,17 @@ func (a *App) runDownloadQueue() {
 			a.mu.Unlock()
 			return
 		}
-		if !a.ctrlClient.Connected() {
-			next.task.Status = "canceled"
-			next.task.SpeedBps = 0
-			next.task.Error = "连接已断开"
+		if next.peer == "" || a.ctrlClient.Peer() != next.peer {
+			next.task.Status = "error"
+			next.task.Error = "连接已断开，请重新连接原设备后重试"
 			next.task.FinishedAt = time.Now().Format("15:04:05")
+			a.holdDownloadLocked(next)
+			a.broadcastStateLocked()
 			a.mu.Unlock()
-			a.broadcastState()
 			continue
 		}
 		dst := uniqueLocalPath(next.task.LocalPath)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithCancel(controller.WithResume(controller.ForPeer(context.Background(), next.peer), next.task.ID))
 		nowStart := time.Now()
 		next.task.Status = "downloading"
 		next.task.LocalPath = dst
@@ -2243,6 +2357,10 @@ func (a *App) runDownloadQueue() {
 				next.task.Percent = 100
 			}
 			now := time.Now()
+			if next.lastPush.IsZero() {
+				next.lastSpeedT = now
+				next.lastSpeedB = got
+			}
 			if dt := now.Sub(next.lastSpeedT).Seconds(); dt >= 0.15 && got >= next.lastSpeedB {
 				inst := float64(got-next.lastSpeedB) / dt
 				if next.task.SpeedBps > 0 {
@@ -2277,7 +2395,7 @@ func (a *App) runDownloadQueue() {
 				if el := time.Since(next.startedAtT).Seconds(); el > 0 && committed.Size > 0 {
 					next.task.SpeedBps = int64(float64(committed.Size) / el)
 				}
-			case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+			case errors.Is(err, context.Canceled):
 				next.task.Status = "canceled"
 				next.task.SpeedBps = 0
 				next.task.Error = "已取消"
@@ -2288,6 +2406,11 @@ func (a *App) runDownloadQueue() {
 			}
 		} else {
 			next.task.SpeedBps = 0
+		}
+		if next.task.Status == "error" && (a.ctrlClient.Peer() != next.peer || errors.Is(err, controller.ErrIdle) || a.ctrlClient.HasCheckpoint(next.task.ID)) {
+			a.holdDownloadLocked(next)
+		} else {
+			a.dropDownloadLocked(next)
 		}
 		a.pruneDownloadsLocked()
 		a.mu.Unlock()
@@ -2336,7 +2459,8 @@ func (a *App) cancelAllDownloadsLocked(reason string) []context.CancelFunc {
 	var cancels []context.CancelFunc
 	now := time.Now().Format("15:04:05")
 	for _, e := range a.downloads {
-		if e.task.Status == "queued" {
+		if e.task.Retryable || e.task.Status == "queued" {
+			a.dropDownloadLocked(e)
 			e.task.Status = "canceled"
 			e.task.SpeedBps = 0
 			e.task.Error = reason
@@ -2373,6 +2497,7 @@ func (a *App) removeDownloadRecord(id string) bool {
 	for _, e := range a.downloads {
 		if e.task.ID == id && e.task.Status != "queued" && e.task.Status != "downloading" {
 			removed = true
+			a.dropDownloadLocked(e)
 			continue
 		}
 		kept = append(kept, e)
@@ -2391,28 +2516,13 @@ func (a *App) clearFinishedDownloads() {
 	for _, e := range a.downloads {
 		if e.task.Status == "queued" || e.task.Status == "downloading" {
 			active = append(active, e)
+		} else {
+			a.dropDownloadLocked(e)
 		}
 	}
 	a.downloads = active
 	a.mu.Unlock()
 	a.broadcastState()
-}
-
-func relayHealthURL(raw string) string {
-	u := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if strings.HasPrefix(u, "wss://") {
-		u = "https://" + strings.TrimPrefix(u, "wss://")
-	} else if strings.HasPrefix(u, "ws://") {
-		u = "http://" + strings.TrimPrefix(u, "ws://")
-	} else if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
-		u = "https://" + u
-	}
-	u = strings.TrimSuffix(u, "/ws/agent")
-	u = strings.TrimSuffix(u, "/ws/ctrl")
-	if !strings.HasSuffix(u, "/healthz") {
-		u += "/healthz"
-	}
-	return u
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

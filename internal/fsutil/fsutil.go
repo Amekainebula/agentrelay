@@ -23,25 +23,30 @@ type Manager struct {
 	rootDir  string
 	readOnly bool
 
+	commitMu  sync.Mutex // serialize edits, replacement and deletion by this agent
 	mu        sync.Mutex
 	uploads   map[string]*uploadSession
 	downloads map[string]*downloadSession
 }
 
 type uploadSession struct {
-	mu         sync.Mutex
-	id         string
-	targetPath string
-	tmpFile    *os.File
-	tmpPath    string
-	expectedSz int64
-	received   int64
-	chunks     map[int64]int64
-	shaHint    string
-	createdAt  time.Time
+	lastActivity time.Time
+	resumable    bool
+	expiry       *time.Timer
+	mu           sync.Mutex
+	id           string
+	targetPath   string
+	tmpFile      *os.File
+	tmpPath      string
+	expectedSz   int64
+	received     int64
+	chunks       map[int64]int64
+	shaHint      string
+	createdAt    time.Time
 }
 
 type downloadSession struct {
+	digest    string
 	id        string
 	path      string
 	file      *os.File
@@ -250,6 +255,7 @@ func (m *Manager) ReadFile(req protocol.ReadFileReq) (protocol.ReadFileResp, err
 			Path:      target,
 			Offset:    offset,
 			TotalSize: info.Size(),
+			Revision:  textRevision(nil, offset, info.Size()),
 			EOF:       true,
 		}, nil
 	}
@@ -275,9 +281,17 @@ func (m *Manager) ReadFile(req protocol.ReadFileReq) (protocol.ReadFileResp, err
 		IsBinary:  isBinary,
 		Offset:    offset,
 		BytesRead: int64(n),
+		Revision:  textRevision(data, offset, info.Size()),
 		TotalSize: info.Size(),
 		EOF:       eof,
 	}, nil
+}
+
+func textRevision(data []byte, offset, size int64) string {
+	if offset != 0 || int64(len(data)) != size || !utf8.Valid(data) {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 // WriteFile writes or appends UTF-8 content.
@@ -292,6 +306,11 @@ func (m *Manager) WriteFile(req protocol.WriteFileReq) (protocol.WriteFileResp, 
 	if err != nil {
 		return protocol.WriteFileResp{}, err
 	}
+	if req.ExpectedRevision != "" && (req.Append || req.MkdirParents) {
+		return protocol.WriteFileResp{}, errors.New("invalid conditional edit")
+	}
+	m.commitMu.Lock()
+	defer m.commitMu.Unlock()
 	if req.MkdirParents {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return protocol.WriteFileResp{}, err
@@ -342,7 +361,14 @@ func (m *Manager) WriteFile(req protocol.WriteFileReq) (protocol.WriteFileResp, 
 	if err := tmp.Close(); err != nil {
 		return protocol.WriteFileResp{}, err
 	}
-	if err := replaceFile(tmpPath, target); err != nil {
+	if req.ExpectedRevision != "" {
+		// Check immediately before replacement, after writing the temporary file.
+		hash, err := fileSHA256(target)
+		if err != nil || hash != req.ExpectedRevision {
+			return protocol.WriteFileResp{}, errors.New("文件已更改或无法读取，请重新打开后再编辑")
+		}
+	}
+	if err := ReplaceFile(tmpPath, target); err != nil {
 		return protocol.WriteFileResp{}, err
 	}
 	cleanup = false
@@ -374,6 +400,8 @@ func (m *Manager) Mkdir(req protocol.MkdirReq) (protocol.MkdirResp, error) {
 // Delete removes a file or directory.
 // On supported Windows builds, it moves targets to the Recycle Bin unless req.Permanent is true.
 func (m *Manager) Delete(req protocol.DeleteReq) (protocol.DeleteResp, error) {
+	m.commitMu.Lock()
+	defer m.commitMu.Unlock()
 	if m.readOnly {
 		return protocol.DeleteResp{}, errors.New("agent is running in read-only mode")
 	}
@@ -441,6 +469,25 @@ func (m *Manager) UploadBegin(req protocol.UploadBeginReq) (protocol.UploadBegin
 			return protocol.UploadBeginResp{}, err
 		}
 	}
+	if req.ResumeID != "" {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		sess := m.uploads[req.ResumeID]
+		if sess == nil || !sess.resumable {
+			return protocol.UploadBeginResp{}, errors.New("上传断点已过期，请重新上传")
+		}
+		if sess.targetPath != target || sess.expectedSz != req.Size || req.SHA256 == "" || req.SHA256 != sess.shaHint {
+			return protocol.UploadBeginResp{}, errors.New("上传源文件或目标已变化，停止续传")
+		}
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		sess.lastActivity = time.Now()
+		var prefix int64
+		for sess.chunks[prefix] > 0 {
+			prefix += sess.chunks[prefix]
+		}
+		return protocol.UploadBeginResp{TransferID: sess.id, Path: target, ChunkSize: protocol.FastChunkBytes, Parallel: true, Resumable: true, Offset: prefix}, nil
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(target), ".agentrelay-upload-*")
 	if err != nil {
 		return protocol.UploadBeginResp{}, err
@@ -453,6 +500,7 @@ func (m *Manager) UploadBegin(req protocol.UploadBeginReq) (protocol.UploadBegin
 	}
 	m.mu.Lock()
 	m.uploads[id] = &uploadSession{
+		resumable:  req.Resumable && req.SHA256 != "",
 		id:         id,
 		targetPath: target,
 		tmpFile:    tmp,
@@ -462,9 +510,11 @@ func (m *Manager) UploadBegin(req protocol.UploadBeginReq) (protocol.UploadBegin
 		shaHint:    strings.ToLower(strings.TrimSpace(req.SHA256)),
 		createdAt:  time.Now(),
 	}
+	m.watchUploadLocked(m.uploads[id])
 	m.mu.Unlock()
 
 	return protocol.UploadBeginResp{
+		Resumable:  req.Resumable && req.SHA256 != "",
 		TransferID: id,
 		Path:       target,
 		ChunkSize:  protocol.FastChunkBytes,
@@ -476,6 +526,9 @@ func (m *Manager) UploadBegin(req protocol.UploadBeginReq) (protocol.UploadBegin
 func (m *Manager) UploadChunk(req protocol.UploadChunkReq) (protocol.UploadChunkResp, error) {
 	m.mu.Lock()
 	sess, ok := m.uploads[req.TransferID]
+	if ok {
+		sess.lastActivity = time.Now()
+	}
 	m.mu.Unlock()
 	if !ok {
 		return protocol.UploadChunkResp{}, fmt.Errorf("unknown upload transfer id: %s", req.TransferID)
@@ -487,19 +540,22 @@ func (m *Manager) UploadChunk(req protocol.UploadChunkReq) (protocol.UploadChunk
 	if err != nil {
 		return protocol.UploadChunkResp{}, fmt.Errorf("decode base64 chunk: %w", err)
 	}
+	if len(data) == 0 || len(data) > protocol.FastChunkBytes || (sess.expectedSz >= 0 && req.Offset > sess.expectedSz-int64(len(data))) {
+		return protocol.UploadChunkResp{}, errors.New("invalid chunk length")
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if prev, seen := sess.chunks[req.Offset]; seen && prev != int64(len(data)) {
+		return protocol.UploadChunkResp{}, errors.New("conflicting duplicate chunk")
+	}
 	if _, err := sess.tmpFile.WriteAt(data, req.Offset); err != nil {
 		return protocol.UploadChunkResp{}, err
 	}
-	sess.mu.Lock()
-	if prev, seen := sess.chunks[req.Offset]; !seen {
+	if _, seen := sess.chunks[req.Offset]; !seen {
 		sess.chunks[req.Offset] = int64(len(data))
 		sess.received += int64(len(data))
-	} else if prev != int64(len(data)) {
-		sess.mu.Unlock()
-		return protocol.UploadChunkResp{}, fmt.Errorf("conflicting duplicate chunk at offset %d", req.Offset)
 	}
 	received := sess.received
-	sess.mu.Unlock()
 	return protocol.UploadChunkResp{
 		TransferID: req.TransferID,
 		Received:   received,
@@ -518,13 +574,17 @@ func (m *Manager) UploadCommit(req protocol.UploadCommitReq) (protocol.UploadCom
 		return protocol.UploadCommitResp{}, fmt.Errorf("unknown upload transfer id: %s", req.TransferID)
 	}
 	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.expiry != nil {
+		sess.expiry.Stop()
+	}
 	received := sess.received
-	sess.mu.Unlock()
+	stat, statErr := sess.tmpFile.Stat()
 	if err := sess.tmpFile.Close(); err != nil {
 		_ = os.Remove(sess.tmpPath)
 		return protocol.UploadCommitResp{}, err
 	}
-	if sess.expectedSz >= 0 && received != sess.expectedSz {
+	if statErr != nil || stat.Size() != received || (sess.expectedSz >= 0 && received != sess.expectedSz) {
 		_ = os.Remove(sess.tmpPath)
 		return protocol.UploadCommitResp{}, fmt.Errorf("size mismatch: got %d, expected %d", received, sess.expectedSz)
 	}
@@ -537,11 +597,13 @@ func (m *Manager) UploadCommit(req protocol.UploadCommitReq) (protocol.UploadCom
 	if expectedSHA == "" {
 		expectedSHA = sess.shaHint
 	}
-	if expectedSHA != "" && expectedSHA != gotSHA {
+	if expectedSHA == "" || expectedSHA != gotSHA || (sess.shaHint != "" && sess.shaHint != gotSHA) {
 		_ = os.Remove(sess.tmpPath)
 		return protocol.UploadCommitResp{}, fmt.Errorf("sha256 mismatch: got %s, expected %s", gotSHA, expectedSHA)
 	}
-	if err := replaceFile(sess.tmpPath, sess.targetPath); err != nil {
+	m.commitMu.Lock()
+	defer m.commitMu.Unlock()
+	if err := ReplaceFile(sess.tmpPath, sess.targetPath); err != nil {
 		_ = os.Remove(sess.tmpPath)
 		return protocol.UploadCommitResp{}, err
 	}
@@ -561,6 +623,9 @@ func (m *Manager) UploadAbort(req protocol.UploadAbortReq) {
 	}
 	m.mu.Unlock()
 	if ok {
+		if sess.expiry != nil {
+			sess.expiry.Stop()
+		}
 		_ = sess.tmpFile.Close()
 		_ = os.Remove(sess.tmpPath)
 	}
@@ -593,8 +658,17 @@ func (m *Manager) DownloadBegin(req protocol.DownloadBeginReq) (protocol.Downloa
 		_ = f.Close()
 		return protocol.DownloadBeginResp{}, err
 	}
+	var digest string
+	if req.WantDigest {
+		digest, err = fileSHA256(target)
+		if err != nil {
+			_ = f.Close()
+			return protocol.DownloadBeginResp{}, err
+		}
+	}
 	m.mu.Lock()
 	m.downloads[id] = &downloadSession{
+		digest:    digest,
 		id:        id,
 		path:      target,
 		file:      f,
@@ -603,6 +677,7 @@ func (m *Manager) DownloadBegin(req protocol.DownloadBeginReq) (protocol.Downloa
 	}
 	m.mu.Unlock()
 	return protocol.DownloadBeginResp{
+		SHA256:     digest,
 		TransferID: id,
 		Path:       target,
 		Size:       info.Size(),
@@ -636,10 +711,14 @@ func (m *Manager) DownloadChunk(req protocol.DownloadChunkReq) (protocol.Downloa
 		EOF:        eof,
 	}
 	if eof {
-		// Compute SHA-256 of the file once EOF is reached.
-		if sha, err := fileSHA256(sess.path); err == nil {
-			resp.SHA256 = sha
+		sha, err := fileSHA256(sess.path)
+		if err != nil {
+			return protocol.DownloadChunkResp{}, fmt.Errorf("无法校验下载文件: %w", err)
 		}
+		if sess.digest != "" && sha != sess.digest {
+			return protocol.DownloadChunkResp{}, errors.New("下载源文件已修改")
+		}
+		resp.SHA256 = sha
 	}
 	return resp, nil
 }
@@ -657,6 +736,43 @@ func (m *Manager) DownloadEnd(req protocol.DownloadEndReq) {
 	}
 }
 
+// Suspend closes readers but keeps explicitly resumable uploads for a bounded reconnect window.
+func (m *Manager) Suspend() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, s := range m.downloads {
+		_ = s.file.Close()
+		delete(m.downloads, id)
+	}
+	for id, s := range m.uploads {
+		if !s.resumable {
+			delete(m.uploads, id)
+			_ = s.tmpFile.Close()
+			_ = os.Remove(s.tmpPath)
+		}
+	}
+}
+
+// watchUploadLocked expires stalled sessions even when the connection stays open.
+func (m *Manager) watchUploadLocked(s *uploadSession) {
+	const lifetime = 30 * time.Minute
+	s.lastActivity = time.Now()
+	s.expiry = time.AfterFunc(lifetime, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.uploads[s.id] != s {
+			return
+		}
+		if left := lifetime - time.Since(s.lastActivity); left > 0 {
+			s.expiry.Reset(left)
+			return
+		}
+		delete(m.uploads, s.id)
+		_ = s.tmpFile.Close()
+		_ = os.Remove(s.tmpPath)
+	})
+}
+
 // CleanupAll closes and removes all in-flight transfer sessions (e.g. on disconnect).
 func (m *Manager) CleanupAll() {
 	m.mu.Lock()
@@ -666,6 +782,9 @@ func (m *Manager) CleanupAll() {
 	m.downloads = make(map[string]*downloadSession)
 	m.mu.Unlock()
 	for _, s := range ups {
+		if s.expiry != nil {
+			s.expiry.Stop()
+		}
 		_ = s.tmpFile.Close()
 		_ = os.Remove(s.tmpPath)
 	}
@@ -674,12 +793,9 @@ func (m *Manager) CleanupAll() {
 	}
 }
 
-func replaceFile(src, dst string) error {
-	// On Windows os.Rename fails if dst exists; remove dst first as fallback.
-	if err := os.Rename(src, dst); err == nil {
-		return nil
-	}
-	_ = os.Remove(dst)
+// ReplaceFile commits an already verified temporary file in the same directory.
+func ReplaceFile(src, dst string) error {
+	// Preserve the original on failure. Never delete the destination to retry.
 	return os.Rename(src, dst)
 }
 

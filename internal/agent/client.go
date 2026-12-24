@@ -3,7 +3,6 @@ package agent
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,7 +33,8 @@ type Config struct {
 	ReadOnly       bool
 	RequireConfirm bool
 	Shell          string
-	InsecureTLS    bool
+	TLSPin         string
+	FilesOnly      bool
 	NoInteractive  bool
 	LogFile        string // optional path for persistent audit log
 	ProxyMode      string // "" / "default" | "direct" | "custom"
@@ -46,13 +46,14 @@ const maxAuditLogBytes = 5 << 20 // 5 MiB rotation cap
 
 // ConfirmRequest describes a pending interactive pairing approval.
 type ConfirmRequest struct {
-	ClientName string `json:"client_name"`
-	RemoteAddr string `json:"remote_addr"`
+	ClientName  string `json:"client_name"`
+	RemoteAddr  string `json:"remote_addr"`
 	RequestedAt string `json:"requested_at"`
 }
 
 // LogEntry records one activity event for the UI/log viewer.
 type LogEntry struct {
+	Seq     uint64 `json:"seq"`
 	Time    string `json:"time"`
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
@@ -60,6 +61,7 @@ type LogEntry struct {
 
 // Snapshot captures a thread-safe view of the agent state.
 type Snapshot struct {
+	Rotations      uint64          `json:"rotations"`
 	Connected      bool            `json:"connected"`
 	Ready          bool            `json:"ready"`
 	DeviceID       string          `json:"device_id"`
@@ -69,6 +71,7 @@ type Snapshot struct {
 	ServerURL      string          `json:"server_url"`
 	Paired         string          `json:"paired"`
 	ReadOnly       bool            `json:"read_only"`
+	FilesOnly      bool            `json:"files_only"`
 	RootDir        string          `json:"root_dir"`
 	Shell          string          `json:"shell"`
 	RequireConfirm bool            `json:"require_confirm"`
@@ -81,12 +84,14 @@ type Snapshot struct {
 
 // Client manages the target machine connection and RPC dispatch.
 type Client struct {
-	cfg      Config
-	fs       *fsutil.Manager
-	hostname string
-	username string
-	homeDir  string
-	shell    string
+	rotating          bool
+	rotations, logSeq uint64
+	cfg               Config
+	fs                *fsutil.Manager
+	hostname          string
+	username          string
+	homeDir           string
+	shell             string
 
 	mu             sync.Mutex
 	deviceID       string
@@ -111,6 +116,11 @@ type Client struct {
 
 // New creates a new target agent Client.
 func New(cfg Config) (*Client, error) {
+	if _, err := netutil.RelayTLS(cfg.ServerURL, cfg.TLSPin); err != nil {
+		return nil, err
+	}
+	// Directory restrictions are enforceable for file RPCs, not arbitrary shells.
+	cfg.FilesOnly = cfg.FilesOnly || strings.TrimSpace(cfg.RootDir) != "" || cfg.ReadOnly
 	fsMgr, err := fsutil.New(cfg.RootDir, cfg.ReadOnly)
 	if err != nil {
 		return nil, err
@@ -198,16 +208,21 @@ func (c *Client) Snapshot() Snapshot {
 		cp := *c.pendingConfirm
 		pend = &cp
 	}
-	return Snapshot{
+	id, code := c.deviceID, c.accessCode
+	if !c.ready {
+		id, code = "", ""
+	}
+	return Snapshot{Rotations: c.rotations,
 		Connected:      c.connected,
 		Ready:          c.ready,
-		DeviceID:       c.deviceID,
-		FormattedID:    protocol.FormatDeviceID(c.deviceID),
-		AccessCode:     c.accessCode,
-		FormattedCode:  protocol.FormatAccessCode(c.accessCode),
+		DeviceID:       id,
+		FormattedID:    protocol.FormatDeviceID(id),
+		AccessCode:     code,
+		FormattedCode:  protocol.FormatAccessCode(code),
 		ServerURL:      c.cfg.ServerURL,
 		Paired:         c.paired,
 		ReadOnly:       c.fs.ReadOnly(),
+		FilesOnly:      c.cfg.FilesOnly,
 		RootDir:        c.fs.RootDir(),
 		Shell:          c.shell,
 		RequireConfirm: c.cfg.RequireConfirm,
@@ -254,6 +269,7 @@ func (c *Client) notify() {
 
 // Run starts the agent reconnect loop (and optional stdin shortcuts) until ctx is canceled or Stop is called.
 func (c *Client) Run(ctx context.Context) error {
+	defer c.fs.CleanupAll()
 	if !c.cfg.NoInteractive {
 		go c.readStdinLoop()
 	}
@@ -269,11 +285,12 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 
 		err := c.runOnce(ctx)
-		c.fs.CleanupAll()
+		c.fs.Suspend()
 		c.cancelAll()
 
 		c.mu.Lock()
 		c.connected = false
+		c.rotating = false
 		c.ready = false
 		c.paired = ""
 		c.pendingConfirm = nil
@@ -322,48 +339,57 @@ func (c *Client) Stop() {
 }
 
 // RefreshCode rotates the access code (unless static) and updates the relay.
-func (c *Client) RefreshCode() {
+func (c *Client) RefreshCode() error {
 	newCode, err := protocol.GenerateAccessCode(protocol.AccessCodeLength)
 	if err != nil {
-		return
+		return err
 	}
 	c.mu.Lock()
-	c.accessCode = newCode
-	id := c.deviceID
-	conn := c.conn
-	c.mu.Unlock()
-	if conn != nil && id != "" {
-		c.sendSetAuth(conn, id, newCode)
+	if !c.ready || c.conn == nil || c.cfg.StaticCode != "" {
+		c.mu.Unlock()
+		return fmt.Errorf("当前未就绪或使用固定验证码，无法刷新")
 	}
-	c.printCard()
+	c.accessCode = newCode
+	c.ready = false
+	c.rotating = true
+	id, conn := c.deviceID, c.conn
+	c.mu.Unlock()
 	c.notify()
+	if err := c.sendSetAuth(conn, id, newCode); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	return nil
 }
 
-// Kick disconnects the active controller and rotates the access code.
-func (c *Client) Kick() {
+// Kick requests disconnection. The relay confirms via unpaired/auth_updated.
+func (c *Client) Kick() error {
 	c.mu.Lock()
-	conn := c.conn
+	conn, paired := c.conn, c.paired
 	c.mu.Unlock()
-	if conn != nil {
-		_ = conn.WriteJSON(protocol.Envelope{Type: protocol.TypeKick})
+	if conn == nil || paired == "" {
+		return fmt.Errorf("当前无主控连接")
+	}
+	if err := conn.WriteJSON(protocol.Envelope{Type: protocol.TypeKick}); err != nil {
+		return err
 	}
 	c.cancelAll()
 	c.fs.CleanupAll()
 	if c.cfg.StaticCode == "" {
-		c.RefreshCode()
-	} else {
-		c.logf("已断开当前主控连接")
+		return c.RefreshCode()
 	}
-	c.notify()
+	return nil
 }
 
 func (c *Client) runOnce(ctx context.Context) error {
 	wsURL := normalizeAgentURL(c.cfg.ServerURL)
+	tlsConfig, err := netutil.RelayTLS(wsURL, c.cfg.TLSPin)
+	if err != nil {
+		return err
+	}
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 15 * time.Second,
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: c.cfg.InsecureTLS,
-		},
+		TLSClientConfig:  tlsConfig,
 	}
 	if err := netutil.ConfigureWSDialer(&dialer, netutil.OutboundOptions{
 		ProxyMode: c.cfg.ProxyMode,
@@ -382,6 +408,16 @@ func (c *Client) runOnce(ctx context.Context) error {
 	done := make(chan struct{})
 	defer close(done)
 	conn.StartPinger(done)
+	// Close WS cleanly if ctx or quitCh fires.
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-c.quitCh:
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
 
 	c.mu.Lock()
 	preferredID := c.deviceID
@@ -425,20 +461,10 @@ func (c *Client) runOnce(ctx context.Context) error {
 	code := c.accessCode
 	c.mu.Unlock()
 
-	c.sendSetAuth(conn, regInfo.DeviceID, code)
-	c.printCard()
+	if err := c.sendSetAuth(conn, regInfo.DeviceID, code); err != nil {
+		return err
+	}
 	c.notify()
-
-	// Close WS cleanly if ctx or quitCh fires.
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-c.quitCh:
-			_ = conn.Close()
-		case <-done:
-		}
-	}()
 
 	for {
 		var msg protocol.Envelope
@@ -449,7 +475,12 @@ func (c *Client) runOnce(ctx context.Context) error {
 		case protocol.TypeAuthUpdated:
 			c.mu.Lock()
 			c.ready = true
+			if c.rotating {
+				c.rotations++
+				c.rotating = false
+			}
 			c.mu.Unlock()
+			c.printCard()
 			c.notify()
 
 		case protocol.TypePaired:
@@ -465,7 +496,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 			c.paired = ""
 			c.mu.Unlock()
 			c.cancelAll()
-			c.fs.CleanupAll()
+			c.fs.Suspend()
 			if msg.Error != "" {
 				c.logf("主控端已断开: %s", msg.Error)
 			} else {
@@ -501,11 +532,11 @@ func (c *Client) runOnce(ctx context.Context) error {
 	}
 }
 
-func (c *Client) sendSetAuth(conn *wsutil.Conn, deviceID, code string) {
+func (c *Client) sendSetAuth(conn *wsutil.Conn, deviceID, code string) error {
 	p, _ := protocol.MarshalPayload(protocol.SetAuthPayload{
 		CodeHash: protocol.ComputeCodeHash(deviceID, code),
 	})
-	_ = conn.WriteJSON(protocol.Envelope{
+	return conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypeSetAuth,
 		Payload: p,
 	})
@@ -560,20 +591,25 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	switch msg.Action {
 	case protocol.ActionSysInfo:
 		res = protocol.SysInfoResp{
-			Hostname: c.hostname,
-			OS:       runtime.GOOS,
-			Arch:     runtime.GOARCH,
-			Username: c.username,
-			HomeDir:  c.homeDir,
-			Cwd:      c.fs.DefaultCwd(),
-			Shell:    c.shell,
-			RootDir:  c.fs.RootDir(),
-			ReadOnly: c.fs.ReadOnly(),
+			Hostname:  c.hostname,
+			OS:        runtime.GOOS,
+			Arch:      runtime.GOARCH,
+			Username:  c.username,
+			HomeDir:   c.homeDir,
+			Cwd:       c.fs.DefaultCwd(),
+			Shell:     c.shell,
+			RootDir:   c.fs.RootDir(),
+			ReadOnly:  c.fs.ReadOnly(),
+			FilesOnly: c.cfg.FilesOnly,
 		}
 
 	case protocol.ActionExec:
 		if c.fs.ReadOnly() {
 			err = fmt.Errorf("agent is running in read-only mode")
+			break
+		}
+		if c.cfg.FilesOnly {
+			err = fmt.Errorf("文件模式禁止执行命令")
 			break
 		}
 		var req protocol.ExecReq
@@ -592,7 +628,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			}
 		}
 		resp := executil.Run(reqCtx, req, c.shell, cwd)
-		c.logf("EXEC [%s] %s (exit=%d, %dms)", resp.Shell, truncate(req.Command, 80), resp.ExitCode, resp.DurationMs)
+		c.logf("EXEC (exit=%d, %dms)", resp.ExitCode, resp.DurationMs)
 		res = resp
 
 	case protocol.ActionListDir:
@@ -619,9 +655,13 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			}
 		}
 
-	case protocol.ActionWriteFile:
+	case protocol.ActionWriteFile, protocol.ActionEditFile:
 		var req protocol.WriteFileReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
+			if msg.Action == protocol.ActionEditFile && (req.ExpectedRevision == "" || req.Append || req.MkdirParents) {
+				err = fmt.Errorf("编辑需要完整文件版本")
+				break
+			}
 			res, err = c.fs.WriteFile(req)
 			if err == nil {
 				c.logf("WRITE %s (%d bytes)", req.Path, len(req.Content))
@@ -793,6 +833,9 @@ func (c *Client) printCard() {
 		root = "不限制"
 	}
 	mode := "命令执行 + 文件读写"
+	if c.cfg.FilesOnly {
+		mode = "文件管理（禁止执行命令）"
+	}
 	if c.fs.ReadOnly() {
 		mode = "只读模式 (仅允许读取/列目录/下载)"
 	}
@@ -837,7 +880,8 @@ func (c *Client) logf(format string, args ...any) {
 		kind = "SAFE"
 	}
 	c.mu.Lock()
-	c.logs = append(c.logs, LogEntry{Time: ts, Kind: kind, Message: msg})
+	c.logSeq++
+	c.logs = append(c.logs, LogEntry{Seq: c.logSeq, Time: ts, Kind: kind, Message: msg})
 	if len(c.logs) > 200 {
 		c.logs = c.logs[len(c.logs)-200:]
 	}
@@ -846,7 +890,14 @@ func (c *Client) logf(format string, args ...any) {
 	c.mu.Unlock()
 	fmt.Fprintf(out, "[%s] %s\n", ts, msg)
 	if logFile != "" {
-		c.appendAuditLog(logFile, kind, msg)
+		summary := kind
+		if kind == "EXEC" && strings.HasPrefix(msg, "EXEC (exit=") {
+			summary = msg
+		}
+		if kind == "DELETE" && strings.HasPrefix(msg, "DELETE [回收站]") {
+			summary = "DELETE [回收站]"
+		}
+		c.appendAuditLog(logFile, kind, summary)
 	}
 	c.notify()
 }
