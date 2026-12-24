@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,9 +82,53 @@ func TestBinaryChunkUploadAndDownload(t *testing.T) {
 		t.Fatalf("upload size = %d, want %d", upRes.Size, len(orig))
 	}
 
+	// A paused, canceled download must not be reported as successfully verified.
+	hold := new(controller.PauseGate)
+	hold.SetPaused(true)
+	paused, cancelDownload := context.WithCancel(controller.WithPauseGate(ctx, hold))
+	started := make(chan struct{}, 1)
+	aborted := make(chan error, 1)
+	go func() {
+		_, err := c.DownloadFileWithProgress(paused, "remote.bin", localDst, func(done, total int64) {
+			if done == 0 {
+				started <- struct{}{}
+			}
+		})
+		aborted <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		cancelDownload()
+		t.Fatal("missing download progress")
+	}
+	snap := ag.Snapshot()
+	cancelDownload()
+	if len(snap.Active) != 1 || snap.Active[0].Direction != "send" || snap.Active[0].Size != int64(len(orig)) || snap.Active[0].Bytes != 0 {
+		t.Fatalf("invalid pending download: %+v", snap.Active)
+	}
+	if err := <-aborted; err == nil {
+		t.Fatal("canceled download succeeded")
+	}
+	verifyCount := func() int {
+		n := 0
+		for _, entry := range ag.Snapshot().Logs {
+			if strings.HasPrefix(entry.Message, "DOWNLOAD DONE ") {
+				n++
+			}
+		}
+		return n
+	}
+	if len(ag.Snapshot().Active) != 0 || verifyCount() != 0 {
+		t.Fatal("canceled download remained active or reported success")
+	}
+
 	dlRes, err := c.DownloadFile(ctx, "remote.bin", localDst)
 	if err != nil {
 		t.Fatalf("binary download failed: %v", err)
+	}
+	if len(ag.Snapshot().Active) != 0 || verifyCount() != 1 {
+		t.Fatal("expected a single completion after verification")
 	}
 	if dlRes.SHA256 != upRes.SHA256 {
 		t.Fatalf("sha mismatch: dl=%s up=%s", dlRes.SHA256, upRes.SHA256)

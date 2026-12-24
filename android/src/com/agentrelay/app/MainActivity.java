@@ -34,7 +34,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
         webView.setWebChromeClient(new android.webkit.WebChromeClient());
-        webView.setBackgroundColor(0xFFF4F7FA);
+        applyTheme(getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getString("theme", "system"));
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         setContentView(webView);
         webView.loadUrl("file:///android_asset/index.html");
@@ -82,7 +82,39 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private void applyTheme(String theme) {
+        boolean night = (getResources().getConfiguration().uiMode &
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        boolean dark = "dark".equals(theme) || ("system".equals(theme) && night);
+        int color = dark ? 0xFF1B2029 : 0xFFFFFFFF;
+        getWindow().setStatusBarColor(color);
+        getWindow().setNavigationBarColor(Build.VERSION.SDK_INT >= 26 ? color : 0xFF11141A);
+        int flags = dark ? 0 : android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (!dark && Build.VERSION.SDK_INT >= 26) flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        getWindow().getDecorView().setSystemUiVisibility(flags);
+        webView.setBackgroundColor(dark ? 0xFF11141A : 0xFFF2F6FB);
+    }
+
     private class Bridge {
+        @JavascriptInterface
+        public void setTheme(String theme) {
+            if (!"dark".equals(theme) && !"light".equals(theme) && !"system".equals(theme)) return;
+            getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).edit().putString("theme", theme).apply();
+            runOnUiThread(() -> applyTheme(theme));
+        }
+
+        @JavascriptInterface
+        public void pauseTransfer(String id, boolean paused) {
+            if (id != null && id.matches("[a-f0-9]{24}"))
+                AgentRelayService.sendCommand((paused ? "pause " : "resume ") + id);
+        }
+
+        @JavascriptInterface
+        public void setConfirmation(boolean required) {
+            getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).edit().putBoolean("require_confirm", required).apply();
+        }
+
         @JavascriptInterface
         public String getState() {
             return AgentRelayService.getStateJson(MainActivity.this, true);
@@ -153,8 +185,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void respondConfirm(boolean allow) {
-            AgentRelayService.respondConfirm(allow);
+        public void respondConfirm(boolean allow, long expected) {
+            AgentRelayService.respondConfirm(allow, expected);
         }
 
         @JavascriptInterface

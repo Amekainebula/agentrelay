@@ -151,8 +151,24 @@ func (c *Client) chunks(ctx context.Context, p *checkpoint, total int64, size in
 	}
 	work, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	idle := time.AfterFunc(transferIdle, func() { stop(ErrIdle) })
+	gate, _ := ctx.Value(gateKey{}).(*PauseGate)
+	idle := time.NewTimer(transferIdle)
 	defer idle.Stop()
+	go func() {
+		for {
+			select {
+			case <-work.Done():
+				return
+			case <-idle.C:
+				if delay := gate.idleRemaining(); delay > 0 {
+					idle.Reset(delay)
+					continue
+				}
+				stop(ErrIdle)
+				return
+			}
+		}
+	}()
 	var mu sync.Mutex
 	next := p.offset
 	done := make(map[int64]int64)
@@ -160,6 +176,9 @@ func (c *Client) chunks(ctx context.Context, p *checkpoint, total int64, size in
 	for range window {
 		wg.Go(func() {
 			for work.Err() == nil {
+				if gate.wait(work) != nil {
+					return
+				}
 				mu.Lock()
 				if next >= total {
 					mu.Unlock()
@@ -306,7 +325,9 @@ func (c *Client) DownloadFileWithProgress(ctx context.Context, remote, local str
 	if b.TransferID == "" || b.Size < 0 {
 		return out, errors.New("下载会话无效")
 	}
-	defer c.finishTransfer(ctx, protocol.ActionDownloadEnd, protocol.DownloadEndReq{TransferID: b.TransferID})
+	defer func() {
+		c.finishTransfer(ctx, protocol.ActionDownloadEnd, protocol.DownloadEndReq{TransferID: b.TransferID, Verified: err == nil})
+	}()
 	if p.digest != "" && p.digest != b.SHA256 {
 		return out, errors.New("下载源文件已变化，停止续传")
 	}

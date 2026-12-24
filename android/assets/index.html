@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>AgentRelay</title>
   <style>
     :root {
@@ -18,43 +18,35 @@
       position: sticky; top: 0; z-index: 10;
     }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
-    .brand img { width: 28px; height: 28px; border-radius: 7px; }
-    .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; background: rgba(255,255,255,.12); padding: 4px 10px; border-radius: 999px; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
-    .dot.ok { background: #34d399; box-shadow: 0 0 8px rgba(52,211,153,.8); }
+    .dot.ok { background: #12b54b; }
     .dot.err { background: #f87171; }
     main { padding: 14px; display: flex; flex-direction: column; gap: 12px; max-width: 560px; margin: 0 auto; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
-    .hero { background: linear-gradient(135deg, #0f172a 0%, #0e3a4a 100%); color: #fff; border: 0; }
-    .box { background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
-    .label { font-size: 12px; color: #94a3b8; display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
-    .val { font-family: var(--mono); font-size: 26px; font-weight: 700; letter-spacing: 2px; }
-    .val.code { color: #5eead4; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; }
     .btn {
       flex: 1; border: 1px solid var(--border); background: #fff; color: var(--text);
       padding: 10px 12px; border-radius: 10px; font-size: 14px; font-weight: 600; text-align: center;
     }
     .btn-primary { background: linear-gradient(135deg, #0ea5e9, #10b981); border: 0; color: #fff; }
-    .btn-danger { background: #fef2f2; border-color: #fecaca; color: #dc2626; }
-    .btn-ghost { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.22); color: #fff; padding: 4px 10px; font-size: 12px; border-radius: 7px; flex: 0 0 auto; }
+    .btn-danger { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
     .title { font-size: 14px; font-weight: 700; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
     .field { margin-bottom: 10px; }
     .field label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
-    input[type=text] { width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; font-family: var(--mono); }
+    input[type=text], input[type=password] { width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; font-family: var(--mono); }
     .toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 8px 0; }
     .toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
     .log-bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
-    .chip { border: 1px solid var(--border); background: #f8fafc; color: var(--muted); padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+    .chip { border: 1px solid var(--border); background: #f8fafc; color: var(--muted); padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
     .chip.active { background: var(--navy); border-color: var(--navy); color: #fff; }
     .log-wrap { position: relative; }
-    .logs { font-family: var(--mono); font-size: 11.5px; background: #0f172a; color: #e2e8f0; border-radius: 10px; padding: 10px; height: 210px; overflow-y: auto; line-height: 1.55; word-break: break-word; }
+    .logs { font-family: var(--mono); font-size: 12px; background: #0f172a; color: #e2e8f0; border-radius: 10px; padding: 10px; height: 210px; overflow-y: auto; line-height: 1.55; word-break: break-word; }
     .log-k { color: #38bdf8; font-weight: 700; margin-right: 6px; }
     .log-k.SAFE { color: #f87171; }
     .log-k.WRITE, .log-k.UPLOAD, .log-k.MKDIR { color: #34d399; }
     .log-k.DELETE { color: #fb923c; }
     .log-k.INFO { color: #94a3b8; }
-    .jump-btn { position: absolute; right: 10px; bottom: 10px; background: #0ea5e9; color: #fff; border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600; }
+    .jump-btn { position: absolute; right: 10px; bottom: 10px; background: #1559ed; color: #fff; border: 0; border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; }
     .confirm {
       position: fixed; top: 68px; left: 12px; right: 12px; z-index: 99;
       max-width: 536px; margin: 0 auto;
@@ -94,44 +86,18 @@
     .alert-pill.err .alert-ic { background: rgba(239,68,68,.24); color: #fca5a5; }
     .alert-pill.warn .alert-ic { background: rgba(245,158,11,.24); color: #fcd34d; }
     .alert-t { font-size: 12.5px; font-weight: 700; color: #f8fafc; line-height: 1.3; }
-    .alert-d { font-size: 11.5px; color: #cbd5e1; line-height: 1.35; margin-top: 1px; word-break: break-word; }
-    .tabs { display: flex; gap: 6px; background: #e2e8f0; padding: 4px; border-radius: 11px; }
-    .tabs button {
-      flex: 1; border: 0; background: transparent; color: #475569; padding: 7px 10px;
-      border-radius: 8px; font-size: 13px; font-weight: 700;
-    }
-    .tabs button.active { background: #0f172a; color: #fff; box-shadow: 0 2px 6px rgba(15,23,42,.18); }
+    .alert-d { font-size: 12px; color: #cbd5e1; line-height: 1.35; margin-top: 1px; word-break: break-word; }
     .dir-row { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
     .dir-row input { flex: 1; min-width: 0; padding: 6px 9px; font-size: 12.5px; font-family: var(--mono); border: 1px solid var(--border); border-radius: 7px; }
-    .dir-save { border: 0; background: #0ea5e9; color: #fff; font-size: 12px; font-weight: 700; padding: 6px 11px; border-radius: 7px; flex-shrink: 0; }
-    .tx-list { display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto; }
+    .dir-save { border: 0; background: #1559ed; color: #fff; font-size: 12px; font-weight: 700; padding: 6px 11px; border-radius: 7px; flex-shrink: 0; }
     .tx-empty { font-size: 12.5px; color: var(--muted); text-align: center; padding: 14px 0; }
-    .tx-item {
-      display: flex; align-items: center; gap: 10px; padding: 9px 11px;
-      background: #f8fafc; border: 1px solid var(--border); border-radius: 10px;
-    }
-    .tx-badge {
-      font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; flex-shrink: 0;
-    }
-    .tx-badge.recv { background: #ecfdf5; color: #059669; }
-    .tx-badge.send { background: #e0f2fe; color: #0369a1; }
-    .tx-badge.del { background: #f1f5f9; color: #64748b; }
-    .tx-item.del .tx-name { text-decoration: line-through; color: #64748b; }
-    .tx-main { min-width: 0; flex: 1; }
-    .tx-name { font-size: 13px; font-weight: 600; color: var(--text); word-break: break-all; }
-    .tx-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 2px; word-break: break-all; }
-    .tx-copy {
-      border: 1px solid var(--border); background: #fff; color: #0369a1;
-      font-size: 11.5px; font-weight: 600; padding: 6px 10px; border-radius: 7px; flex-shrink: 0;
-    }
     .mini-act {
       border: 0; background: #f1f5f9; color: #334155; font-weight: 600; font-size: 12px;
       padding: 6px 11px; border-radius: 7px; min-height: 30px;
     }
-    .mini-act.primary { color: #0284c7; background: #e0f2fe; }
+    .mini-act.primary { color: #0758be; background: #e0f2fe; }
     .mini-act:active { filter: brightness(.94); }
     .hidden { display: none !important; }
-    .hint { font-size: 12px; color: #cbd5e1; margin-top: 8px; }
     .err { color: #fca5a5; font-size: 12px; margin-top: 6px; }
     .modal-bg {
       position: fixed; inset: 0; background: rgba(15,23,42,.55); display: flex;
@@ -145,102 +111,66 @@
     .modal-body { padding: 14px 16px; font-size: 13.5px; line-height: 1.55; color: #334155; }
     .modal-foot { padding: 10px 16px; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 8px; }
   </style>
-</head>
-<body>
-  <header>
-    <div class="brand">
-      <img src="icon.png" alt="AgentRelay" />
-      <span>AgentRelay</span>
-    </div>
-    <div class="pill"><span id="dot" class="dot"></span><span id="statusTxt">未启动</span></div>
-  </header>
-
-  <main>
-    <div id="confirmBox" class="confirm hidden">
-      <strong style="color:#92400e">收到远程连接请求</strong>
-      <div id="confirmText" style="margin:6px 0 10px;color:#78350f;font-size:13px"></div>
-      <div class="row">
-        <button class="btn btn-primary" onclick="handleConfirm(true)">允许</button>
-        <button class="btn btn-danger" onclick="handleConfirm(false)">拒绝</button>
-      </div>
-    </div>
-
-    <div class="card hero">
-      <div class="box">
-        <div class="label">
-          <span>识别码 (ID)</span>
-          <button class="btn-ghost" onclick="copyID()">复制</button>
-        </div>
-        <div id="devID" class="val">--- --- ---</div>
-      </div>
-      <div class="box">
-        <div class="label">
-          <span>临时验证码</span>
-          <div style="display:flex;gap:6px">
-            <button class="btn-ghost" onclick="copyCode()">复制</button>
-            <button class="btn-ghost" onclick="refreshCode()">刷新</button>
-          </div>
-        </div>
-        <div id="devCode" class="val code">---- ----</div>
-      </div>
-      <div class="row">
-        <button id="btnToggle" class="btn btn-primary" onclick="toggleRun()">启动被控</button>
-        <button id="btnKick" class="btn btn-danger hidden" onclick="kickCtrl()">断开主控</button>
-      </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
-        <div id="pairedHint" class="hint" style="margin:0">中继地址可在下方设置中配置</div>
-        <button id="btnPing" class="btn-ghost" onclick="pingRelay()">测延迟</button>
-      </div>
-      <div id="errHint" class="err hidden"></div>
-    </div>
-
-    <div class="card">
-      <div class="tabs" style="margin-bottom:12px">
-        <button id="mTabLog" class="active" onclick="switchMobileTab('log')">操作日志</button>
-        <button id="mTabTx" onclick="switchMobileTab('tx')">已传输文件</button>
-      </div>
-
-      <div id="mPaneLog">
-        <div class="title" style="margin-bottom:8px">
-          <div class="log-bar" style="margin:0">
-            <button class="chip active" data-f="ALL" onclick="setFilter('ALL')">全部</button>
-            <button class="chip" data-f="EXEC" onclick="setFilter('EXEC')">命令</button>
-            <button class="chip" data-f="FILE" onclick="setFilter('FILE')">文件</button>
-            <button class="chip" data-f="SAFE" onclick="setFilter('SAFE')">安全</button>
-          </div>
-          <div style="display:flex;gap:6px;flex-shrink:0">
-            <button class="mini-act primary" onclick="copyLogs()">复制</button>
-            <button class="mini-act" onclick="clearLogs()">清空</button>
-          </div>
-        </div>
-        <div class="log-wrap">
-          <div id="logBox" class="logs">等待启动...</div>
-          <button id="jumpBtn" class="jump-btn hidden" onclick="scrollBottom()">↓ 最新</button>
-        </div>
-      </div>
-
-      <div id="mPaneTx" class="hidden">
-        <div style="font-size:11.5px;color:#64748b;margin-bottom:5px;font-weight:600">默认传输目录（点击保存自动应用）</div>
+<link href="mobile.css" rel="stylesheet">
+</head><body>
+<header><div class="brand"><b>AR</b>AgentRelay</div>
+<button class="icon" title="设置" data-icon="settings" onclick="mobilePage('settings')"></button></header>
+<main>
+<section id="home">
+<div class="profile">
+<svg class="art" viewBox="0 0 270 148" stroke="currentColor" fill="none" stroke-width="3">
+<circle cx="135" cy="74" r="73" fill="var(--tint)" stroke="none"/>
+<g fill="currentColor" stroke="none"><path d="M50 23l2 5 4 2-4 2-2 5-2-5-4-2 4-2ZM214 17l2 5 4 2-4 2-2 5-2-5-4-2 4-2ZM12 79l2 4 4 2-4 2-2 4-2-4-4-2 4-2ZM254 83l2 4 4 2-4 2-2 4-2-4-4-2 4-2Z"/>
+<ellipse cx="46" cy="119" rx="32" ry="4" opacity=".17"/><ellipse cx="190" cy="118" rx="66" ry="5" opacity=".17"/></g>
+<path d="M76 84q27-12 57 0" stroke-dasharray="1 7" stroke-linecap="round"/>
+<rect x="26" y="48" width="37" height="66" rx="6" fill="var(--screen)"/>
+<path d="M28 105l33-44v16l-27 35h-4q-2-1-2-7" stroke="none" fill="#fff" opacity=".37"/>
+<circle cx="44" cy="54" r="1" stroke-width="1"/>
+<rect x="134" y="42" width="102" height="65" rx="4" fill="var(--screen)"/>
+<path d="M136 91l36-47h21l-47 61h-10ZM163 105l47-61h19l-46 61Z" stroke="none" fill="white" opacity=".45"/>
+<path d="M122 108h126q0 9-11 9H133q-11 0-11-9Z" fill="var(--card)"/><path d="M175 110h20"/>
+</svg>
+<h1 id="model">Android</h1>
+<div class="line status"><span id="dot" class="dot"></span><span id="statusTxt">未启动</span><span id="pairedHint"></span></div>
+<div id="errHint" class="err hidden"></div>
+</div>
+<div class="card pairing">
+<div class="line data"><div class="grow"><small>本机识别码</small><strong id="devID">--- --- ---</strong></div><button class="icon" title="复制识别码" data-icon="copy" onclick="copyID()"></button></div>
+<div class="line data"><div class="grow"><small id="kindCode">临时验证码</small><strong id="devCode">•••• ••••</strong></div>
+<button class="icon" title="显示验证码" data-icon="eye" id="reveal" onclick="showCode()"></button>
+<button class="icon" title="复制验证码" data-icon="copy" onclick="copyCode()"></button>
+<button class="icon" title="刷新验证码" data-icon="refresh" onclick="refreshCode()"></button></div>
+<button id="copyAll" class="btn btn-primary" onclick="copyAllInfo()"><i data-icon="copy"></i>复制配对信息</button>
+</div>
+<div class="card options">
+<button class="line" onclick="openSecurity()"><i data-icon="files"></i>允许访问<span id="mode" class="end"></span> 〉</button>
+<button class="line" id="requireLocal" role="switch" onclick="toggleApproval()"><i data-icon="shield"></i>连接需确认<span class="end switch"></span></button>
+<button class="line" onclick="pingRelay()"><i data-icon="signal"></i>中继延迟<span class="end" id="btnPing">点击测速</span></button></div>
+<button id="btnToggle" class="btn outline" onclick="toggleRun()">启动被控</button>
+<button id="btnKick" class="btn btn-danger hidden" onclick="kickCtrl()">断开主控</button>
+</section>
+<section id="tx" class="hidden"><h1>传输</h1>
+<div class="card line" id="txDevice"><i data-icon="devices"></i><span id="peerName"></span></div>
+<div class="card segments"><button class="active" onclick="chooseFilter(this,'')">全部</button><button onclick="chooseFilter(this,'recv')">接收</button><button onclick="chooseFilter(this,'send')">发送</button></div>
+<div id="active"></div><div class="line"><h2>传输记录</h2><button class="link end" onclick="clearTx()">清除记录</button></div>
+<div id="txList" class="card"></div>
+<div class="card">
+<button class="line" onclick="mobile('folderEdit').classList.toggle('hidden')"><i data-icon="files"></i><div class="grow">接收目录<small id="dirName"></small></div>〉</button>
+<div class="hidden" id="folderEdit">
         <div class="dir-row">
           <input id="txDefaultDir" type="text" placeholder="/sdcard/Download" />
           <button class="dir-save" style="background:#f1f5f9;color:#0f172a;border:1px solid var(--border)" onclick="AndroidBridge.pickFolder('txDefaultDir')">选择</button>
           <button class="dir-save" onclick="applyDefaultDir()">保存</button>
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <span style="font-size:12px;color:#64748b;font-weight:600">传输记录</span>
-          <div style="display:flex;gap:6px">
-            <button class="mini-act primary" onclick="AndroidBridge.openDownloads()">打开下载目录</button>
-            <button class="mini-act" onclick="clearTx()">清空</button>
-          </div>
-        </div>
-        <div id="txList" class="tx-list"><div class="tx-empty">暂无文件传输记录</div></div>
-      </div>
-    </div>
-
+<button class="link" onclick="AndroidBridge.openDownloads()">打开下载目录</button></div></div>
+</section>
+<section id="settings" class="hidden">
+<h1>设置</h1>
+<label class="card line">外观主题<select class="end" id="theme" onchange="setAppearance(this.value)"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
     <div class="card settings-card">
       <div class="settings-header" onclick="toggleSettings()">
         <span>连接与安全设置</span>
-        <span id="settingsToggleTxt" style="color:#0284c7;font-weight:600;font-size:13px">展开</span>
+        <span id="settingsToggleTxt" style="color:#0758be;font-weight:600;font-size:13px">展开</span>
       </div>
       <div id="settingsBody" class="settings-body">
         <div class="field">
@@ -263,11 +193,11 @@
         </div>
         <div class="field">
           <label>私有中继密钥（可选）</label>
-          <input id="serverKey" type="text" placeholder="留空表示不启用" />
+          <input id="serverKey" type="password" autocomplete="off" placeholder="留空表示不启用" />
         </div>
         <div class="field">
           <label>固定验证码（可选）</label>
-          <input id="staticCode" type="text" autocomplete="off" style="text-transform:uppercase" placeholder="留空每次随机" oninput="formatCodeInput(this)" />
+          <input id="staticCode" type="password" autocomplete="off" style="text-transform:uppercase" placeholder="留空每次随机" oninput="formatCodeInput(this)" />
         </div>
         <label class="toggle"><input id="rootMode" type="checkbox" /> Root 模式运行（调用 su，需已授权）</label>
         <div class="field">
@@ -282,15 +212,43 @@
         </div>
       </div>
     </div>
-  </main>
-
+<div class="card"><h2>操作日志</h2>
+      <div id="mPaneLog">
+        <div class="title" style="margin-bottom:8px">
+          <div class="log-bar" style="margin:0">
+            <button class="chip active" data-f="ALL" onclick="setFilter('ALL')">全部</button>
+            <button class="chip" data-f="EXEC" onclick="setFilter('EXEC')">命令</button>
+            <button class="chip" data-f="FILE" onclick="setFilter('FILE')">文件</button>
+            <button class="chip" data-f="SAFE" onclick="setFilter('SAFE')">安全</button>
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0">
+            <button class="mini-act primary" onclick="copyLogs()">复制</button>
+            <button class="mini-act" onclick="clearLogs()">清空</button>
+          </div>
+        </div>
+        <div class="log-wrap">
+          <div id="logBox" class="logs">等待启动...</div>
+          <button id="jumpBtn" class="jump-btn hidden" onclick="scrollBottom()">↓ 最新</button>
+        </div>
+      </div>
+</div></section></main>
+<nav><button data-tab="home" class="active" onclick="mobilePage('home')"><i data-icon="phone"></i>本机</button><button data-tab="tx" onclick="mobilePage('tx')"><i data-icon="transfers"></i>传输</button><button data-tab="settings" onclick="mobilePage('settings')"><i data-icon="settings"></i>设置</button></nav>
+<div id="confirmBox" class="hidden" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+<div class="sheet"><div class="grip"></div>
+<h1 id="authTitle" class="line"><i data-icon="shield"></i>允许远程连接？</h1>
+<div class="line caller"><i data-icon="devices"></i><b id="confirmText" class="grow"></b><small id="timer"></small></div>
+<div class="access"><div class="line"><i data-icon="files"></i><div><b id="scopeTitle"></b><small id="scopeText"></small></div></div>
+<div class="line"><i data-icon="exec"></i><b id="execText"></b></div></div>
+<p>仅允许你认识的设备连接。</p>
+<div class="row"><button class="btn" onclick="handleConfirm(false)">拒绝</button><button class="btn btn-primary" id="accept" onclick="handleConfirm(true)">允许本次连接</button></div>
+</div></div>
   <div id="appDialogModal" class="modal-bg hidden" onclick="if(event.target===this) closeAppConfirm(false)">
     <div class="modal-card">
       <div id="appDialogTitle" class="modal-head">确认操作</div>
       <div id="appDialogMsg" class="modal-body"></div>
       <div class="modal-foot">
         <button type="button" class="btn" onclick="closeAppConfirm(false)">取消</button>
-        <button id="btnAppDialogOk" type="button" class="btn btn-danger" onclick="closeAppConfirm(true)">确认授权</button>
+        <button id="btnAppDialogOk" type="button" class="btn btn-danger" onclick="closeAppConfirm(true)">确认</button>
       </div>
     </div>
   </div>
@@ -309,6 +267,7 @@
     </div>
   </div>
 
+<script src="mobile.js"></script>
   <script>
     let cur = {};
     let loaded = false;
@@ -398,27 +357,6 @@
       if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
       return (n / 1073741824).toFixed(2) + ' GB';
     }
-    function renderTransfers(list) {
-      const box = document.getElementById('txList');
-      const items = list || [];
-      const key = items.map(t => `${t.dir}|${t.time}|${t.path}|${t.deleted ? 1 : 0}|${t.delete_mode || ''}`).join('||');
-      if (key === lastTxKey) return;
-      lastTxKey = key;
-      if (!items.length) {
-        box.innerHTML = '<div class="tx-empty">暂无文件传输记录</div>';
-        return;
-      }
-      box.innerHTML = items.map((t, i) => {
-        let badge = '';
-        if (t.deleted) {
-          badge = `<span class="tx-badge del">${esc(t.delete_mode === '回收站' ? '回收站' : '已删除')}</span>`;
-        } else {
-          badge = t.dir === 'recv' ? '<span class="tx-badge recv">收到</span>' : '<span class="tx-badge send">发给主控</span>';
-        }
-        const sz = fmtSize(t.size);
-        return `<div class="tx-item ${t.deleted ? 'del' : ''}">${badge}<div class="tx-main"><div class="tx-name">${esc(t.name)}</div><div class="tx-meta">${esc(t.time)}${sz ? ' · ' + sz : ''} · ${esc(t.path)}</div></div><button class="tx-copy" onclick="copyTxPath(${i})">复制路径</button></div>`;
-      }).join('');
-    }
     function copyTxPath(i) {
       const items = cur.transfers || [];
       if (items[i] && items[i].path) AndroidBridge.copyText(items[i].path, '已复制文件路径');
@@ -438,12 +376,6 @@
         showAlert('ok', '已选择目录', path, 2200);
       }
     };
-    function switchMobileTab(t) {
-      document.getElementById('mTabLog').classList.toggle('active', t === 'log');
-      document.getElementById('mTabTx').classList.toggle('active', t === 'tx');
-      document.getElementById('mPaneLog').classList.toggle('hidden', t !== 'log');
-      document.getElementById('mPaneTx').classList.toggle('hidden', t !== 'tx');
-    }
     function applyDefaultDir() {
       const dir = (document.getElementById('txDefaultDir').value || '').trim() || '/sdcard/Download';
       document.getElementById('defaultDir').value = dir;
@@ -539,7 +471,8 @@
     }
     function handleConfirm(allow) {
       document.getElementById('confirmBox').classList.add('hidden');
-      AndroidBridge.respondConfirm(allow);
+      if(allow && Date.now()>=cur.confirm_until)return;
+      AndroidBridge.respondConfirm(allow,cur.confirm_until);
       if (!allow) showAlert('warn', '已拒绝远程连接', '本次连接请求已被拒绝', 2500);
       setTimeout(poll, 120);
     }
@@ -564,7 +497,7 @@
         if (!document.getElementById('server').value.trim()) {
           toggleBusy = false;
           btn.disabled = false;
-          document.getElementById('settingsBody').classList.remove('hidden');
+          openSecurity();
           showAlert('warn', '未配置中继', '请先填写中继服务器地址', 2600);
           return;
         }
@@ -671,7 +604,7 @@
           }
         }
         document.getElementById('devID').textContent = cur.device_id || '--- --- ---';
-        document.getElementById('devCode').textContent = cur.access_code || '---- ----';
+        paintMobile(ready);
 
         const dot = document.getElementById('dot');
         const st = document.getElementById('statusTxt');
@@ -684,24 +617,15 @@
 
         const btn = document.getElementById('btnToggle');
         if (!toggleBusy) {
-          btn.textContent = cur.running ? '停止被控' : '启动被控';
-          btn.className = cur.running ? 'btn btn-danger' : 'btn btn-primary';
+          btn.innerHTML = cur.running ? glyph('pause')+' 暂停被控' : '启动被控';
+          btn.className = cur.running ? 'btn outline' : 'btn btn-primary';
         }
         document.getElementById('btnKick').classList.toggle('hidden', !cur.paired);
 
-        document.getElementById('pairedHint').textContent = cur.paired
-          ? '当前主控: ' + cur.paired
-          : (cur.settings && cur.settings.server ? '中继: ' + cur.settings.server : '请先填写中继服务器地址');
-
+        mobile('pairedHint').textContent=cur.paired?' · '+cur.paired:ready?' · 等待配对':cur.settings?.server?'':' · 请先配置中继';
         const eh = document.getElementById('errHint');
         if (cur.last_error) { eh.textContent = cur.last_error; eh.classList.remove('hidden'); }
         else eh.classList.add('hidden');
-
-        const cb = document.getElementById('confirmBox');
-        if (cur.pending_confirm) {
-          cb.classList.remove('hidden');
-          document.getElementById('confirmText').textContent = cur.pending_confirm;
-        } else cb.classList.add('hidden');
 
         if (!loaded && cur.settings) {
           loaded = true;
@@ -745,7 +669,7 @@
         }
         renderLogs(false);
         renderTransfers(cur.transfers);
-      } catch (e) {}
+      } catch (e) {console.error(e)}
     }
     poll();
     setInterval(poll, 800);

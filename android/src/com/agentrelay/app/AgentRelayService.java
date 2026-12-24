@@ -36,7 +36,7 @@ public class AgentRelayService extends Service {
 
     private static final Pattern PAT_UPLOAD_DONE = Pattern.compile("^UPLOAD DONE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
     private static final Pattern PAT_WRITE = Pattern.compile("^WRITE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
-    private static final Pattern PAT_DOWNLOAD = Pattern.compile("^DOWNLOAD START\\s+(.+)$");
+    private static final Pattern PAT_DOWNLOAD = Pattern.compile("^DOWNLOAD DONE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
     private static final Pattern PAT_DELETE = Pattern.compile("^DELETE\\s+(?:\\[([^\\]]+)\\]\\s+)?(.+?)(?:\\s+\\(recursive=(true|false)\\))?$");
     private static final String DEFAULT_ANDROID_DIR = "/sdcard/Download";
     private static final String PREF_TRANSFERS = "transfers_json";
@@ -50,6 +50,9 @@ public class AgentRelayService extends Service {
     private static volatile String sAccessCode = "";
     private static volatile String sPaired = "";
     private static volatile String sPendingConfirm = "";
+    private static long sDeadline;
+    private static boolean sReadOnly, sFilesOnly, sRequireConfirm;
+    private static JSONArray sActive;
     private static volatile String sLastError = "";
     private static final List<JSONObject> sLogs = new ArrayList<>();
     private static final List<JSONObject> sTransfers = new ArrayList<>();
@@ -276,12 +279,17 @@ public class AgentRelayService extends Service {
             JSONObject state = new JSONObject(raw);
             if (!state.has("ready")) return;
             sReady = state.getBoolean("ready");
+            sActive = state.optJSONArray("active_transfers");
+            sReadOnly = state.optBoolean("read_only", true);
+            sFilesOnly = state.optBoolean("files_only", true);
+            sRequireConfirm = state.optBoolean("require_confirm", true);
             sRotations = state.optLong("rotations");
             sDeviceId = sReady ? state.optString("formatted_id") : "";
             sAccessCode = sReady ? state.optString("formatted_code") : "";
             sPaired = state.optString("paired");
             sLastError = state.optString("last_error");
             JSONObject pending = state.optJSONObject("pending_confirm");
+            sDeadline = pending == null ? 0 : pending.optLong("expires_at");
             sPendingConfirm = pending == null ? "" : pending.optString("client_name") + " (" + pending.optString("remote_addr") + ")";
             JSONArray logs = state.optJSONArray("logs");
             if (logs != null) for (int i = 0; i < logs.length(); i++) {
@@ -364,8 +372,9 @@ public class AgentRelayService extends Service {
         } catch (Exception ignored) {}
     }
 
-    public static void respondConfirm(boolean allow) {
+    public static void respondConfirm(boolean allow, long expected) {
         synchronized (LOCK) {
+            if (sPendingConfirm.isEmpty() || expected != sDeadline || System.currentTimeMillis() >= sDeadline) return;
             sPendingConfirm = "";
             sendLineLocked(allow ? "y" : "n");
         }
@@ -395,6 +404,18 @@ public class AgentRelayService extends Service {
         synchronized (LOCK) {
             try {
                 out.put("running", sRunning);
+                out.put("model", Build.MODEL);
+                out.put("theme", sp.getString("theme", "system"));
+                out.put("system_dark", (ctx.getResources().getConfiguration().uiMode &
+                        android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                        android.content.res.Configuration.UI_MODE_NIGHT_YES);
+                out.put("confirm_until", sDeadline);
+                if (sReady) {
+                    out.put("active_transfers", sActive);
+                    out.put("read_only", sReadOnly);
+                    out.put("files_only", sFilesOnly);
+                    out.put("require_confirm", sRequireConfirm);
+                }
                 out.put("ready", sReady);
                 out.put("rotations", sRotations);
                 out.put("device_id", sDeviceId);
@@ -585,6 +606,7 @@ public class AgentRelayService extends Service {
         } else if (md.find()) {
             dir = "send";
             path = md.group(1).trim();
+            try { size = Long.parseLong(md.group(2)); } catch (NumberFormatException ignored) {}
         } else {
             return;
         }
@@ -596,6 +618,8 @@ public class AgentRelayService extends Service {
             try {
                 JSONObject o = new JSONObject();
                 o.put("dir", dir);
+                o.put("completed", true);
+                o.put("verified", "send".equals(dir) || mu.matches());
                 o.put("name", name);
                 o.put("path", path);
                 o.put("size", size);

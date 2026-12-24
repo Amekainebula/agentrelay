@@ -25,7 +25,7 @@ import (
 	"agentrelay/internal/protocol"
 )
 
-//go:embed ui/index.html assets/icon.png
+//go:embed ui/index.html ui/desktop.css ui/desktop.js assets/icon.png
 var embeddedFS embed.FS
 
 // DefaultServerURL can be optionally injected at build time via:
@@ -216,6 +216,7 @@ type UploadTask struct {
 	Sent       int64  `json:"sent"`
 	Percent    int    `json:"percent"`
 	Retryable  bool   `json:"retryable,omitempty"`
+	Paused     bool   `json:"paused,omitempty"`
 	SpeedBps   int64  `json:"speed_bps"`
 	Status     string `json:"status"` // queued, uploading, done, canceled, deleted, error
 	Error      string `json:"error,omitempty"`
@@ -226,6 +227,7 @@ type UploadTask struct {
 type uploadEntry struct {
 	task       UploadTask
 	tmpPath    string
+	gate       *controller.PauseGate
 	cancel     context.CancelFunc
 	lastPush   time.Time
 	peer       string
@@ -246,6 +248,7 @@ type DownloadTask struct {
 	Received   int64  `json:"received"`
 	Percent    int    `json:"percent"`
 	Retryable  bool   `json:"retryable,omitempty"`
+	Paused     bool   `json:"paused,omitempty"`
 	SpeedBps   int64  `json:"speed_bps"`
 	Status     string `json:"status"` // queued, downloading, done, canceled, error
 	Error      string `json:"error,omitempty"`
@@ -255,6 +258,7 @@ type DownloadTask struct {
 
 type downloadEntry struct {
 	task       DownloadTask
+	gate       *controller.PauseGate
 	cancel     context.CancelFunc
 	lastPush   time.Time
 	peer       string
@@ -273,6 +277,9 @@ const (
 
 // App coordinates the local loopback UI server, target agent, and remote controller.
 type App struct {
+	prefs           preferences
+	hostname        string
+	ctrlScope       string
 	settingsWarning string
 	grant           *handoff
 	token           string
@@ -322,7 +329,8 @@ func New(opts Options) *App {
 		exe = "AgentRelay.exe"
 	}
 	settings, loadErr := readSettings()
-	app := &App{
+	host, _ := os.Hostname()
+	app := &App{prefs: readPreferences(), hostname: host,
 		token:      hex.EncodeToString(buf),
 		exePath:    exe,
 		settings:   settings,
@@ -343,6 +351,19 @@ func New(opts Options) *App {
 		if app.execCancel != nil {
 			app.execCancel()
 			app.execCancel = nil
+		}
+		// Wake paused workers so the session check can retain their checkpoints.
+		for _, entry := range app.uploads {
+			if entry.gate != nil {
+				entry.gate.SetPaused(false)
+				entry.task.Paused = false
+			}
+		}
+		for _, entry := range app.downloads {
+			if entry.gate != nil {
+				entry.gate.SetPaused(false)
+				entry.task.Paused = false
+			}
 		}
 		app.ctrlNotice = &DisconnectNotice{
 			Reason:   reason,
@@ -554,12 +575,21 @@ func (a *App) buildState() map[string]any {
 	winSetTrayStatus(formatTrayStatus(running, s.Server, snap))
 
 	var ctrlInfo map[string]any
+	connected := a.ctrlClient.Connected()
 	a.mu.Lock()
 	warning := a.settingsWarning
+	theme, host, scope := a.prefs.Theme, a.hostname, a.ctrlScope
+	configuredScope := relayScope(s.Server)
+	recent := []recentDevice{}
+	for _, r := range a.prefs.Recent {
+		if r.Relay == configuredScope || (r.Relay == scope && connected) {
+			recent = append(recent, r)
+		}
+	}
 	notice := a.ctrlNotice
 	info, history, waiting := a.ctrlInfo, a.history, a.waitingConfirm
 	a.mu.Unlock()
-	if a.ctrlClient.Connected() {
+	if connected {
 		ctrlInfo = map[string]any{
 			"connected": true, "sys_info": info,
 			"target": a.ctrlClient.Target(),
@@ -576,6 +606,7 @@ func (a *App) buildState() map[string]any {
 	s.CloseBehavior = s.effectiveCloseBehavior()
 	s.KeepBackground = s.CloseBehavior == "tray"
 	return map[string]any{
+		"hostname": host, "theme": theme, "recent": recent, "relay_scope": configuredScope, "ctrl_scope": scope,
 		"settings_warning":  warning,
 		"agent_running":     running,
 		"agent":             snap,
@@ -685,6 +716,24 @@ func (a *App) handler() http.Handler {
 		}
 	}
 
+	for _, file := range []string{"desktop.js", "desktop.css"} {
+		mux.HandleFunc("/"+file, func(w http.ResponseWriter, r *http.Request) {
+			b, err := embeddedFS.ReadFile("ui/" + file)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-cache")
+			if strings.HasSuffix(file, ".js") {
+				w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			} else {
+				w.Header().Set("Content-Type", "text/css; charset=utf-8")
+			}
+			_, _ = w.Write(b)
+		})
+	}
+	mux.HandleFunc("/api/ui/preferences", api(a.uiPreferences))
+	mux.HandleFunc("/api/ui/pause", api(a.pauseTask))
 	mux.HandleFunc("/api/state", api(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, a.buildState())
 	}))
@@ -942,6 +991,8 @@ func (a *App) handler() http.Handler {
 		a.ctrlInfo = protocol.SysInfoResp{ReadOnly: true, FilesOnly: true}
 		a.ctrlLastID = target.DeviceID
 		a.ctrlLastHost = target.Hostname
+		a.ctrlScope = relayScope(srv)
+		prefErr := a.rememberLocked(srv, target)
 		a.mu.Unlock()
 		infoCtx, icancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer icancel()
@@ -956,7 +1007,7 @@ func (a *App) handler() http.Handler {
 		a.broadcastState()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"target":   target,
-			"sys_info": info,
+			"sys_info": info, "recent_saved": prefErr == nil,
 		})
 	}))
 
@@ -1753,6 +1804,8 @@ func (a *App) runUploadQueue() {
 		nowStart := time.Now()
 		next.task.Status = "uploading"
 		next.task.SpeedBps = 0
+		next.gate = &controller.PauseGate{}
+		ctx = controller.WithPauseGate(ctx, next.gate)
 		next.cancel = cancel
 		next.lastPush = time.Time{}
 		next.startedAtT = nowStart
@@ -1806,6 +1859,8 @@ func (a *App) runUploadQueue() {
 		cancel()
 		a.mu.Lock()
 		next.cancel = nil
+		next.gate = nil
+		next.task.Paused = false
 		if next.task.Status != "canceled" {
 			next.task.FinishedAt = time.Now().Format("15:04:05")
 			switch {
@@ -1930,7 +1985,7 @@ func sanitizeRelUploadPath(raw string) string {
 var (
 	patLogUploadDone = regexp.MustCompile(`^UPLOAD DONE\s+(.+?)\s+\((\d+)\s+bytes\)$`)
 	patLogWrite      = regexp.MustCompile(`^WRITE\s+(.+?)\s+\((\d+)\s+bytes\)$`)
-	patLogDownload   = regexp.MustCompile(`^DOWNLOAD START\s+(.+)$`)
+	patLogDownload   = regexp.MustCompile(`^DOWNLOAD DONE\s+(.+?)\s+\((\d+)\s+bytes\)$`)
 	patLogDelete     = regexp.MustCompile(`^DELETE\s+(?:\[([^\]]+)\]\s+)?(.+?)(?:\s+\(recursive=(true|false)\))?$`)
 )
 
@@ -2010,11 +2065,13 @@ func buildAgentTransfers(logs []agent.LogEntry) []AgentTransfer {
 		}
 		if md := patLogDownload.FindStringSubmatch(m); md != nil {
 			p := strings.TrimSpace(md[1])
+			var sz int64
+			_, _ = fmt.Sscanf(md[2], "%d", &sz)
 			out = append(out, AgentTransfer{
 				Dir:  "send",
 				Name: filepath.Base(p),
 				Path: p,
-				Size: -1,
+				Size: sz,
 				Time: l.Time,
 			})
 			continue
@@ -2402,6 +2459,8 @@ func (a *App) runDownloadQueue() {
 		next.task.Status = "downloading"
 		next.task.LocalPath = dst
 		next.task.SpeedBps = 0
+		next.gate = &controller.PauseGate{}
+		ctx = controller.WithPauseGate(ctx, next.gate)
 		next.cancel = cancel
 		next.lastPush = time.Time{}
 		next.startedAtT = nowStart
@@ -2458,6 +2517,8 @@ func (a *App) runDownloadQueue() {
 
 		a.mu.Lock()
 		next.cancel = nil
+		next.gate = nil
+		next.task.Paused = false
 		if next.task.Status != "canceled" {
 			next.task.FinishedAt = time.Now().Format("15:04:05")
 			switch {

@@ -46,6 +46,7 @@ const maxAuditLogBytes = 5 << 20 // 5 MiB rotation cap
 
 // ConfirmRequest describes a pending interactive pairing approval.
 type ConfirmRequest struct {
+	ExpiresAt   int64  `json:"expires_at"`
 	ClientName  string `json:"client_name"`
 	RemoteAddr  string `json:"remote_addr"`
 	RequestedAt string `json:"requested_at"`
@@ -61,29 +62,31 @@ type LogEntry struct {
 
 // Snapshot captures a thread-safe view of the agent state.
 type Snapshot struct {
-	Rotations      uint64          `json:"rotations"`
-	Connected      bool            `json:"connected"`
-	Ready          bool            `json:"ready"`
-	DeviceID       string          `json:"device_id"`
-	FormattedID    string          `json:"formatted_id"`
-	AccessCode     string          `json:"access_code"`
-	FormattedCode  string          `json:"formatted_code"`
-	ServerURL      string          `json:"server_url"`
-	Paired         string          `json:"paired"`
-	ReadOnly       bool            `json:"read_only"`
-	FilesOnly      bool            `json:"files_only"`
-	RootDir        string          `json:"root_dir"`
-	Shell          string          `json:"shell"`
-	RequireConfirm bool            `json:"require_confirm"`
-	HasStaticCode  bool            `json:"has_static_code"`
-	LastError      string          `json:"last_error,omitempty"`
-	PendingConfirm *ConfirmRequest `json:"pending_confirm,omitempty"`
-	LogFile        string          `json:"log_file,omitempty"`
-	Logs           []LogEntry      `json:"logs"`
+	Active         []TransferProgress `json:"active_transfers,omitempty"`
+	Rotations      uint64             `json:"rotations"`
+	Connected      bool               `json:"connected"`
+	Ready          bool               `json:"ready"`
+	DeviceID       string             `json:"device_id"`
+	FormattedID    string             `json:"formatted_id"`
+	AccessCode     string             `json:"access_code"`
+	FormattedCode  string             `json:"formatted_code"`
+	ServerURL      string             `json:"server_url"`
+	Paired         string             `json:"paired"`
+	ReadOnly       bool               `json:"read_only"`
+	FilesOnly      bool               `json:"files_only"`
+	RootDir        string             `json:"root_dir"`
+	Shell          string             `json:"shell"`
+	RequireConfirm bool               `json:"require_confirm"`
+	HasStaticCode  bool               `json:"has_static_code"`
+	LastError      string             `json:"last_error,omitempty"`
+	PendingConfirm *ConfirmRequest    `json:"pending_confirm,omitempty"`
+	LogFile        string             `json:"log_file,omitempty"`
+	Logs           []LogEntry         `json:"logs"`
 }
 
 // Client manages the target machine connection and RPC dispatch.
 type Client struct {
+	active            map[string]*trackedTransfer
 	rotating          bool
 	rotations, logSeq uint64
 	cfg               Config
@@ -213,7 +216,11 @@ func (c *Client) Snapshot() Snapshot {
 	if !c.ready {
 		id, code = "", ""
 	}
-	return Snapshot{Rotations: c.rotations,
+	var active []TransferProgress
+	for _, t := range c.active {
+		active = append(active, t.TransferProgress)
+	}
+	return Snapshot{Active: active, Rotations: c.rotations,
 		Connected:      c.connected,
 		Ready:          c.ready,
 		DeviceID:       id,
@@ -294,6 +301,7 @@ func (c *Client) Run(ctx context.Context) error {
 		c.rotating = false
 		c.ready = false
 		c.paired = ""
+		c.clearProgressLocked()
 		c.pendingConfirm = nil
 		c.waitingYes = false
 		c.conn = nil
@@ -496,6 +504,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 		case protocol.TypeUnpaired:
 			c.mu.Lock()
 			c.paired = ""
+			c.clearProgressLocked()
 			c.mu.Unlock()
 			c.cancelAll()
 			c.fs.Suspend()
@@ -550,6 +559,7 @@ func (c *Client) handlePairConfirm(conn *wsutil.Conn, p protocol.PairConfirmPayl
 	c.pendingConfirm = &ConfirmRequest{
 		ClientName:  p.ClientName,
 		RemoteAddr:  p.RemoteAddr,
+		ExpiresAt:   time.Now().Add(28 * time.Second).UnixMilli(),
 		RequestedAt: time.Now().Format("15:04:05"),
 	}
 	c.mu.Unlock()
@@ -709,6 +719,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			if err == nil {
 				beginResp.Binary = relayBin
 				res = beginResp
+				c.beginProgress(beginResp.TransferID, beginResp.Path, "recv", req.Size, beginResp.Offset)
 				c.logf("UPLOAD START %s (%d bytes)", req.Path, req.Size)
 			}
 		}
@@ -716,10 +727,16 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	case protocol.ActionUploadChunk:
 		var req protocol.UploadChunkReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
+			if err = c.waitProgress(reqCtx, req.TransferID); err != nil {
+				break
+			}
 			if len(msg.Binary) > 0 {
 				res, err = c.fs.UploadChunkRaw(req.TransferID, req.Offset, msg.Binary)
 			} else {
 				res, err = c.fs.UploadChunk(req)
+			}
+			if ack, ok := res.(protocol.UploadChunkResp); ok && err == nil {
+				c.advanceProgress(req.TransferID, ack.Received)
 			}
 		}
 
@@ -728,6 +745,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			var committed protocol.UploadCommitResp
 			committed, err = c.fs.UploadCommit(req)
+			c.endProgress(req.TransferID)
 			res = committed
 			if err == nil {
 				c.logf("UPLOAD DONE %s (%d bytes)", committed.Path, committed.Size)
@@ -738,6 +756,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		var req protocol.UploadAbortReq
 		_ = json.Unmarshal(msg.Payload, &req)
 		c.fs.UploadAbort(req)
+		c.endProgress(req.TransferID)
 		res = map[string]bool{"ok": true}
 
 	case protocol.ActionDownloadBegin:
@@ -748,6 +767,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			if err == nil {
 				beginResp.Binary = relayBin
 				res = beginResp
+				c.beginProgress(beginResp.TransferID, beginResp.Path, "send", beginResp.Size, 0)
 				c.logf("DOWNLOAD START %s", req.Path)
 			}
 		}
@@ -755,10 +775,20 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	case protocol.ActionDownloadChunk:
 		var req protocol.DownloadChunkReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
+			if err = c.waitProgress(reqCtx, req.TransferID); err != nil {
+				break
+			}
 			if req.Binary && relayBin {
 				res, respBin, err = c.fs.DownloadChunkRaw(req)
 			} else {
 				res, err = c.fs.DownloadChunk(req)
+			}
+			if ack, ok := res.(protocol.DownloadChunkResp); ok && err == nil {
+				n := len(respBin)
+				if n == 0 {
+					n = len(strings.TrimRight(ack.DataBase64, "=")) * 6 / 8
+				}
+				c.advanceProgress(req.TransferID, req.Offset+int64(n))
 			}
 		}
 
@@ -766,6 +796,9 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		var req protocol.DownloadEndReq
 		_ = json.Unmarshal(msg.Payload, &req)
 		c.fs.DownloadEnd(req)
+		if t := c.endProgress(req.TransferID); t != nil && req.Verified && t.Direction == "send" {
+			c.logf("DOWNLOAD DONE %s (%d bytes)", t.path, t.Size)
+		}
 		res = map[string]bool{"ok": true}
 
 	default:
@@ -816,7 +849,12 @@ func (c *Client) cancelAll() {
 func (c *Client) readStdinLoop() {
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
-		line := strings.TrimSpace(strings.ToLower(scanner.Text()))
+		line := strings.TrimSpace(scanner.Text())
+		if args := strings.Fields(line); len(args) == 2 && (args[0] == "pause" || args[0] == "resume") {
+			c.pauseProgress(args[1], args[0] == "pause")
+			continue
+		}
+		line = strings.ToLower(line)
 		c.mu.Lock()
 		waiting := c.waitingYes
 		c.mu.Unlock()

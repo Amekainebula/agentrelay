@@ -393,6 +393,7 @@ type DownloadChunkResp struct {
 
 // DownloadEndReq closes a download session.
 type DownloadEndReq struct {
+	Verified   bool   `json:"verified,omitempty"`
 	TransferID string `json:"transfer_id"`
 }
 
