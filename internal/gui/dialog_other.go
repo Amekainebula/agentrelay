@@ -24,4 +24,4 @@ func winClose()                 {}
 func winHideToTray()            {}
 func winSetCloseBehavior(string) {}
 func winSetTrayStatus(string)                {}
-func winNotifyConfirm(string, string, []byte) {}
+func winNotifyConfirm(string, string) {}

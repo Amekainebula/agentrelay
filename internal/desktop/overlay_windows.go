@@ -17,6 +17,7 @@ var (
 	modKernel32 = syscall.NewLazyDLL("kernel32.dll")
 
 	procGetModuleHandleW         = modKernel32.NewProc("GetModuleHandleW")
+	procRtlMoveMemory            = modKernel32.NewProc("RtlMoveMemory")
 	procRegisterClassExW         = modUser32.NewProc("RegisterClassExW")
 	procCreateWindowExW          = modUser32.NewProc("CreateWindowExW")
 	procDestroyWindow            = modUser32.NewProc("DestroyWindow")
@@ -30,8 +31,9 @@ var (
 	procPostQuitMessage          = modUser32.NewProc("PostQuitMessage")
 	procUpdateLayeredWindow      = modUser32.NewProc("UpdateLayeredWindow")
 	procSetWindowDisplayAffinity = modUser32.NewProc("SetWindowDisplayAffinity")
-	procRegisterHotKey           = modUser32.NewProc("RegisterHotKey")
-	procUnregisterHotKey         = modUser32.NewProc("UnregisterHotKey")
+	procSetWindowsHookExW        = modUser32.NewProc("SetWindowsHookExW")
+	procUnhookWindowsHookEx      = modUser32.NewProc("UnhookWindowsHookEx")
+	procCallNextHookEx           = modUser32.NewProc("CallNextHookEx")
 	procLoadCursorW              = modUser32.NewProc("LoadCursorW")
 	procSetCursor                = modUser32.NewProc("SetCursor")
 	procSetCapture               = modUser32.NewProc("SetCapture")
@@ -68,7 +70,8 @@ const (
 	wmLButtonDown   = 0x0201
 	wmLButtonUp     = 0x0202
 	wmCaptureChg    = 0x0215
-	wmHotKey        = 0x0312
+	wmKeyDown       = 0x0100
+	wmSysKeyDown    = 0x0104
 	wmAppSync       = 0x8000 + 41
 	wmAppClose      = 0x8000 + 42
 
@@ -80,10 +83,8 @@ const (
 
 	wdaExcludeFromCapture = 0x00000011
 
-	modAlt     = 0x0001
-	modControl = 0x0002
-	modNoRep   = 0x4000
-	hotKeyStop = 0xA701
+	whKeyboardLL  = 13
+	llkhfInjected = 0x00000010
 
 	dtCenter     = 0x00000001
 	dtVCenter    = 0x00000004
@@ -95,12 +96,12 @@ const (
 	idcSizeAll    = 32646
 	idcHand       = 32649
 
-	basePillW      = 476
-	basePillH      = 46
-	baseShadowPad  = 12
-	baseTopMargin  = 58
-	baseHotkeyW    = 98
-	baseStopBtnW   = 96
+	basePillW     = 426
+	basePillH     = 46
+	baseShadowPad = 12
+	baseTopMargin = 58
+	baseHotkeyW   = 48
+	baseStopBtnW  = 94
 )
 
 type wndClassExW struct {
@@ -138,6 +139,14 @@ type blendFunction struct {
 	AlphaFormat         byte
 }
 
+type kbdLLHookStruct struct {
+	VkCode      uint32
+	ScanCode    uint32
+	Flags       uint32
+	Time        uint32
+	DwExtraInfo uintptr
+}
+
 // Overlay displays a Computer-Use / SkyDive inspired glowing screen border
 // and a crisp, draggable, anti-aliased floating HUD pill styled after AgentRelay UI.
 // Both windows use WDA_EXCLUDEFROMCAPTURE so AI screenshots remain completely clean.
@@ -152,6 +161,7 @@ type Overlay struct {
 	action       string
 	borderHwnd   uintptr
 	hudHwnd      uintptr
+	kbdHook      uintptr
 	hudW         int
 	hudH         int
 	hudPad       int
@@ -173,6 +183,7 @@ var (
 	overlayRegOnce sync.Once
 	overlayMu      sync.Mutex
 	overlayByHwnd  = map[uintptr]*Overlay{}
+	activeOverlay  *Overlay
 )
 
 // NewOverlay creates a reusable desktop visual indicator overlay.
@@ -387,14 +398,68 @@ func (o *Overlay) runThread() {
 		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 	}
 
-	if hudHwnd != 0 {
-		_, _, _ = procUnregisterHotKey.Call(hudHwnd, hotKeyStop)
-	}
+	o.uninstallEscHook()
 	overlayMu.Lock()
 	delete(overlayByHwnd, borderHwnd)
 	delete(overlayByHwnd, hudHwnd)
+	if activeOverlay == o {
+		activeOverlay = nil
+	}
 	overlayMu.Unlock()
 }
+
+func (o *Overlay) installEscHook() {
+	o.mu.Lock()
+	already := o.kbdHook != 0
+	o.mu.Unlock()
+	if already {
+		return
+	}
+	overlayMu.Lock()
+	activeOverlay = o
+	overlayMu.Unlock()
+	h, _, _ := procSetWindowsHookExW.Call(whKeyboardLL, escHookCB, 0, 0)
+	if h != 0 {
+		o.mu.Lock()
+		o.kbdHook = h
+		o.mu.Unlock()
+	}
+}
+
+func (o *Overlay) uninstallEscHook() {
+	o.mu.Lock()
+	h := o.kbdHook
+	o.kbdHook = 0
+	o.mu.Unlock()
+	if h != 0 {
+		_, _, _ = procUnhookWindowsHookEx.Call(h)
+	}
+	overlayMu.Lock()
+	if activeOverlay == o {
+		activeOverlay = nil
+	}
+	overlayMu.Unlock()
+}
+
+// Low-level keyboard hook intercepts physical Esc before any foreground window receives it,
+// while ignoring synthetic SendInput keystrokes (LLKHF_INJECTED) from AI remote_keyboard.
+var escHookCB = syscall.NewCallback(func(code int32, wparam, lparam uintptr) uintptr {
+	if code >= 0 && (wparam == wmKeyDown || wparam == wmSysKeyDown) && lparam != 0 {
+		var kb kbdLLHookStruct
+		_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&kb)), lparam, unsafe.Sizeof(kb))
+		if kb.VkCode == uint32(VKEscape) && (kb.Flags&llkhfInjected) == 0 {
+			overlayMu.Lock()
+			o := activeOverlay
+			overlayMu.Unlock()
+			if o != nil {
+				o.triggerStop()
+				return 1 // consume physical Esc so it doesn't cancel underlying app dialogs
+			}
+		}
+	}
+	r, _, _ := procCallNextHookEx.Call(0, uintptr(code), wparam, lparam)
+	return r
+})
 
 func (o *Overlay) syncOnUIThread() {
 	o.mu.Lock()
@@ -406,8 +471,8 @@ func (o *Overlay) syncOnUIThread() {
 	o.mu.Unlock()
 
 	if !visible {
+		o.uninstallEscHook()
 		if hudHwnd != 0 {
-			_, _, _ = procUnregisterHotKey.Call(hudHwnd, hotKeyStop)
 			_, _, _ = procShowWindow.Call(hudHwnd, swHide)
 		}
 		if borderHwnd != 0 {
@@ -460,7 +525,7 @@ func (o *Overlay) syncOnUIThread() {
 		o.virtualRect = info.VirtualRect
 		o.mu.Unlock()
 
-		_, _, _ = procRegisterHotKey.Call(hudHwnd, hotKeyStop, modControl|modAlt|modNoRep, uintptr(VKEscape))
+		o.installEscHook()
 		o.renderHUDLayered(hudHwnd)
 		_, _, _ = procShowWindow.Call(hudHwnd, swShowNoActivate)
 		_, _, _ = procSetWindowPos.Call(hudHwnd, hwndTopmost,
@@ -846,7 +911,7 @@ func (o *Overlay) renderHUDLayered(hwnd uintptr) {
 
 	_, _, _ = procSelectObject.Call(hdcMem, smallFont)
 	_, _, _ = procSetTextColor.Call(hdcMem, rgb(0x53, 0x63, 0x7A))
-	hkText, _ := syscall.UTF16FromString("Ctrl+Alt+Esc")
+	hkText, _ := syscall.UTF16FromString("Esc")
 	hkWinRect := winRect{Left: int32(hx0), Top: int32(hy0), Right: int32(hx1), Bottom: int32(hy1)}
 	_, _, _ = procDrawTextW.Call(hdcMem, uintptr(unsafe.Pointer(&hkText[0])), uintptr(len(hkText)-1), uintptr(unsafe.Pointer(&hkWinRect)), dtCenter|dtVCenter|dtSingleLine)
 
@@ -905,6 +970,7 @@ var hudWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wparam, lp
 		return 0
 	case wmAppClose:
 		if o != nil {
+			o.uninstallEscHook()
 			o.mu.Lock()
 			bh := o.borderHwnd
 			o.mu.Unlock()
@@ -914,11 +980,6 @@ var hudWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wparam, lp
 		}
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		_, _, _ = procPostQuitMessage.Call(0)
-		return 0
-	case wmHotKey:
-		if wparam == hotKeyStop && o != nil {
-			o.triggerStop()
-		}
 		return 0
 	case wmSetCursor:
 		if o != nil {

@@ -21,8 +21,6 @@ var (
 	kernel32                             = syscall.NewLazyDLL("kernel32.dll")
 	gdi32                                = syscall.NewLazyDLL("gdi32.dll")
 	dwmapi                               = syscall.NewLazyDLL("dwmapi.dll")
-	winmm                                = syscall.NewLazyDLL("winmm.dll")
-	procPlaySoundW                       = winmm.NewProc("PlaySoundW")
 	procFlashWindowEx                    = user32.NewProc("FlashWindowEx")
 	procCoInitializeEx                   = ole32.NewProc("CoInitializeEx")
 	procCreateSolidBrush                 = gdi32.NewProc("CreateSolidBrush")
@@ -180,12 +178,8 @@ const (
 	nifTip              = 0x00000004
 	nifInfo             = 0x00000010
 	niifUser            = 0x00000004
-	niifNoSound         = 0x00000010
 	niifLargeIcon       = 0x00000020
 	ninBalloonUserClick = 0x0405
-	sndAsync            = 0x0001
-	sndNoDefault        = 0x0002
-	sndMemory           = 0x0004
 	flashwTray          = 0x00000002
 	flashwTimerNoFG     = 0x0000000C
 	mfString       = 0x00000000
@@ -866,7 +860,7 @@ func showTrayNotification(hwnd uintptr) {
 		nid.hWnd = hwnd
 		nid.uID = trayIconID
 		nid.uFlags = nifInfo
-		nid.dwInfoFlags = niifUser | niifLargeIcon | niifNoSound
+		nid.dwInfoFlags = niifUser | niifLargeIcon
 		nid.hBalloonIcon = ic
 		copyUTF16(nid.szInfoTitle[:], title)
 		copyUTF16(nid.szInfo[:], body)
@@ -883,7 +877,7 @@ func showTrayNotification(hwnd uintptr) {
 	}
 }
 
-func winNotifyConfirm(title, body string, wav []byte) {
+func winNotifyConfirm(title, body string) {
 	winMu.Lock()
 	trayNotifyTitle = title
 	trayNotifyBody = body
@@ -891,13 +885,6 @@ func winNotifyConfirm(title, body string, wav []byte) {
 	winMu.Unlock()
 	if hwnd == 0 {
 		return
-	}
-	if len(wav) > 0 && procPlaySoundW.Find() == nil {
-		_, _, _ = procPlaySoundW.Call(
-			uintptr(unsafe.Pointer(&wav[0])),
-			0,
-			sndMemory|sndAsync|sndNoDefault,
-		)
 	}
 	_, _, _ = procPostMessageW.Call(hwnd, wmAppTrayNotify, 0, 0)
 }

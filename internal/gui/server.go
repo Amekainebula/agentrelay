@@ -25,13 +25,8 @@ import (
 	"agentrelay/internal/protocol"
 )
 
-//go:embed ui/index.html ui/desktop.css ui/desktop.js assets/icon.png assets/notify.wav
+//go:embed ui/index.html ui/desktop.css ui/desktop.js assets/icon.png
 var embeddedFS embed.FS
-
-var notifyWavData = func() []byte {
-	b, _ := embeddedFS.ReadFile("assets/notify.wav")
-	return b
-}()
 
 // DefaultServerURL can be optionally injected at build time via:
 // -ldflags "-X agentrelay/internal/gui.DefaultServerURL=wss://your-relay.example.com:9443"
@@ -579,8 +574,7 @@ func (a *App) maybeNotifyConfirm(pc *agent.ConfirmRequest) {
 	if who == "" {
 		who = "远端设备"
 	}
-	body := fmt.Sprintf("%s (%s) 请求连接本机，点击此通知前往允许或拒绝。", who, pc.RemoteAddr)
-	winNotifyConfirm("AgentRelay · 新的连接请求", body, notifyWavData)
+	winNotifyConfirm("连接请求", who+" 请求连接本机")
 }
 
 func (a *App) buildState() map[string]any {
