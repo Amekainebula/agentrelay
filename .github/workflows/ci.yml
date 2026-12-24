@@ -69,12 +69,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
       - name: Compile Android resources and Java sources
         run: |
-          sdkmanager "platforms;android-31" "build-tools;34.0.0"
-          BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
-          JAR="$ANDROID_SDK_ROOT/platforms/android-31/android.jar"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" "platforms;android-31" "build-tools;34.0.0"
+          BT="$SDK/build-tools/34.0.0"
+          JAR="$SDK/platforms/android-31/android.jar"
           WORK="$(mktemp -d)"
           mkdir -p "$WORK/gen" "$WORK/classes"
           "$BT/aapt2" compile --dir android/res -o "$WORK/compiled.zip"
