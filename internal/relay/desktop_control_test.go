@@ -161,6 +161,30 @@ func TestDesktopControlPermissionAndScreenshotOverRelay(t *testing.T) {
 		t.Fatalf("invalid base64 JPEG from MCP remote_screenshot: len=%d err=%v", len(rawImg), err)
 	}
 
+	// Verify StopDesktopControl revokes screenshot/input WITHOUT dropping the main connection!
+	agOK.StopDesktopControl()
+	deniedResp := sendMCP(2, "tools/call", map[string]any{
+		"name":      "remote_screenshot",
+		"arguments": map[string]any{"display_id": 0},
+	})
+	deniedObj, _ := deniedResp["result"].(map[string]any)
+	if isErr, _ := deniedObj["isError"].(bool); !isErr {
+		t.Fatalf("expected remote_screenshot to fail after StopDesktopControl")
+	}
+	statusResp := sendMCP(3, "tools/call", map[string]any{
+		"name":      "remote_status",
+		"arguments": map[string]any{},
+	})
+	statusObj, _ := statusResp["result"].(map[string]any)
+	if isErr, _ := statusObj["isError"].(bool); isErr {
+		t.Fatalf("expected main connection to stay alive after StopDesktopControl, got error: %v", statusObj)
+	}
+	statusBlocks, _ := statusObj["content"].([]any)
+	statusText, _ := statusBlocks[0].(map[string]any)["text"].(string)
+	if !strings.Contains(statusText, `"connected": true`) {
+		t.Fatalf("expected connected=true after StopDesktopControl, got: %s", statusText)
+	}
+
 	_ = inW.Close()
 	select {
 	case <-mcpDone:

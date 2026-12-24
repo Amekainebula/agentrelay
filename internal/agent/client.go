@@ -78,6 +78,7 @@ type Snapshot struct {
 	ReadOnly       bool               `json:"read_only"`
 	FilesOnly      bool               `json:"files_only"`
 	AllowDesktop   bool               `json:"allow_desktop"`
+	DesktopPaused  bool               `json:"desktop_paused,omitempty"`
 	RootDir        string             `json:"root_dir"`
 	Shell          string             `json:"shell"`
 	RequireConfirm bool               `json:"require_confirm"`
@@ -117,6 +118,7 @@ type Client struct {
 	waitingYes     bool
 	overlay        *desktop.Overlay
 	lastCapture    *desktop.CaptureResult
+	desktopPaused  bool
 
 	quitCh    chan struct{}
 	once      sync.Once
@@ -169,8 +171,7 @@ func New(cfg Config) (*Client, error) {
 		out:        os.Stdout,
 	}
 	cl.overlay = desktop.NewOverlay(func() {
-		cl.logf("[安全] 本机已通过悬浮条/热键一键停止远程桌面操控")
-		cl.Kick()
+		cl.StopDesktopControl()
 	})
 	return cl, nil
 }
@@ -243,7 +244,8 @@ func (c *Client) Snapshot() Snapshot {
 		Paired:         c.paired,
 		ReadOnly:       c.fs.ReadOnly(),
 		FilesOnly:      c.cfg.FilesOnly,
-		AllowDesktop:   c.cfg.AllowDesktop,
+		AllowDesktop:   c.cfg.AllowDesktop && !c.desktopPaused,
+		DesktopPaused:  c.desktopPaused,
 		RootDir:        c.fs.RootDir(),
 		Shell:          c.shell,
 		RequireConfirm: c.cfg.RequireConfirm,
@@ -317,6 +319,7 @@ func (c *Client) Run(ctx context.Context) error {
 		c.ready = false
 		c.paired = ""
 		c.lastCapture = nil
+		c.desktopPaused = false
 		c.clearProgressLocked()
 		c.pendingConfirm = nil
 		c.waitingYes = false
@@ -514,6 +517,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 			_ = json.Unmarshal(msg.Payload, &p)
 			c.mu.Lock()
 			c.paired = fmt.Sprintf("%s (%s)", p.ClientName, p.RemoteAddr)
+			c.desktopPaused = false
 			c.mu.Unlock()
 			c.logf("已连接主控端: %s (%s)", p.ClientName, p.RemoteAddr)
 
@@ -522,6 +526,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 			c.mu.Lock()
 			c.paired = ""
 			c.lastCapture = nil
+			c.desktopPaused = false
 			c.clearProgressLocked()
 			c.mu.Unlock()
 			c.cancelAll()
@@ -625,18 +630,21 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 
 	switch msg.Action {
 	case protocol.ActionSysInfo:
+		c.mu.Lock()
+		dp := c.desktopPaused
+		c.mu.Unlock()
 		res = protocol.SysInfoResp{
-			Hostname:  c.hostname,
-			OS:        runtime.GOOS,
-			Arch:      runtime.GOARCH,
-			Username:  c.username,
-			HomeDir:   c.homeDir,
-			Cwd:       c.fs.DefaultCwd(),
-			Shell:     c.shell,
+			Hostname:     c.hostname,
+			OS:           runtime.GOOS,
+			Arch:         runtime.GOARCH,
+			Username:     c.username,
+			HomeDir:      c.homeDir,
+			Cwd:          c.fs.DefaultCwd(),
+			Shell:        c.shell,
 			RootDir:      c.fs.RootDir(),
 			ReadOnly:     c.fs.ReadOnly(),
 			FilesOnly:    c.cfg.FilesOnly,
-			AllowDesktop: c.cfg.AllowDesktop,
+			AllowDesktop: c.cfg.AllowDesktop && !dp,
 		}
 
 	case protocol.ActionExec:
@@ -821,8 +829,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		res = map[string]bool{"ok": true}
 
 	case protocol.ActionScreenList:
-		if !c.cfg.AllowDesktop {
-			err = fmt.Errorf("被控端未开启「允许远程桌面与键鼠操控」")
+		if err = c.checkDesktopAllowed(); err != nil {
 			break
 		}
 		var info desktop.ScreenInfo
@@ -848,8 +855,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionScreenCapture:
-		if !c.cfg.AllowDesktop {
-			err = fmt.Errorf("被控端未开启「允许远程桌面与键鼠操控」")
+		if err = c.checkDesktopAllowed(); err != nil {
 			break
 		}
 		var req protocol.ScreenCaptureReq
@@ -905,8 +911,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionMouseInput:
-		if !c.cfg.AllowDesktop {
-			err = fmt.Errorf("被控端未开启「允许远程桌面与键鼠操控」")
+		if err = c.checkDesktopAllowed(); err != nil {
 			break
 		}
 		var req protocol.MouseInputReq
@@ -968,8 +973,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionKeyboardInput:
-		if !c.cfg.AllowDesktop {
-			err = fmt.Errorf("被控端未开启「允许远程桌面与键鼠操控」")
+		if err = c.checkDesktopAllowed(); err != nil {
 			break
 		}
 		var req protocol.KeyboardInputReq
@@ -1184,6 +1188,33 @@ func normalizeAgentURL(raw string) string {
 		u += "/ws/agent"
 	}
 	return u
+}
+
+// StopDesktopControl revokes screen capture and mouse/keyboard control for the current session
+// without disconnecting the main AgentRelay connection (file management & terminal remain connected).
+func (c *Client) StopDesktopControl() {
+	c.mu.Lock()
+	c.desktopPaused = true
+	c.lastCapture = nil
+	c.mu.Unlock()
+	if c.overlay != nil {
+		c.overlay.Hide()
+	}
+	c.logf("[安全] 本机已取消远程画面获取与键鼠操控（主连接保持不断开）")
+	c.notify()
+}
+
+func (c *Client) checkDesktopAllowed() error {
+	if !c.cfg.AllowDesktop {
+		return fmt.Errorf("被控端未开启「允许远程桌面与键鼠操控」")
+	}
+	c.mu.Lock()
+	paused := c.desktopPaused
+	c.mu.Unlock()
+	if paused {
+		return fmt.Errorf("本机用户已取消本次会话的画面获取与键鼠操控（主连接仍保持）")
+	}
+	return nil
 }
 
 func (c *Client) showDesktopHUD(action string) {
