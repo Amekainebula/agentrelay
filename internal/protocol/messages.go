@@ -69,13 +69,15 @@ const (
 	TypeCancel        = "cancel"         // ctrl -> relay -> agent
 )
 
-// Envelope is the top-level JSON message passed over WebSocket.
+// Envelope is the top-level message passed over WebSocket.
+// When Binary is non-empty, wsutil encodes it as a single WebSocket binary frame.
 type Envelope struct {
 	Type    string          `json:"type"`
 	ID      string          `json:"id,omitempty"`
 	Action  string          `json:"action,omitempty"`
 	Error   string          `json:"error,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
+	Binary  []byte          `json:"-"`
 }
 
 // RegisterPayload is sent by an agent when connecting to /ws/agent.
@@ -90,8 +92,9 @@ type RegisterPayload struct {
 
 // RegisteredPayload is returned by the relay upon agent registration.
 type RegisteredPayload struct {
-	DeviceID string `json:"device_id"`
-	Version  int    `json:"version"`
+	DeviceID     string `json:"device_id"`
+	Version      int    `json:"version"`
+	BinaryFrames bool   `json:"binary_frames,omitempty"`
 }
 
 // SetAuthPayload registers the SHA-256 hash of "device_id:normalized_code".
@@ -120,10 +123,11 @@ type PairAuthPayload struct {
 
 // PairOKPayload confirms pairing succeeded.
 type PairOKPayload struct {
-	DeviceID string `json:"device_id"`
-	Hostname string `json:"hostname"`
-	OS       string `json:"os"`
-	Arch     string `json:"arch"`
+	DeviceID     string `json:"device_id"`
+	Hostname     string `json:"hostname"`
+	OS           string `json:"os"`
+	Arch         string `json:"arch"`
+	BinaryFrames bool   `json:"binary_frames,omitempty"`
 }
 
 // PairConfirmPayload asks the agent user to confirm an incoming pairing request.
@@ -319,13 +323,14 @@ type UploadBeginResp struct {
 	Path       string `json:"path"`
 	ChunkSize  int    `json:"chunk_size"`
 	Parallel   bool   `json:"parallel,omitempty"`
+	Binary     bool   `json:"binary,omitempty"`
 }
 
-// UploadChunkReq sends one base64-encoded chunk.
+// UploadChunkReq sends one file chunk (either base64 in JSON or raw binary in Envelope.Binary).
 type UploadChunkReq struct {
 	TransferID string `json:"transfer_id"`
 	Offset     int64  `json:"offset"`
-	DataBase64 string `json:"data_b64"`
+	DataBase64 string `json:"data_b64,omitempty"`
 }
 
 // UploadChunkResp acknowledges a chunk.
@@ -366,6 +371,7 @@ type DownloadBeginResp struct {
 	Size       int64  `json:"size"`
 	ChunkSize  int    `json:"chunk_size"`
 	Parallel   bool   `json:"parallel,omitempty"`
+	Binary     bool   `json:"binary,omitempty"`
 }
 
 // DownloadChunkReq requests the next chunk at offset.
@@ -373,13 +379,14 @@ type DownloadChunkReq struct {
 	TransferID string `json:"transfer_id"`
 	Offset     int64  `json:"offset"`
 	Limit      int    `json:"limit,omitempty"`
+	Binary     bool   `json:"binary,omitempty"`
 }
 
-// DownloadChunkResp returns a base64-encoded chunk.
+// DownloadChunkResp returns a chunk (either base64 in JSON or raw binary in Envelope.Binary).
 type DownloadChunkResp struct {
 	TransferID string `json:"transfer_id"`
 	Offset     int64  `json:"offset"`
-	DataBase64 string `json:"data_b64"`
+	DataBase64 string `json:"data_b64,omitempty"`
 	EOF        bool   `json:"eof"`
 	SHA256     string `json:"sha256,omitempty"`
 }

@@ -237,6 +237,7 @@ func (c *Client) UploadFileWithProgress(ctx context.Context, local, remote strin
 	if !b.Resumable {
 		key.scope = ""
 	}
+	useBin := c.Target().BinaryFrames && b.Binary
 	err = c.chunks(ctx, p, total, b.ChunkSize, b.Parallel, progress, func(work context.Context, off int64, n int) error {
 		if n == 0 {
 			return nil
@@ -246,8 +247,14 @@ func (c *Client) UploadFileWithProgress(ctx context.Context, local, remote strin
 			return err
 		}
 		var ack protocol.UploadChunkResp
-		if err := c.Call(work, protocol.ActionUploadChunk, protocol.UploadChunkReq{TransferID: b.TransferID, Offset: off, DataBase64: base64.StdEncoding.EncodeToString(data)}, &ack); err != nil {
-			return err
+		if useBin {
+			if _, err := c.callBinary(work, protocol.ActionUploadChunk, protocol.UploadChunkReq{TransferID: b.TransferID, Offset: off}, data, &ack); err != nil {
+				return err
+			}
+		} else {
+			if err := c.Call(work, protocol.ActionUploadChunk, protocol.UploadChunkReq{TransferID: b.TransferID, Offset: off, DataBase64: base64.StdEncoding.EncodeToString(data)}, &ack); err != nil {
+				return err
+			}
 		}
 		if ack.TransferID != b.TransferID || ack.Received > total || ack.Received < int64(n) {
 			return errors.New("上传分块确认无效")
@@ -313,21 +320,50 @@ func (c *Client) DownloadFileWithProgress(ctx context.Context, remote, local str
 			return out, err
 		}
 	}
-	var digest string
+	var (
+		digestMu sync.Mutex
+		digest   string
+	)
+	useBin := c.Target().BinaryFrames && b.Binary
 	err = c.chunks(ctx, p, b.Size, b.ChunkSize, b.Parallel, progress, func(work context.Context, off int64, n int) error {
 		var chunk protocol.DownloadChunkResp
-		if err := c.Call(work, protocol.ActionDownloadChunk, protocol.DownloadChunkReq{TransferID: b.TransferID, Offset: off, Limit: max(n, 1)}, &chunk); err != nil {
-			return err
+		var data []byte
+		if useBin {
+			binData, cerr := c.callBinary(work, protocol.ActionDownloadChunk, protocol.DownloadChunkReq{TransferID: b.TransferID, Offset: off, Limit: max(n, 1), Binary: true}, nil, &chunk)
+			if cerr != nil {
+				return cerr
+			}
+			if len(binData) > 0 || chunk.DataBase64 == "" {
+				data = binData
+			} else {
+				var derr error
+				data, derr = base64.StdEncoding.DecodeString(chunk.DataBase64)
+				if derr != nil {
+					return errors.New("下载分块解码失败")
+				}
+			}
+		} else {
+			if cerr := c.Call(work, protocol.ActionDownloadChunk, protocol.DownloadChunkReq{TransferID: b.TransferID, Offset: off, Limit: max(n, 1)}, &chunk); cerr != nil {
+				return cerr
+			}
+			var derr error
+			data, derr = base64.StdEncoding.DecodeString(chunk.DataBase64)
+			if derr != nil {
+				return errors.New("下载分块解码失败")
+			}
 		}
-		data, err := base64.StdEncoding.DecodeString(chunk.DataBase64)
-		if err != nil || chunk.Offset != off || chunk.TransferID != b.TransferID || len(data) != n || chunk.EOF != (off+int64(n) == b.Size) {
+		if chunk.Offset != off || chunk.TransferID != b.TransferID || len(data) != n || chunk.EOF != (off+int64(n) == b.Size) {
 			return errors.New("下载分块不完整或位置错误")
 		}
 		if chunk.EOF {
+			digestMu.Lock()
 			digest = chunk.SHA256
+			digestMu.Unlock()
 		}
-		_, err = p.file.WriteAt(data, off)
-		return err
+		if _, werr := p.file.WriteAt(data, off); werr != nil {
+			return werr
+		}
+		return nil
 	})
 	if err != nil {
 		return out, err

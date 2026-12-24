@@ -99,6 +99,7 @@ type Client struct {
 	conn           *wsutil.Conn
 	connected      bool
 	ready          bool
+	relayBinary    bool
 	paired         string
 	lastError      string
 	pendingConfirm *ConfirmRequest
@@ -457,6 +458,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 	c.mu.Lock()
 	c.deviceID = regInfo.DeviceID
 	c.connected = true
+	c.relayBinary = regInfo.BinaryFrames
 	c.lastError = ""
 	code := c.accessCode
 	c.mu.Unlock()
@@ -468,7 +470,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 
 	for {
 		var msg protocol.Envelope
-		if err := conn.ReadJSON(&msg); err != nil {
+		if err := conn.ReadEnvelope(&msg); err != nil {
 			return err
 		}
 		switch msg.Type {
@@ -588,6 +590,11 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		err error
 	)
 
+	var respBin []byte
+	c.mu.Lock()
+	relayBin := c.relayBinary
+	c.mu.Unlock()
+
 	switch msg.Action {
 	case protocol.ActionSysInfo:
 		res = protocol.SysInfoResp{
@@ -697,8 +704,11 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	case protocol.ActionUploadBegin:
 		var req protocol.UploadBeginReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
-			res, err = c.fs.UploadBegin(req)
+			var beginResp protocol.UploadBeginResp
+			beginResp, err = c.fs.UploadBegin(req)
 			if err == nil {
+				beginResp.Binary = relayBin
+				res = beginResp
 				c.logf("UPLOAD START %s (%d bytes)", req.Path, req.Size)
 			}
 		}
@@ -706,7 +716,11 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	case protocol.ActionUploadChunk:
 		var req protocol.UploadChunkReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
-			res, err = c.fs.UploadChunk(req)
+			if len(msg.Binary) > 0 {
+				res, err = c.fs.UploadChunkRaw(req.TransferID, req.Offset, msg.Binary)
+			} else {
+				res, err = c.fs.UploadChunk(req)
+			}
 		}
 
 	case protocol.ActionUploadCommit:
@@ -729,8 +743,11 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	case protocol.ActionDownloadBegin:
 		var req protocol.DownloadBeginReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
-			res, err = c.fs.DownloadBegin(req)
+			var beginResp protocol.DownloadBeginResp
+			beginResp, err = c.fs.DownloadBegin(req)
 			if err == nil {
+				beginResp.Binary = relayBin
+				res = beginResp
 				c.logf("DOWNLOAD START %s", req.Path)
 			}
 		}
@@ -738,7 +755,11 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	case protocol.ActionDownloadChunk:
 		var req protocol.DownloadChunkReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
-			res, err = c.fs.DownloadChunk(req)
+			if req.Binary && relayBin {
+				res, respBin, err = c.fs.DownloadChunkRaw(req)
+			} else {
+				res, err = c.fs.DownloadChunk(req)
+			}
 		}
 
 	case protocol.ActionDownloadEnd:
@@ -764,9 +785,10 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			env.Error = merr.Error()
 		} else {
 			env.Payload = p
+			env.Binary = respBin
 		}
 	}
-	_ = conn.WriteJSON(env)
+	_ = conn.WriteEnvelope(env)
 }
 
 func (c *Client) cancelReq(id string) {

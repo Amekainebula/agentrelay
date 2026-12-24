@@ -45,6 +45,7 @@ type Settings struct {
 	RequireConfirm bool   `json:"require_confirm"`
 	Shell          string `json:"shell,omitempty"`
 	KeepBackground bool   `json:"keep_background,omitempty"`
+	CloseBehavior  string `json:"close_behavior,omitempty"` // "ask" | "tray" | "exit"
 	AuditLog       *bool  `json:"audit_log,omitempty"`
 	DownloadDir    string `json:"download_dir,omitempty"`
 	ProxyMode      string `json:"proxy_mode,omitempty"`
@@ -127,6 +128,21 @@ func defaultAuditLogPath() string {
 	return filepath.Join(dir, "AgentRelay", "audit.log")
 }
 
+func (s Settings) effectiveCloseBehavior() string {
+	switch strings.ToLower(strings.TrimSpace(s.CloseBehavior)) {
+	case "tray":
+		return "tray"
+	case "exit":
+		return "exit"
+	case "ask":
+		return "ask"
+	}
+	if s.KeepBackground {
+		return "tray"
+	}
+	return "ask"
+}
+
 func defaultSettings() Settings {
 	auditOn := true
 	return Settings{
@@ -134,6 +150,7 @@ func defaultSettings() Settings {
 		RequireConfirm: true,
 		Shell:          "auto",
 		KeepBackground: false,
+		CloseBehavior:  "ask",
 		AuditLog:       &auditOn,
 	}
 }
@@ -318,6 +335,7 @@ func New(opts Options) *App {
 	if loadErr != nil {
 		app.settingsWarning = "无法读取本机配置或解锁凭据，未启动被控。请检查系统账户，重新保存将替换原配置。"
 	}
+	winSetCloseBehavior(settings.effectiveCloseBehavior())
 	app.ctrlClient.SetOnDisconnect(func(reason string) {
 		app.mu.Lock()
 		id := app.ctrlLastID
@@ -533,6 +551,7 @@ func (a *App) buildState() map[string]any {
 			Logs:      []agent.LogEntry{},
 		}
 	}
+	winSetTrayStatus(formatTrayStatus(running, s.Server, snap))
 
 	var ctrlInfo map[string]any
 	a.mu.Lock()
@@ -554,6 +573,8 @@ func (a *App) buildState() map[string]any {
 		}
 	}
 
+	s.CloseBehavior = s.effectiveCloseBehavior()
+	s.KeepBackground = s.CloseBehavior == "tray"
 	return map[string]any{
 		"settings_warning":  warning,
 		"agent_running":     running,
@@ -570,6 +591,25 @@ func (a *App) buildState() map[string]any {
 		"native_mode":       a.nativeMode,
 		"maximized":         winIsMaximized(),
 		"exe_path":          a.exePath,
+	}
+}
+
+func formatTrayStatus(running bool, server string, snap agent.Snapshot) string {
+	if !running {
+		if strings.TrimSpace(server) != "" {
+			return "AgentRelay - 被控已暂停"
+		}
+		return "AgentRelay - 待配置中继"
+	}
+	switch {
+	case snap.Paired != "":
+		return "AgentRelay - 远程连接中"
+	case snap.Ready:
+		return "AgentRelay - 已上线就绪"
+	case snap.LastError != "":
+		return "AgentRelay - 连接重试中"
+	default:
+		return "AgentRelay - 连接中..."
 	}
 }
 
@@ -829,11 +869,14 @@ func (a *App) handler() http.Handler {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
+		s.CloseBehavior = s.effectiveCloseBehavior()
+		s.KeepBackground = s.CloseBehavior == "tray"
 		a.mu.Lock()
 		a.revokeLocked()
 		a.settingsWarning = ""
 		a.settings = s
 		a.mu.Unlock()
+		winSetCloseBehavior(s.CloseBehavior)
 		a.ctrlClient.SetTransferWindow(s.effectiveWindow())
 		needRestart := prev.Server != s.Server ||
 			prev.ServerKey != s.ServerKey ||
@@ -1527,9 +1570,40 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/win/close", api(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		var req struct {
+			Action   string `json:"action"`
+			Remember bool   `json:"remember"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req)
+		action := strings.ToLower(strings.TrimSpace(req.Action))
+		a.mu.Lock()
+		s := a.settings
+		native := a.nativeMode
+		if action != "tray" && action != "exit" {
+			action = s.effectiveCloseBehavior()
+			if action == "ask" {
+				action = "exit"
+			}
+		}
+		if req.Remember && (action == "tray" || action == "exit") {
+			s.CloseBehavior = action
+			s.KeepBackground = action == "tray"
+			a.settings = s
+		}
+		a.mu.Unlock()
+		if req.Remember && (action == "tray" || action == "exit") {
+			_ = saveSettings(s)
+			winSetCloseBehavior(action)
+			a.broadcastState()
+		}
+		toTray := native && action == "tray"
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "minimized_to_tray": toTray, "close_behavior": s.effectiveCloseBehavior()})
 		go func() {
 			time.Sleep(60 * time.Millisecond)
+			if toTray {
+				winHideToTray()
+				return
+			}
 			winClose()
 			a.requestShutdown()
 		}()

@@ -71,3 +71,29 @@ func TestUIListenAddrPriority(t *testing.T) {
 		t.Fatal("App.Run did not shut down cleanly")
 	}
 }
+
+func TestCloseBehaviorChoiceAndRemember(t *testing.T) {
+	a := testGUI(t)
+	a.nativeMode = true
+	if got := a.settings.effectiveCloseBehavior(); got != "ask" {
+		t.Fatalf("default close_behavior = %q, want ask", got)
+	}
+	raw := requestGUI(t, a, "/api/win/close", map[string]any{"action": "tray", "remember": true}, 200)
+	if string(raw) == "" {
+		t.Fatal("empty response")
+	}
+	if a.settings.CloseBehavior != "tray" || !a.settings.KeepBackground {
+		t.Fatalf("remember tray failed: %+v", a.settings)
+	}
+	loaded := loadSettings()
+	if loaded.effectiveCloseBehavior() != "tray" {
+		t.Fatalf("persisted close_behavior = %q, want tray", loaded.effectiveCloseBehavior())
+	}
+	// Ensure minimizing to tray did not shut down the app.
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-a.shutdownCh:
+		t.Fatal("tray minimize unexpectedly triggered shutdown")
+	default:
+	}
+}

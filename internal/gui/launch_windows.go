@@ -25,15 +25,24 @@ var (
 	procCreateSolidBrush                 = gdi32.NewProc("CreateSolidBrush")
 	procDwmSetWindowAttribute            = dwmapi.NewProc("DwmSetWindowAttribute")
 	procSetCurrentProcessExplicitAppUMID = shell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
+	procShellNotifyIconW                 = shell32.NewProc("Shell_NotifyIconW")
 	procSetProcessDpiAwarenessContext    = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware               = user32.NewProc("SetProcessDPIAware")
 	imm32                                = syscall.NewLazyDLL("imm32.dll")
 	procGetModuleHandleW                 = kernel32.NewProc("GetModuleHandleW")
 	procRtlMoveMemory                    = kernel32.NewProc("RtlMoveMemory")
 	procRegisterClassExW                 = user32.NewProc("RegisterClassExW")
+	procRegisterWindowMessageW           = user32.NewProc("RegisterWindowMessageW")
 	procCreateWindowExW                  = user32.NewProc("CreateWindowExW")
 	procShowWindow                       = user32.NewProc("ShowWindow")
 	procUpdateWindow                     = user32.NewProc("UpdateWindow")
+	procSetForegroundWindow              = user32.NewProc("SetForegroundWindow")
+	procIsIconic                         = user32.NewProc("IsIconic")
+	procGetCursorPos                     = user32.NewProc("GetCursorPos")
+	procCreatePopupMenu                  = user32.NewProc("CreatePopupMenu")
+	procAppendMenuW                      = user32.NewProc("AppendMenuW")
+	procTrackPopupMenu                   = user32.NewProc("TrackPopupMenu")
+	procDestroyMenu                      = user32.NewProc("DestroyMenu")
 	procGetMessageW                      = user32.NewProc("GetMessageW")
 	procTranslateMessage                 = user32.NewProc("TranslateMessage")
 	procDispatchMessageW                 = user32.NewProc("DispatchMessageW")
@@ -115,6 +124,7 @@ const (
 	coinitApartmentThreaded  = 0x2
 	dpiAwarenessPerMonitorV2 = ^uintptr(3)
 	wsOverlappedWindow       = 0x00CF0000
+	swHide                    = 0
 	swShow                    = 5
 	swMaximize                = 3
 	swMinimize                = 6
@@ -144,12 +154,35 @@ const (
 	wmGetMinMaxInfo = 0x0024
 	wmNcCalcSize    = 0x0083
 	wmNcLButtonDown = 0x00A1
+	wmLButtonUp     = 0x0202
+	wmLButtonDblClk = 0x0203
+	wmRButtonUp     = 0x0205
 	wmAppStartDrag  = 0x8001
+	wmAppForceClose = 0x8002
+	wmAppTray       = 0x8003
+	wmAppTrayUpdate = 0x8004
+	wmAppHideToTray = 0x8005
 	htCaption       = 2
 	swpNoMove       = 0x0002
 	swpNoSize       = 0x0001
 	swpNoZOrder     = 0x0004
 	swpFrameChanged = 0x0020
+
+	nimAdd         = 0x00000000
+	nimModify      = 0x00000001
+	nimDelete      = 0x00000002
+	nifMessage     = 0x00000001
+	nifIcon        = 0x00000002
+	nifTip         = 0x00000004
+	mfString       = 0x00000000
+	mfGrayed       = 0x00000001
+	mfSeparator    = 0x00000800
+	tpmRightButton = 0x0002
+	tpmBottomAlign = 0x0020
+	tpmReturnCmd   = 0x0100
+	trayIconID     = 1
+	idTrayShow     = 1001
+	idTrayQuit     = 1002
 )
 
 type wndClassExW struct {
@@ -201,11 +234,196 @@ type dwmMargins struct {
 	cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight int32
 }
 
+// notifyIconDataW matches Win32 NOTIFYICONDATAW (Vista+, 976 bytes on amd64).
+type notifyIconDataW struct {
+	cbSize            uint32
+	hWnd              uintptr
+	uID               uint32
+	uFlags            uint32
+	uCallbackMessage  uint32
+	hIcon             uintptr
+	szTip             [128]uint16
+	dwState           uint32
+	dwStateMask       uint32
+	szInfo            [256]uint16
+	uTimeoutOrVersion uint32
+	szInfoTitle       [64]uint16
+	dwInfoFlags       uint32
+	guidItem          [16]byte
+	hBalloonIcon      uintptr
+}
+
 var (
-	winMu       sync.Mutex
-	activeChrom *edge.Chromium
-	activeHwnd  uintptr
+	winMu             sync.Mutex
+	activeChrom       *edge.Chromium
+	activeHwnd        uintptr
+	activeTrayIcon    uintptr
+	trayCloseBehavior = "ask"
+	trayStatusText    = "AgentRelay"
+	trayAdded         bool
+	wmTaskbarCreated  uint32
 )
+
+func copyUTF16(dst []uint16, s string) {
+	if len(dst) == 0 {
+		return
+	}
+	u, err := syscall.UTF16FromString(s)
+	if err != nil {
+		dst[0] = 0
+		return
+	}
+	if len(u) > len(dst) {
+		copy(dst[:len(dst)-1], u[:len(dst)-1])
+		dst[len(dst)-1] = 0
+		return
+	}
+	copy(dst, u)
+}
+
+func addTrayIcon(hwnd, hicon uintptr) {
+	if hwnd == 0 || procShellNotifyIconW.Find() != nil {
+		return
+	}
+	winMu.Lock()
+	tip := trayStatusText
+	winMu.Unlock()
+	if tip == "" {
+		tip = "AgentRelay"
+	}
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hWnd = hwnd
+	nid.uID = trayIconID
+	nid.uFlags = nifMessage | nifIcon | nifTip
+	nid.uCallbackMessage = wmAppTray
+	nid.hIcon = hicon
+	copyUTF16(nid.szTip[:], tip)
+	if r, _, _ := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid))); r != 0 {
+		winMu.Lock()
+		trayAdded = true
+		winMu.Unlock()
+	}
+}
+
+func updateTrayIcon(hwnd uintptr) {
+	if hwnd == 0 || procShellNotifyIconW.Find() != nil {
+		return
+	}
+	winMu.Lock()
+	added := trayAdded
+	tip := trayStatusText
+	winMu.Unlock()
+	if !added {
+		return
+	}
+	if tip == "" {
+		tip = "AgentRelay"
+	}
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hWnd = hwnd
+	nid.uID = trayIconID
+	nid.uFlags = nifTip
+	copyUTF16(nid.szTip[:], tip)
+	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
+func removeTrayIcon(hwnd uintptr) {
+	if hwnd == 0 || procShellNotifyIconW.Find() != nil {
+		return
+	}
+	winMu.Lock()
+	wasAdded := trayAdded
+	trayAdded = false
+	winMu.Unlock()
+	if !wasAdded {
+		return
+	}
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hWnd = hwnd
+	nid.uID = trayIconID
+	_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+}
+
+func restoreWindowFromTray(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	if z, _, _ := procIsIconic.Call(hwnd); z != 0 {
+		_, _, _ = procShowWindow.Call(hwnd, swRestore)
+	} else {
+		_, _, _ = procShowWindow.Call(hwnd, swShow)
+	}
+	_, _, _ = procSetForegroundWindow.Call(hwnd)
+	winMu.Lock()
+	ch := activeChrom
+	winMu.Unlock()
+	if ch != nil {
+		ch.Resize()
+	}
+}
+
+func hideWindowToTray(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	_, _, _ = procShowWindow.Call(hwnd, swHide)
+}
+
+func showTrayContextMenu(hwnd uintptr) {
+	hmenu, _, _ := procCreatePopupMenu.Call()
+	if hmenu == 0 {
+		return
+	}
+	defer procDestroyMenu.Call(hmenu)
+
+	winMu.Lock()
+	status := trayStatusText
+	winMu.Unlock()
+	if status == "" {
+		status = "AgentRelay"
+	}
+	if p, err := syscall.UTF16PtrFromString(status); err == nil {
+		_, _, _ = procAppendMenuW.Call(hmenu, mfString|mfGrayed, 0, uintptr(unsafe.Pointer(p)))
+	}
+	_, _, _ = procAppendMenuW.Call(hmenu, mfSeparator, 0, 0)
+	if p, err := syscall.UTF16PtrFromString("显示主窗口"); err == nil {
+		_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayShow, uintptr(unsafe.Pointer(p)))
+	}
+	if p, err := syscall.UTF16PtrFromString("退出 AgentRelay"); err == nil {
+		_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayQuit, uintptr(unsafe.Pointer(p)))
+	}
+
+	var pt point
+	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	_, _, _ = procSetForegroundWindow.Call(hwnd)
+	cmd, _, _ := procTrackPopupMenu.Call(
+		hmenu,
+		tpmRightButton|tpmBottomAlign|tpmReturnCmd,
+		uintptr(pt.x), uintptr(pt.y),
+		0, hwnd, 0,
+	)
+	_, _, _ = procPostMessageW.Call(hwnd, 0, 0, 0)
+	switch cmd {
+	case idTrayShow:
+		restoreWindowFromTray(hwnd)
+	case idTrayQuit:
+		_, _, _ = procPostMessageW.Call(hwnd, wmAppForceClose, 0, 0)
+	}
+}
+
+func destroyMainWindow(hwnd uintptr) {
+	removeTrayIcon(hwnd)
+	winMu.Lock()
+	ch := activeChrom
+	winMu.Unlock()
+	if ch != nil {
+		ch.ShuttingDown()
+	}
+	_, _, _ = procDestroyWindow.Call(hwnd)
+}
 
 func initNativeProcessIdentity() {
 	if appID, err := syscall.UTF16PtrFromString("AgentRelay.Desktop"); err == nil {
@@ -219,6 +437,15 @@ func initNativeProcessIdentity() {
 }
 
 func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+	if wmTaskbarCreated != 0 && message == wmTaskbarCreated {
+		winMu.Lock()
+		ic := activeTrayIcon
+		winMu.Unlock()
+		if ic != 0 {
+			addTrayIcon(hwnd, ic)
+		}
+		return 0
+	}
 	switch message {
 	case wmNcCalcSize:
 		// Remove only the native top caption bar while keeping DWM shadow,
@@ -252,6 +479,23 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		_, _, _ = procReleaseCapture.Call()
 		_, _, _ = procSendMessageW.Call(hwnd, wmNcLButtonDown, htCaption, 0)
 		return 0
+	case wmAppTray:
+		switch lParam & 0xFFFF {
+		case wmLButtonUp, wmLButtonDblClk:
+			restoreWindowFromTray(hwnd)
+		case wmRButtonUp:
+			showTrayContextMenu(hwnd)
+		}
+		return 0
+	case wmAppTrayUpdate:
+		updateTrayIcon(hwnd)
+		return 0
+	case wmAppHideToTray:
+		hideWindowToTray(hwnd)
+		return 0
+	case wmAppForceClose:
+		destroyMainWindow(hwnd)
+		return 0
 	case wmSize:
 		winMu.Lock()
 		ch := activeChrom
@@ -278,14 +522,22 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmClose:
 		winMu.Lock()
+		mode := trayCloseBehavior
+		added := trayAdded
 		ch := activeChrom
 		winMu.Unlock()
-		if ch != nil {
-			ch.ShuttingDown()
+		if added && mode == "tray" {
+			hideWindowToTray(hwnd)
+			return 0
 		}
-		_, _, _ = procDestroyWindow.Call(hwnd)
+		if added && mode == "ask" && ch != nil {
+			ch.Eval("window.openCloseChoiceModal && window.openCloseChoiceModal()")
+			return 0
+		}
+		destroyMainWindow(hwnd)
 		return 0
 	case wmDestroy:
+		removeTrayIcon(hwnd)
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -407,14 +659,23 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 		logMsg("[error] " + err.Error())
 	})
 
+	if p, err := syscall.UTF16PtrFromString("TaskbarCreated"); err == nil {
+		msgID, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(p)))
+		wmTaskbarCreated = uint32(msgID)
+	}
+
 	winMu.Lock()
 	activeChrom = chrom
 	activeHwnd = hwnd
+	activeTrayIcon = hicon
 	winMu.Unlock()
+	addTrayIcon(hwnd, hicon)
 	defer func() {
+		removeTrayIcon(hwnd)
 		winMu.Lock()
 		activeChrom = nil
 		activeHwnd = 0
+		activeTrayIcon = 0
 		winMu.Unlock()
 	}()
 
@@ -436,7 +697,7 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 	go func() {
 		select {
 		case <-shutdownCh:
-			_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+			_, _, _ = procPostMessageW.Call(hwnd, wmAppForceClose, 0, 0)
 		case <-done:
 		}
 	}()
@@ -527,7 +788,38 @@ func winClose() {
 	hwnd := activeHwnd
 	winMu.Unlock()
 	if hwnd != 0 {
-		_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+		_, _, _ = procPostMessageW.Call(hwnd, wmAppForceClose, 0, 0)
+	}
+}
+
+func winHideToTray() {
+	winMu.Lock()
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(hwnd, wmAppHideToTray, 0, 0)
+	}
+}
+
+func winSetCloseBehavior(mode string) {
+	winMu.Lock()
+	switch mode {
+	case "tray", "exit":
+		trayCloseBehavior = mode
+	default:
+		trayCloseBehavior = "ask"
+	}
+	winMu.Unlock()
+}
+
+func winSetTrayStatus(status string) {
+	winMu.Lock()
+	changed := trayStatusText != status
+	trayStatusText = status
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if changed && hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(hwnd, wmAppTrayUpdate, 0, 0)
 	}
 }
 

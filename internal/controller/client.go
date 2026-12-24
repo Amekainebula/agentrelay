@@ -246,7 +246,7 @@ func (c *Client) readLoop(conn *wsutil.Conn, done chan struct{}) {
 	}()
 	for {
 		var msg protocol.Envelope
-		if err := conn.ReadJSON(&msg); err != nil {
+		if err := conn.ReadEnvelope(&msg); err != nil {
 			return
 		}
 		switch msg.Type {
@@ -293,16 +293,21 @@ func (c *Client) failAllPending(err error) {
 
 // Call invokes an RPC action on the paired target machine.
 func (c *Client) Call(ctx context.Context, action string, reqPayload any, respOut any) error {
+	_, err := c.callBinary(ctx, action, reqPayload, nil, respOut)
+	return err
+}
+
+func (c *Client) callBinary(ctx context.Context, action string, reqPayload any, reqBin []byte, respOut any) ([]byte, error) {
 	c.mu.Lock()
 	conn := c.conn
 	c.mu.Unlock()
 	if conn == nil {
-		return errors.New("not connected to any target device")
+		return nil, errors.New("not connected to any target device")
 	}
 
 	raw, err := protocol.MarshalPayload(reqPayload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	id := fmt.Sprintf("r%d", c.seq.Add(1))
 	ch := make(chan protocol.Envelope, 1)
@@ -310,38 +315,41 @@ func (c *Client) Call(ctx context.Context, action string, reqPayload any, respOu
 	c.mu.Lock()
 	if c.conn != conn || (ctx.Value(boundSession{}) != nil && ctx.Value(boundSession{}) != conn) {
 		c.mu.Unlock()
-		return errors.New("传输连接已改变")
+		return nil, errors.New("传输连接已改变")
 	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		return err
+		return nil, err
 	}
 	c.pendMu.Lock()
 	c.pending[id] = ch
 	c.pendMu.Unlock()
 	c.mu.Unlock()
 
-	if err := conn.WriteJSON(protocol.Envelope{
+	if err := conn.WriteEnvelope(protocol.Envelope{
 		Type:    protocol.TypeReq,
 		ID:      id,
 		Action:  action,
 		Payload: raw,
+		Binary:  reqBin,
 	}); err != nil {
 		c.pendMu.Lock()
 		delete(c.pending, id)
 		c.pendMu.Unlock()
-		return err
+		return nil, err
 	}
 
 	select {
 	case resp := <-ch:
 		if resp.Error != "" {
-			return errors.New(resp.Error)
+			return nil, errors.New(resp.Error)
 		}
 		if respOut != nil && len(resp.Payload) > 0 {
-			return json.Unmarshal(resp.Payload, respOut)
+			if err := json.Unmarshal(resp.Payload, respOut); err != nil {
+				return nil, err
+			}
 		}
-		return nil
+		return resp.Binary, nil
 	case <-ctx.Done():
 		_ = conn.WriteJSON(protocol.Envelope{
 			Type: protocol.TypeCancel,
@@ -350,7 +358,7 @@ func (c *Client) Call(ctx context.Context, action string, reqPayload any, respOu
 		c.pendMu.Lock()
 		delete(c.pending, id)
 		c.pendMu.Unlock()
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 

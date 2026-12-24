@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"agentrelay/internal/protocol"
 )
 
 const (
@@ -47,11 +49,49 @@ func (c *Conn) WriteRaw(data []byte) error {
 	return c.raw.WriteMessage(websocket.TextMessage, data)
 }
 
+// WriteBinary writes raw bytes as a WebSocket binary frame safely under the connection mutex.
+func (c *Conn) WriteBinary(data []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.raw.SetWriteDeadline(time.Now().Add(WriteWait))
+	return c.raw.WriteMessage(websocket.BinaryMessage, data)
+}
+
+// WriteEnvelope writes a protocol.Envelope as a binary frame when Binary is attached, or JSON text otherwise.
+func (c *Conn) WriteEnvelope(env protocol.Envelope) error {
+	if len(env.Binary) > 0 {
+		frame, err := protocol.EncodeBinaryEnvelope(env)
+		if err != nil {
+			return err
+		}
+		return c.WriteBinary(frame)
+	}
+	return c.WriteJSON(env)
+}
+
 // WritePing sends a ping control frame.
 func (c *Conn) WritePing() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.raw.WriteControl(websocket.PingMessage, nil, time.Now().Add(WriteWait))
+}
+
+// ReadMessage reads the next raw WebSocket message and returns its message type and payload.
+func (c *Conn) ReadMessage() (int, []byte, error) {
+	return c.raw.ReadMessage()
+}
+
+// ReadEnvelope reads either a JSON text envelope or a binary-framed envelope into env.
+func (c *Conn) ReadEnvelope(env *protocol.Envelope) error {
+	msgType, data, err := c.raw.ReadMessage()
+	if err != nil {
+		return err
+	}
+	if msgType == websocket.BinaryMessage {
+		return protocol.DecodeBinaryEnvelope(data, env)
+	}
+	env.Binary = nil
+	return json.Unmarshal(data, env)
 }
 
 // ReadJSON reads the next JSON message into v.

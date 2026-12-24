@@ -77,8 +77,8 @@ func ConfigureWSDialer(d *websocket.Dialer, opts OutboundOptions) error {
 			d.NetDialContext = base.DialContext
 		}
 	default:
-		d.Proxy = http.ProxyFromEnvironment
-		d.NetDialContext = base.DialContext
+		d.Proxy = defaultProxyFunc
+		d.NetDialContext = defaultDialContext(base)
 	}
 	return nil
 }
@@ -110,8 +110,8 @@ func NewHTTPTransport(opts OutboundOptions, config *tls.Config) (*http.Transport
 			tr.DialContext = base.DialContext
 		}
 	default:
-		tr.Proxy = http.ProxyFromEnvironment
-		tr.DialContext = base.DialContext
+		tr.Proxy = defaultProxyFunc
+		tr.DialContext = defaultDialContext(base)
 	}
 	return tr, nil
 }
@@ -194,6 +194,24 @@ func makeBaseDialer(localAddr string) (*net.Dialer, error) {
 		d.LocalAddr = addr
 	}
 	return d, nil
+}
+
+// defaultDialContext routes through SOCKS5 when the OS system proxy specifies a
+// socks:// endpoint, and falls back to base.DialContext otherwise (HTTP proxies
+// are already handled by defaultProxyFunc).
+func defaultDialContext(base *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err == nil {
+			u := &url.URL{Scheme: "https", Host: addr}
+			if envU, envErr := http.ProxyFromEnvironment(&http.Request{URL: u}); envErr == nil && envU == nil {
+				if p, _ := lookupSystemProxy(u); p != nil && isSOCKS5(p.Scheme) && !matchesProxyOverride(host, "") {
+					return socks5DialContext(p, base)(ctx, network, addr)
+				}
+			}
+		}
+		return base.DialContext(ctx, network, addr)
+	}
 }
 
 // socks5DialContext implements a minimal pure-Go RFC 1928 / RFC 1929 SOCKS5 client dialer.

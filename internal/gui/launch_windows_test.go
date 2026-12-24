@@ -47,3 +47,19 @@ func TestWin32CallbackStructLayoutAndMinMaxInfo(t *testing.T) {
 		t.Fatalf("wndProc(WM_GETMINMAXINFO, nil) = %d, want 0", ret)
 	}
 }
+
+func TestTrayNotifyIconDataLayoutAndCopyUTF16(t *testing.T) {
+	if sz := unsafe.Sizeof(notifyIconDataW{}); sz != 976 {
+		t.Fatalf("sizeof(notifyIconDataW) = %d, want 976", sz)
+	}
+	var buf [4]uint16
+	copyUTF16(buf[:], "AgentRelay")
+	if buf[3] != 0 || buf[0] != 'A' || buf[1] != 'g' || buf[2] != 'e' {
+		t.Fatalf("unexpected truncated UTF-16: %v", buf)
+	}
+	var small [16]uint16
+	copyUTF16(small[:], "已上线")
+	if small[3] != 0 {
+		t.Fatalf("expected null terminator at index 3, got %v", small)
+	}
+}

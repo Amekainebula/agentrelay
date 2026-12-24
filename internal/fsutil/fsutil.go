@@ -522,42 +522,47 @@ func (m *Manager) UploadBegin(req protocol.UploadBeginReq) (protocol.UploadBegin
 	}, nil
 }
 
-// UploadChunk writes one chunk (sequential or out-of-order parallel) to an active upload.
+// UploadChunk writes one base64-encoded chunk to an active upload.
 func (m *Manager) UploadChunk(req protocol.UploadChunkReq) (protocol.UploadChunkResp, error) {
+	data, err := base64.StdEncoding.DecodeString(req.DataBase64)
+	if err != nil {
+		return protocol.UploadChunkResp{}, fmt.Errorf("decode base64 chunk: %w", err)
+	}
+	return m.UploadChunkRaw(req.TransferID, req.Offset, data)
+}
+
+// UploadChunkRaw writes one raw binary chunk (sequential or out-of-order parallel) to an active upload.
+func (m *Manager) UploadChunkRaw(transferID string, offset int64, data []byte) (protocol.UploadChunkResp, error) {
 	m.mu.Lock()
-	sess, ok := m.uploads[req.TransferID]
+	sess, ok := m.uploads[transferID]
 	if ok {
 		sess.lastActivity = time.Now()
 	}
 	m.mu.Unlock()
 	if !ok {
-		return protocol.UploadChunkResp{}, fmt.Errorf("unknown upload transfer id: %s", req.TransferID)
+		return protocol.UploadChunkResp{}, fmt.Errorf("unknown upload transfer id: %s", transferID)
 	}
-	if req.Offset < 0 {
-		return protocol.UploadChunkResp{}, fmt.Errorf("invalid negative chunk offset: %d", req.Offset)
+	if offset < 0 {
+		return protocol.UploadChunkResp{}, fmt.Errorf("invalid negative chunk offset: %d", offset)
 	}
-	data, err := base64.StdEncoding.DecodeString(req.DataBase64)
-	if err != nil {
-		return protocol.UploadChunkResp{}, fmt.Errorf("decode base64 chunk: %w", err)
-	}
-	if len(data) == 0 || len(data) > protocol.FastChunkBytes || (sess.expectedSz >= 0 && req.Offset > sess.expectedSz-int64(len(data))) {
+	if len(data) == 0 || len(data) > protocol.FastChunkBytes || (sess.expectedSz >= 0 && offset > sess.expectedSz-int64(len(data))) {
 		return protocol.UploadChunkResp{}, errors.New("invalid chunk length")
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if prev, seen := sess.chunks[req.Offset]; seen && prev != int64(len(data)) {
+	if prev, seen := sess.chunks[offset]; seen && prev != int64(len(data)) {
 		return protocol.UploadChunkResp{}, errors.New("conflicting duplicate chunk")
 	}
-	if _, err := sess.tmpFile.WriteAt(data, req.Offset); err != nil {
+	if _, err := sess.tmpFile.WriteAt(data, offset); err != nil {
 		return protocol.UploadChunkResp{}, err
 	}
-	if _, seen := sess.chunks[req.Offset]; !seen {
-		sess.chunks[req.Offset] = int64(len(data))
+	if _, seen := sess.chunks[offset]; !seen {
+		sess.chunks[offset] = int64(len(data))
 		sess.received += int64(len(data))
 	}
 	received := sess.received
 	return protocol.UploadChunkResp{
-		TransferID: req.TransferID,
+		TransferID: transferID,
 		Received:   received,
 	}, nil
 }
@@ -686,13 +691,23 @@ func (m *Manager) DownloadBegin(req protocol.DownloadBeginReq) (protocol.Downloa
 	}, nil
 }
 
-// DownloadChunk reads a chunk at req.Offset (safe for concurrent ReadAt calls).
+// DownloadChunk reads a base64-encoded chunk at req.Offset.
 func (m *Manager) DownloadChunk(req protocol.DownloadChunkReq) (protocol.DownloadChunkResp, error) {
+	resp, raw, err := m.DownloadChunkRaw(req)
+	if err != nil {
+		return protocol.DownloadChunkResp{}, err
+	}
+	resp.DataBase64 = base64.StdEncoding.EncodeToString(raw)
+	return resp, nil
+}
+
+// DownloadChunkRaw reads raw chunk bytes at req.Offset (safe for concurrent ReadAt calls).
+func (m *Manager) DownloadChunkRaw(req protocol.DownloadChunkReq) (protocol.DownloadChunkResp, []byte, error) {
 	m.mu.Lock()
 	sess, ok := m.downloads[req.TransferID]
 	m.mu.Unlock()
 	if !ok {
-		return protocol.DownloadChunkResp{}, fmt.Errorf("unknown download transfer id: %s", req.TransferID)
+		return protocol.DownloadChunkResp{}, nil, fmt.Errorf("unknown download transfer id: %s", req.TransferID)
 	}
 	limit := req.Limit
 	if limit <= 0 || limit > protocol.FastChunkBytes {
@@ -701,26 +716,25 @@ func (m *Manager) DownloadChunk(req protocol.DownloadChunkReq) (protocol.Downloa
 	buf := make([]byte, limit)
 	n, err := sess.file.ReadAt(buf, req.Offset)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return protocol.DownloadChunkResp{}, err
+		return protocol.DownloadChunkResp{}, nil, err
 	}
 	eof := req.Offset+int64(n) >= sess.size
 	resp := protocol.DownloadChunkResp{
 		TransferID: req.TransferID,
 		Offset:     req.Offset,
-		DataBase64: base64.StdEncoding.EncodeToString(buf[:n]),
 		EOF:        eof,
 	}
 	if eof {
 		sha, err := fileSHA256(sess.path)
 		if err != nil {
-			return protocol.DownloadChunkResp{}, fmt.Errorf("无法校验下载文件: %w", err)
+			return protocol.DownloadChunkResp{}, nil, fmt.Errorf("无法校验下载文件: %w", err)
 		}
 		if sess.digest != "" && sha != sess.digest {
-			return protocol.DownloadChunkResp{}, errors.New("下载源文件已修改")
+			return protocol.DownloadChunkResp{}, nil, errors.New("下载源文件已修改")
 		}
 		resp.SHA256 = sha
 	}
-	return resp, nil
+	return resp, buf[:n], nil
 }
 
 // DownloadEnd closes an active download session.

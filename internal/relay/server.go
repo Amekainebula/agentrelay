@@ -211,8 +211,9 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	conn.StartPinger(dev.done)
 
 	regPayload, _ := protocol.MarshalPayload(protocol.RegisteredPayload{
-		DeviceID: deviceID,
-		Version:  protocol.Version,
+		DeviceID:     deviceID,
+		Version:      protocol.Version,
+		BinaryFrames: true,
 	})
 	if err := conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypeRegistered,
@@ -224,8 +225,22 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		deviceID, reg.Hostname, reg.OS, reg.Arch, clientIP(r), reg.RequireConfirm)
 
 	for {
+		msgType, raw, err := conn.ReadMessage()
+		if err != nil {
+			s.log.Printf("[agent] offline id=%s err=%v", deviceID, err)
+			return
+		}
+		if msgType == websocket.BinaryMessage {
+			dev.mu.Lock()
+			ctrl := dev.ctrl
+			dev.mu.Unlock()
+			if ctrl != nil {
+				_ = ctrl.conn.WriteBinary(raw)
+			}
+			continue
+		}
 		var msg protocol.Envelope
-		if err := conn.ReadJSON(&msg); err != nil {
+		if err := json.Unmarshal(raw, &msg); err != nil {
 			s.log.Printf("[agent] offline id=%s err=%v", deviceID, err)
 			return
 		}
@@ -524,10 +539,11 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 	conn.StartPinger(ctrl.done)
 
 	okPayload, _ := protocol.MarshalPayload(protocol.PairOKPayload{
-		DeviceID: deviceID,
-		Hostname: dev.hostname,
-		OS:       dev.os,
-		Arch:     dev.arch,
+		DeviceID:     deviceID,
+		Hostname:     dev.hostname,
+		OS:           dev.os,
+		Arch:         dev.arch,
+		BinaryFrames: true,
 	})
 	if err := conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypePairOK,
@@ -546,10 +562,21 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 	})
 	s.log.Printf("[pair] connected id=%s ip=%s client=%s", deviceID, ip, clientName)
 
-	// Step 5: forward requests/cancels to agent
+	// Step 5: forward requests/cancels/binary frames to agent
 	for {
+		msgType, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		if msgType == websocket.BinaryMessage {
+			if err := dev.conn.WriteBinary(raw); err != nil {
+				_ = sendErr(conn, "", "failed to forward to target device")
+				return
+			}
+			continue
+		}
 		var msg protocol.Envelope
-		if err := conn.ReadJSON(&msg); err != nil {
+		if err := json.Unmarshal(raw, &msg); err != nil {
 			return
 		}
 		switch msg.Type {

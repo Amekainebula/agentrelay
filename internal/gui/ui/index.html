@@ -823,6 +823,13 @@
             <label class="toggle"><input id="setConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="setAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
             <label class="toggle"><input id="setAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
+            <div class="field" style="min-width:220px"><label>点击关闭按钮时</label>
+              <select id="setCloseBehavior">
+                <option value="ask">每次询问</option>
+                <option value="tray">最小化到系统托盘（后台运行）</option>
+                <option value="exit">直接退出程序</option>
+              </select>
+            </div>
             <div class="field" style="width:100%"><label>中继证书 SHA-256 指纹（系统信任的证书留空）</label>
               <input id="setPin" type="text" autocomplete="off" placeholder="仅填入已通过服务器管理员核对的指纹" />
             </div>
@@ -1265,6 +1272,13 @@
             <label class="toggle"><input id="mSetConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="mSetAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
             <label class="toggle"><input id="mSetAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
+            <div class="field" style="min-width:220px"><label>点击关闭按钮时</label>
+              <select id="mSetCloseBehavior">
+                <option value="ask">每次询问</option>
+                <option value="tray">最小化到系统托盘（后台运行）</option>
+                <option value="exit">直接退出程序</option>
+              </select>
+            </div>
             <div class="field" style="width:100%"><label>中继证书 SHA-256 指纹（系统信任的证书留空）</label>
               <input id="mSetPin" type="text" autocomplete="off" placeholder="仅填入已通过服务器管理员核对的指纹" />
             </div>
@@ -1443,6 +1457,28 @@
       <div class="modal-foot">
         <button id="btnDelCancel" class="btn" onclick="closeDelModal()">取消</button>
         <button id="btnDelSubmit" class="btn btn-danger" onclick="confirmDelete()" disabled>确认移入回收站</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CLOSE CHOICE MODAL -->
+  <div id="closeChoiceModal" class="modal-bg hidden" style="z-index:85" onclick="if(event.target===this) closeCloseChoiceModal()">
+    <div class="modal" style="max-width:420px">
+      <div class="modal-head">
+        <span>关闭主窗口</span>
+        <button type="button" class="btn btn-sm" onclick="closeCloseChoiceModal()">取消</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
+        <div style="font-size:13.5px;line-height:1.6;color:var(--text)">请选择点击关闭按钮时的行为（之后可在设置中随时修改）：</div>
+        <label class="toggle" style="font-size:13px;color:var(--muted)">
+          <input id="closeChoiceRemember" type="checkbox" />
+          <span>记住我的选择，下次不再询问</span>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" onclick="closeCloseChoiceModal()">取消</button>
+        <button type="button" class="btn btn-primary" onclick="submitCloseChoice('tray')">最小化到托盘</button>
+        <button type="button" class="btn btn-danger" onclick="submitCloseChoice('exit')">直接退出</button>
       </div>
     </div>
   </div>
@@ -2045,6 +2081,7 @@
       document.getElementById('mSetPin').value = s.tls_pin || '';
       document.getElementById('mSetAllowExec').checked = !!s.allow_exec;
       document.getElementById('mSetAutoStart').checked = !!s.auto_start;
+      document.getElementById('mSetCloseBehavior').value = s.close_behavior || (s.keep_background ? 'tray' : 'ask');
       syncPermissions('mSet');
       document.getElementById('mSetAuditLog').checked = state.audit_log_enabled !== false;
       const pm = s.proxy_mode === 'direct' || s.proxy_mode === 'custom' ? s.proxy_mode : 'default';
@@ -2077,6 +2114,7 @@
       document.getElementById('setPin').value = s.tls_pin || '';
       document.getElementById('setAllowExec').checked = !!s.allow_exec;
       document.getElementById('setAutoStart').checked = !!s.auto_start;
+      document.getElementById('setCloseBehavior').value = s.close_behavior || (s.keep_background ? 'tray' : 'ask');
       syncPermissions('set');
       document.getElementById('setAuditLog').checked = next.audit_log_enabled !== false;
       const pm = s.proxy_mode === 'direct' || s.proxy_mode === 'custom' ? s.proxy_mode : 'default';
@@ -2105,6 +2143,8 @@
         tls_pin: document.getElementById('mSetPin').value.trim(),
         allow_exec: document.getElementById('mSetAllowExec').checked,
         auto_start: document.getElementById('mSetAutoStart').checked,
+        close_behavior: document.getElementById('mSetCloseBehavior').value,
+        keep_background: document.getElementById('mSetCloseBehavior').value === 'tray',
         audit_log: document.getElementById('mSetAuditLog').checked,
         proxy_mode: document.getElementById('mSetProxyMode').value,
         proxy_url: buildProxyURLFromFields('mSetProxyMode', 'mSet'),
@@ -2185,13 +2225,47 @@
       }
     }
 
+    function openCloseChoiceModal() {
+      document.getElementById('closeChoiceRemember').checked = false;
+      document.getElementById('closeChoiceModal').classList.remove('hidden');
+    }
+    function closeCloseChoiceModal() {
+      document.getElementById('closeChoiceModal').classList.add('hidden');
+    }
+    async function submitCloseChoice(action) {
+      const remember = !!document.getElementById('closeChoiceRemember').checked;
+      closeCloseChoiceModal();
+      try {
+        const res = await api('/api/win/close', { method: 'POST', json: { action, remember } });
+        if (remember && state.settings) {
+          state.settings.close_behavior = res.close_behavior || action;
+          state.settings.keep_background = state.settings.close_behavior === 'tray';
+          const sb = document.getElementById('setCloseBehavior');
+          if (sb) sb.value = state.settings.close_behavior;
+        }
+      } catch (e) {
+        if (action === 'exit') quitApp();
+      }
+    }
+
     async function winAction(act) {
+      if (act === 'close') {
+        const mode = (state.settings && state.settings.close_behavior) || 'ask';
+        if (mode === 'ask') {
+          openCloseChoiceModal();
+          return;
+        }
+        try {
+          await api('/api/win/close', { method: 'POST', json: { action: mode, remember: false } });
+        } catch (e) {
+          if (mode === 'exit') quitApp();
+        }
+        return;
+      }
       try {
         const res = await api('/api/win/' + act, { method: 'POST' });
         if (act === 'max') updateWinMaxIcon(!!res.maximized);
-      } catch (e) {
-        if (act === 'close') quitApp();
-      }
+      } catch (e) {}
     }
 
     function render(next) {
@@ -2791,6 +2865,8 @@
         tls_pin: document.getElementById('setPin').value.trim(),
         allow_exec: document.getElementById('setAllowExec').checked,
         auto_start: document.getElementById('setAutoStart').checked,
+        close_behavior: document.getElementById('setCloseBehavior').value,
+        keep_background: document.getElementById('setCloseBehavior').value === 'tray',
         audit_log: document.getElementById('setAuditLog').checked,
         proxy_mode: document.getElementById('setProxyMode').value,
         proxy_url: buildProxyURLFromUI(),
@@ -3348,6 +3424,10 @@
 
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
+        if (!document.getElementById('closeChoiceModal').classList.contains('hidden')) {
+          closeCloseChoiceModal();
+          return;
+        }
         if (!document.getElementById('appDialogModal').classList.contains('hidden')) {
           closeAppDialog(false);
           return;
