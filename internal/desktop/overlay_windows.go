@@ -16,39 +16,31 @@ import (
 var (
 	modKernel32 = syscall.NewLazyDLL("kernel32.dll")
 
-	procGetModuleHandleW          = modKernel32.NewProc("GetModuleHandleW")
-	procRegisterClassExW          = modUser32.NewProc("RegisterClassExW")
-	procCreateWindowExW           = modUser32.NewProc("CreateWindowExW")
-	procDestroyWindow             = modUser32.NewProc("DestroyWindow")
-	procShowWindow                = modUser32.NewProc("ShowWindow")
-	procSetWindowPos              = modUser32.NewProc("SetWindowPos")
-	procDefWindowProcW            = modUser32.NewProc("DefWindowProcW")
-	procGetMessageW               = modUser32.NewProc("GetMessageW")
-	procTranslateMessage          = modUser32.NewProc("TranslateMessage")
-	procDispatchMessageW          = modUser32.NewProc("DispatchMessageW")
-	procPostMessageW              = modUser32.NewProc("PostMessageW")
-	procPostQuitMessage           = modUser32.NewProc("PostQuitMessage")
-	procUpdateLayeredWindow       = modUser32.NewProc("UpdateLayeredWindow")
-	procSetWindowDisplayAffinity  = modUser32.NewProc("SetWindowDisplayAffinity")
-	procRegisterHotKey            = modUser32.NewProc("RegisterHotKey")
-	procUnregisterHotKey          = modUser32.NewProc("UnregisterHotKey")
-	procLoadCursorW               = modUser32.NewProc("LoadCursorW")
-	procInvalidateRect            = modUser32.NewProc("InvalidateRect")
-	procBeginPaint                = modUser32.NewProc("BeginPaint")
-	procEndPaint                  = modUser32.NewProc("EndPaint")
-	procFillRect                  = modUser32.NewProc("FillRect")
-	procDrawTextW                 = modUser32.NewProc("DrawTextW")
-	procSetWindowRgn              = modUser32.NewProc("SetWindowRgn")
-	procCreateSolidBrush          = modGdi32.NewProc("CreateSolidBrush")
-	procCreatePen                 = modGdi32.NewProc("CreatePen")
-	procCreateFontW               = modGdi32.NewProc("CreateFontW")
-	procCreateRoundRectRgn        = modGdi32.NewProc("CreateRoundRectRgn")
-	procRoundRect                 = modGdi32.NewProc("RoundRect")
-	procEllipse                   = modGdi32.NewProc("Ellipse")
-	procSetBkMode                 = modGdi32.NewProc("SetBkMode")
-	procSetTextColor              = modGdi32.NewProc("SetTextColor")
-	procCreateDIBSection          = modGdi32.NewProc("CreateDIBSection")
-	procSetLayeredWindowAttributes = modUser32.NewProc("SetLayeredWindowAttributes")
+	procGetModuleHandleW         = modKernel32.NewProc("GetModuleHandleW")
+	procRegisterClassExW         = modUser32.NewProc("RegisterClassExW")
+	procCreateWindowExW          = modUser32.NewProc("CreateWindowExW")
+	procDestroyWindow            = modUser32.NewProc("DestroyWindow")
+	procShowWindow               = modUser32.NewProc("ShowWindow")
+	procSetWindowPos             = modUser32.NewProc("SetWindowPos")
+	procDefWindowProcW           = modUser32.NewProc("DefWindowProcW")
+	procGetMessageW              = modUser32.NewProc("GetMessageW")
+	procTranslateMessage         = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW         = modUser32.NewProc("DispatchMessageW")
+	procPostMessageW             = modUser32.NewProc("PostMessageW")
+	procPostQuitMessage          = modUser32.NewProc("PostQuitMessage")
+	procUpdateLayeredWindow      = modUser32.NewProc("UpdateLayeredWindow")
+	procSetWindowDisplayAffinity = modUser32.NewProc("SetWindowDisplayAffinity")
+	procRegisterHotKey           = modUser32.NewProc("RegisterHotKey")
+	procUnregisterHotKey         = modUser32.NewProc("UnregisterHotKey")
+	procLoadCursorW              = modUser32.NewProc("LoadCursorW")
+	procSetCursor                = modUser32.NewProc("SetCursor")
+	procSetCapture               = modUser32.NewProc("SetCapture")
+	procReleaseCapture           = modUser32.NewProc("ReleaseCapture")
+	procDrawTextW                = modUser32.NewProc("DrawTextW")
+	procCreateFontW              = modGdi32.NewProc("CreateFontW")
+	procSetBkMode                = modGdi32.NewProc("SetBkMode")
+	procSetTextColor             = modGdi32.NewProc("SetTextColor")
+	procCreateDIBSection         = modGdi32.NewProc("CreateDIBSection")
 )
 
 const (
@@ -70,10 +62,12 @@ const (
 	swpShowWin  = 0x0040
 
 	wmDestroy       = 0x0002
-	wmPaint         = 0x000F
+	wmSetCursor     = 0x0020
 	wmMouseActivate = 0x0021
-	wmLButtonUp     = 0x0202
 	wmMouseMove     = 0x0200
+	wmLButtonDown   = 0x0201
+	wmLButtonUp     = 0x0202
+	wmCaptureChg    = 0x0215
 	wmHotKey        = 0x0312
 	wmAppSync       = 0x8000 + 41
 	wmAppClose      = 0x8000 + 42
@@ -83,7 +77,6 @@ const (
 	ulwAlpha  = 0x00000002
 	acSrcOver = 0x00
 	acSrcAlp  = 0x01
-	lwaAlpha  = 0x00000002
 
 	wdaExcludeFromCapture = 0x00000011
 
@@ -97,15 +90,17 @@ const (
 	dtSingleLine = 0x00000020
 	dtEndEllip   = 0x00008000
 
-	psSolid            = 0
-	bkTransparent      = 1
-	idcArrow           = 32512
-	idcHand            = 32649
-	baseHudWidth       = 472
-	baseHudHeight      = 46
-	baseHudTopMargin   = 62
-	baseHotkeyWidth    = 96
-	baseStopBtnWidth   = 96
+	bkTransparent = 1
+	idcArrow      = 32512
+	idcSizeAll    = 32646
+	idcHand       = 32649
+
+	basePillW      = 476
+	basePillH      = 46
+	baseShadowPad  = 12
+	baseTopMargin  = 58
+	baseHotkeyW    = 98
+	baseStopBtnW   = 96
 )
 
 type wndClassExW struct {
@@ -143,35 +138,35 @@ type blendFunction struct {
 	AlphaFormat         byte
 }
 
-type paintStruct struct {
-	Hdc        uintptr
-	FErase     int32
-	RcPaint    winRect
-	FRestore   int32
-	FIncUpdate int32
-	RgbReserve [32]byte
-}
-
 // Overlay displays a Computer-Use / SkyDive inspired glowing screen border
-// and a top-center floating pill HUD with a clickable "Stop" button + Ctrl+Alt+Esc hotkey.
+// and a crisp, draggable, anti-aliased floating HUD pill styled after AgentRelay UI.
 // Both windows use WDA_EXCLUDEFROMCAPTURE so AI screenshots remain completely clean.
 type Overlay struct {
 	onStop func()
 
-	mu         sync.Mutex
-	started    bool
-	closed     bool
-	visible    bool
-	peer       string
-	action     string
-	borderHwnd uintptr
-	hudHwnd    uintptr
-	hudW       int
-	hudH       int
-	hudScale   float64
-	hudHover   bool
-	readyCh    chan struct{}
-	doneCh     chan struct{}
+	mu           sync.Mutex
+	started      bool
+	closed       bool
+	visible      bool
+	peer         string
+	action       string
+	borderHwnd   uintptr
+	hudHwnd      uintptr
+	hudW         int
+	hudH         int
+	hudPad       int
+	hudScale     float64
+	hudX         int
+	hudY         int
+	hudCustomPos bool
+	hudHover     bool
+	hudDragging  bool
+	hudPressStop bool
+	dragStartCur winPoint
+	dragStartWin winPoint
+	virtualRect  Rect
+	readyCh      chan struct{}
+	doneCh       chan struct{}
 }
 
 var (
@@ -223,7 +218,7 @@ func (o *Overlay) Show(peer, action string) {
 	}
 }
 
-// Update refreshes the live action badge text when the overlay is visible.
+// Update refreshes the live action text when the overlay is visible.
 func (o *Overlay) Update(action string) {
 	if o == nil {
 		return
@@ -253,6 +248,9 @@ func (o *Overlay) Hide() {
 		return
 	}
 	o.visible = false
+	o.hudDragging = false
+	o.hudPressStop = false
+	o.hudCustomPos = false
 	hwnd := o.hudHwnd
 	o.mu.Unlock()
 	if hwnd != 0 {
@@ -351,18 +349,15 @@ func (o *Overlay) runThread() {
 		uintptr(unsafe.Pointer(hudCls)),
 		uintptr(unsafe.Pointer(hudTitle)),
 		wsPopup,
-		0, 0, baseHudWidth, baseHudHeight,
+		0, 0, basePillW+baseShadowPad*2, basePillH+baseShadowPad*2,
 		0, 0, hinst, 0,
 	)
 
 	if borderHwnd != 0 && procSetWindowDisplayAffinity.Find() == nil {
 		_, _, _ = procSetWindowDisplayAffinity.Call(borderHwnd, wdaExcludeFromCapture)
 	}
-	if hudHwnd != 0 {
-		if procSetWindowDisplayAffinity.Find() == nil {
-			_, _, _ = procSetWindowDisplayAffinity.Call(hudHwnd, wdaExcludeFromCapture)
-		}
-		_, _, _ = procSetLayeredWindowAttributes.Call(hudHwnd, 0, 248, lwaAlpha)
+	if hudHwnd != 0 && procSetWindowDisplayAffinity.Find() == nil {
+		_, _, _ = procSetWindowDisplayAffinity.Call(hudHwnd, wdaExcludeFromCapture)
 	}
 
 	overlayMu.Lock()
@@ -406,6 +401,8 @@ func (o *Overlay) syncOnUIThread() {
 	visible := o.visible
 	borderHwnd := o.borderHwnd
 	hudHwnd := o.hudHwnd
+	customPos := o.hudCustomPos
+	curX, curY := o.hudX, o.hudY
 	o.mu.Unlock()
 
 	if !visible {
@@ -439,33 +436,37 @@ func (o *Overlay) syncOnUIThread() {
 		if scale < 1.0 {
 			scale = 1.0
 		}
-		w := int(math.Round(float64(baseHudWidth) * scale))
-		h := int(math.Round(float64(baseHudHeight) * scale))
-		topOff := int(math.Round(float64(baseHudTopMargin) * scale))
+		pad := int(math.Round(float64(baseShadowPad) * scale))
+		pw := int(math.Round(float64(basePillW) * scale))
+		ph := int(math.Round(float64(basePillH) * scale))
+		w := pw + pad*2
+		h := ph + pad*2
+		topOff := int(math.Round(float64(baseTopMargin) * scale))
 
-		o.mu.Lock()
-		sizeChanged := o.hudW != w || o.hudH != h
-		o.hudW = w
-		o.hudH = h
-		o.hudScale = scale
-		o.mu.Unlock()
-
-		if sizeChanged {
-			rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(h), uintptr(h))
-			if rgn != 0 {
-				_, _, _ = procSetWindowRgn.Call(hudHwnd, rgn, 1)
-			}
+		hx := curX
+		hy := curY
+		if !customPos {
+			hx = primary.Left + (primary.Width-w)/2
+			hy = primary.Top + topOff - pad
 		}
 
+		o.mu.Lock()
+		o.hudW = w
+		o.hudH = h
+		o.hudPad = pad
+		o.hudScale = scale
+		o.hudX = hx
+		o.hudY = hy
+		o.virtualRect = info.VirtualRect
+		o.mu.Unlock()
+
 		_, _, _ = procRegisterHotKey.Call(hudHwnd, hotKeyStop, modControl|modAlt|modNoRep, uintptr(VKEscape))
-		hx := primary.Left + (primary.Width-w)/2
-		hy := primary.Top + topOff
+		o.renderHUDLayered(hudHwnd)
+		_, _, _ = procShowWindow.Call(hudHwnd, swShowNoActivate)
 		_, _, _ = procSetWindowPos.Call(hudHwnd, hwndTopmost,
 			uintptr(int32(hx)), uintptr(int32(hy)),
 			uintptr(w), uintptr(h),
 			swpNoAct|swpShowWin)
-		_, _, _ = procShowWindow.Call(hudHwnd, swShowNoActivate)
-		_, _, _ = procInvalidateRect.Call(hudHwnd, 0, 1)
 	}
 }
 
@@ -506,7 +507,6 @@ func paintGlowBorderLayered(hwnd uintptr, r Rect) {
 	defer procSelectObject.Call(hdcMem, oldObj)
 
 	pix := unsafe.Slice((*byte)(bits), w*h*4)
-	// Clear transparent interior quickly, then draw crisp 4px brand-blue core + 10px soft glow halo.
 	const core = 4
 	const glow = 14
 	coreR, coreG, coreB := 0x25, 0x63, 0xEB
@@ -515,7 +515,6 @@ func paintGlowBorderLayered(hwnd uintptr, r Rect) {
 	setPix := func(x, y int, c color.RGBA) {
 		idx := (y*w + x) * 4
 		a := uint32(c.A)
-		// Premultiplied BGRA for UpdateLayeredWindow
 		pix[idx+0] = byte(uint32(c.B) * a / 255)
 		pix[idx+1] = byte(uint32(c.G) * a / 255)
 		pix[idx+2] = byte(uint32(c.R) * a / 255)
@@ -534,7 +533,6 @@ func paintGlowBorderLayered(hwnd uintptr, r Rect) {
 		return color.RGBA{}
 	}
 
-	// Top & bottom bands
 	for y := 0; y < minInt(glow, h); y++ {
 		for x := 0; x < w; x++ {
 			d := minInt(y, minInt(x, w-1-x))
@@ -548,7 +546,6 @@ func paintGlowBorderLayered(hwnd uintptr, r Rect) {
 			setPix(x, y, pixelColor(d))
 		}
 	}
-	// Left & right bands (excluding corners already filled)
 	for y := glow; y < h-glow; y++ {
 		for x := 0; x < minInt(glow, w); x++ {
 			setPix(x, y, pixelColor(x))
@@ -574,142 +571,263 @@ func paintGlowBorderLayered(hwnd uintptr, r Rect) {
 	)
 }
 
-func (o *Overlay) hudMetrics() (w, h int, scale float64) {
+func (o *Overlay) hudMetrics() (w, h, pad int, scale float64) {
 	o.mu.Lock()
-	w, h, scale = o.hudW, o.hudH, o.hudScale
+	w, h, pad, scale = o.hudW, o.hudH, o.hudPad, o.hudScale
 	o.mu.Unlock()
 	if scale < 1.0 {
 		scale = 1.0
 	}
+	if pad <= 0 {
+		pad = baseShadowPad
+	}
 	if w <= 0 {
-		w = baseHudWidth
+		w = basePillW + pad*2
 	}
 	if h <= 0 {
-		h = baseHudHeight
+		h = basePillH + pad*2
 	}
-	return w, h, scale
+	return w, h, pad, scale
 }
 
 func (o *Overlay) stopBtnRect() image.Rectangle {
-	w, h, s := o.hudMetrics()
-	pad := int(math.Round(6 * s))
-	btnW := int(math.Round(float64(baseStopBtnWidth) * s))
-	return image.Rect(w-btnW-pad, pad, w-pad, h-pad)
+	w, h, pad, s := o.hudMetrics()
+	inPad := int(math.Round(6 * s))
+	btnW := int(math.Round(float64(baseStopBtnW) * s))
+	return image.Rect(w-pad-btnW-inPad, pad+inPad, w-pad-inPad, h-pad-inPad)
+}
+
+func (o *Overlay) pillRect() image.Rectangle {
+	w, h, pad, _ := o.hudMetrics()
+	return image.Rect(pad, pad, w-pad, h-pad)
 }
 
 func rgb(r, g, b byte) uintptr {
 	return uintptr(r) | (uintptr(g) << 8) | (uintptr(b) << 16)
 }
 
-func (o *Overlay) paintHUD(hwnd uintptr) {
-	var ps paintStruct
-	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-	if hdc == 0 {
+// sdRoundedBox computes signed distance from point (px, py) to a rounded rectangle [x0, x1] x [y0, y1] with corner radius rad.
+func sdRoundedBox(px, py, x0, y0, x1, y1, rad float64) float64 {
+	cx := (x0 + x1) * 0.5
+	cy := (y0 + y1) * 0.5
+	bx := (x1-x0)*0.5 - rad
+	by := (y1-y0)*0.5 - rad
+	qx := math.Abs(px-cx) - bx
+	qy := math.Abs(py-cy) - by
+	return math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - rad
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// blendOver premultiplied-over composites straight (r,g,b) with opacity a in [0,1] onto premultiplied BGRA pixel.
+func blendOver(pix []byte, idx int, r, g, b, a float64) {
+	if a <= 0 {
 		return
 	}
-	defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	inv := 1.0 - a
+	dstB := float64(pix[idx+0])
+	dstG := float64(pix[idx+1])
+	dstR := float64(pix[idx+2])
+	dstA := float64(pix[idx+3])
+	outB := b*a + dstB*inv
+	outG := g*a + dstG*inv
+	outR := r*a + dstR*inv
+	outA := 255.0*a + dstA*inv
+	pix[idx+0] = byte(math.Min(255, math.Round(outB)))
+	pix[idx+1] = byte(math.Min(255, math.Round(outG)))
+	pix[idx+2] = byte(math.Min(255, math.Round(outR)))
+	pix[idx+3] = byte(math.Min(255, math.Round(outA)))
+}
+
+// renderHUDLayered renders the floating pill with exact SDF anti-aliasing, soft drop shadow,
+// crisp antialiased text, and updates the window via UpdateLayeredWindow.
+func (o *Overlay) renderHUDLayered(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	w, h, pad, s := o.hudMetrics()
+	sc := func(v float64) int { return int(math.Round(v * s)) }
 
 	o.mu.Lock()
 	peer := o.peer
 	action := o.action
 	hover := o.hudHover
+	hx, hy := o.hudX, o.hudY
 	o.mu.Unlock()
 
-	w, h, s := o.hudMetrics()
-	sc := func(v float64) int { return int(math.Round(v * s)) }
-
-	// AgentRelay light-theme frosted pill: crisp white surface + cool brand-blue border (#1559ED / #93C5FD)
-	bgBrush, _, _ := procCreateSolidBrush.Call(rgb(0xFF, 0xFF, 0xFF))
-	borderPen, _, _ := procCreatePen.Call(psSolid, uintptr(maxInt(2, sc(2))), rgb(0x25, 0x63, 0xEB))
-	oldBrush, _, _ := procSelectObject.Call(hdc, bgBrush)
-	oldPen, _, _ := procSelectObject.Call(hdc, borderPen)
-	_, _, _ = procRoundRect.Call(hdc, 1, 1, uintptr(w-1), uintptr(h-1), uintptr(h-2), uintptr(h-2))
-	_, _, _ = procSelectObject.Call(hdc, oldBrush)
-	_, _, _ = procSelectObject.Call(hdc, oldPen)
-	_, _, _ = procDeleteObject.Call(bgBrush)
-	_, _, _ = procDeleteObject.Call(borderPen)
-
-	// Online green pulse dot (#12B54B) with soft green halo ring
-	haloBrush, _, _ := procCreateSolidBrush.Call(rgb(0xDC, 0xFC, 0xE7))
-	haloPen, _, _ := procCreatePen.Call(psSolid, 1, rgb(0xDC, 0xFC, 0xE7))
-	ohb, _, _ := procSelectObject.Call(hdc, haloBrush)
-	ohp, _, _ := procSelectObject.Call(hdc, haloPen)
-	dotCX := sc(22)
-	dotCY := h / 2
-	haloR := sc(8)
-	_, _, _ = procEllipse.Call(hdc, uintptr(dotCX-haloR), uintptr(dotCY-haloR), uintptr(dotCX+haloR), uintptr(dotCY+haloR))
-	_, _, _ = procSelectObject.Call(hdc, ohb)
-	_, _, _ = procSelectObject.Call(hdc, ohp)
-	_, _, _ = procDeleteObject.Call(haloBrush)
-	_, _, _ = procDeleteObject.Call(haloPen)
-
-	dotBrush, _, _ := procCreateSolidBrush.Call(rgb(0x12, 0xB5, 0x4B))
-	dotPen, _, _ := procCreatePen.Call(psSolid, 1, rgb(0x12, 0xB5, 0x4B))
-	ob2, _, _ := procSelectObject.Call(hdc, dotBrush)
-	op2, _, _ := procSelectObject.Call(hdc, dotPen)
-	dotR := sc(4.5)
-	_, _, _ = procEllipse.Call(hdc, uintptr(dotCX-dotR), uintptr(dotCY-dotR), uintptr(dotCX+dotR), uintptr(dotCY+dotR))
-	_, _, _ = procSelectObject.Call(hdc, ob2)
-	_, _, _ = procSelectObject.Call(hdc, op2)
-	_, _, _ = procDeleteObject.Call(dotBrush)
-	_, _, _ = procDeleteObject.Call(dotPen)
-
-	// Stop button pill on far right (clean AgentRelay danger pill, generous padding)
-	sr := o.stopBtnRect()
-	btnCol := rgb(0xDC, 0x26, 0x26)
-	if hover {
-		btnCol = rgb(0xB9, 0x1C, 0x1C)
+	hdcScreen, _, _ := procGetDC.Call(0)
+	if hdcScreen == 0 {
+		return
 	}
-	btnBrush, _, _ := procCreateSolidBrush.Call(btnCol)
-	btnPen, _, _ := procCreatePen.Call(psSolid, 1, btnCol)
-	ob3, _, _ := procSelectObject.Call(hdc, btnBrush)
-	op3, _, _ := procSelectObject.Call(hdc, btnPen)
-	btnRad := sr.Dy()
-	_, _, _ = procRoundRect.Call(hdc, uintptr(sr.Min.X), uintptr(sr.Min.Y), uintptr(sr.Max.X), uintptr(sr.Max.Y), uintptr(btnRad), uintptr(btnRad))
-	_, _, _ = procSelectObject.Call(hdc, ob3)
-	_, _, _ = procSelectObject.Call(hdc, op3)
-	_, _, _ = procDeleteObject.Call(btnBrush)
-	_, _, _ = procDeleteObject.Call(btnPen)
+	defer procReleaseDC.Call(0, hdcScreen)
 
-	// Hotkey hint chip beside stop button (#EDF3FB cool-blue surface matching AgentRelay sidebar)
-	hkW := sc(float64(baseHotkeyWidth))
-	hkGap := sc(8)
-	hkPadY := sc(9)
-	hkRect := image.Rect(sr.Min.X-hkGap-hkW, hkPadY, sr.Min.X-hkGap, h-hkPadY)
-	hkBrush, _, _ := procCreateSolidBrush.Call(rgb(0xED, 0xF3, 0xFB))
-	hkPen, _, _ := procCreatePen.Call(psSolid, 1, rgb(0xDD, 0xE4, 0xEE))
-	ob4, _, _ := procSelectObject.Call(hdc, hkBrush)
-	op4, _, _ := procSelectObject.Call(hdc, hkPen)
-	hkRad := sc(12)
-	_, _, _ = procRoundRect.Call(hdc, uintptr(hkRect.Min.X), uintptr(hkRect.Min.Y), uintptr(hkRect.Max.X), uintptr(hkRect.Max.Y), uintptr(hkRad), uintptr(hkRad))
-	_, _, _ = procSelectObject.Call(hdc, ob4)
-	_, _, _ = procSelectObject.Call(hdc, op4)
-	_, _, _ = procDeleteObject.Call(hkBrush)
-	_, _, _ = procDeleteObject.Call(hkPen)
+	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcScreen)
+	if hdcMem == 0 {
+		return
+	}
+	defer procDeleteDC.Call(hdcMem)
 
-	// Primary typography (AgentRelay #141D31 navy text)
+	var bi bitmapInfo
+	bi.BmiHeader.BiSize = uint32(unsafe.Sizeof(bi.BmiHeader))
+	bi.BmiHeader.BiWidth = int32(w)
+	bi.BmiHeader.BiHeight = -int32(h)
+	bi.BmiHeader.BiPlanes = 1
+	bi.BmiHeader.BiBitCount = 32
+	bi.BmiHeader.BiCompression = biRGB
+
+	var bits unsafe.Pointer
+	hbm, _, _ := procCreateDIBSection.Call(hdcScreen, uintptr(unsafe.Pointer(&bi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if hbm == 0 || bits == nil {
+		return
+	}
+	defer procDeleteObject.Call(hbm)
+
+	oldObj, _, _ := procSelectObject.Call(hdcMem, hbm)
+	defer procSelectObject.Call(hdcMem, oldObj)
+
+	pix := unsafe.Slice((*byte)(bits), w*h*4)
+
+	// Pill geometry
+	px0, py0 := float64(pad), float64(pad)
+	px1, py1 := float64(w-pad), float64(h-pad)
+	pillR := (py1 - py0) * 0.5
+	borderW := 1.6 * s
+	shadowBlur := float64(pad) * 0.85
+	shadowOffY := 3.0 * s
+
+	// Stop button geometry
+	sr := o.stopBtnRect()
+	sx0, sy0, sx1, sy1 := float64(sr.Min.X), float64(sr.Min.Y), float64(sr.Max.X), float64(sr.Max.Y)
+	stopR := (sy1 - sy0) * 0.5
+
+	// Hotkey chip geometry
+	hkW := float64(sc(float64(baseHotkeyW)))
+	hkGap := float64(sc(8))
+	hkPadY := float64(sc(9))
+	hx0, hy0 := sx0-hkGap-hkW, py0+hkPadY
+	hx1, hy1 := sx0-hkGap, py1-hkPadY
+	hkR := (hy1 - hy0) * 0.5
+
+	// Drag grip (3 subtle pairs of dots on the far left to hint draggability) + online green dot
+	gripX0 := px0 + 14.0*s
+	gripX1 := px0 + 18.5*s
+	gripCY := (py0 + py1) * 0.5
+	gripGapY := 4.5 * s
+	gripR := 1.15 * s
+
+	dotCX := px0 + 33.0*s
+	dotCY := (py0 + py1) * 0.5
+	haloR := 7.5 * s
+	dotR := 4.2 * s
+
+	btnR, btnG, btnB := float64(0xDC), float64(0x26), float64(0x26)
+	if hover {
+		btnR, btnG, btnB = 0xB9, 0x1C, 0x1C
+	}
+
+	// Render crisp anti-aliased vector shapes directly into premultiplied BGRA DIB.
+	for y := 0; y < h; y++ {
+		fy := float64(y) + 0.5
+		for x := 0; x < w; x++ {
+			fx := float64(x) + 0.5
+			idx := (y*w + x) * 4
+
+			// 1. Soft drop shadow underneath the pill
+			ds := sdRoundedBox(fx, fy-shadowOffY, px0, py0, px1, py1, pillR)
+			if ds > 0 && ds < shadowBlur {
+				t := 1.0 - ds/shadowBlur
+				blendOver(pix, idx, 0x0F, 0x17, 0x2A, 0.16*t*t)
+			}
+
+			// 2. Crisp white pill fill + AgentRelay brand-blue hairline border (#2563EB)
+			dp := sdRoundedBox(fx, fy, px0, py0, px1, py1, pillR)
+			outerCov := clamp01(0.5 - dp)
+			if outerCov > 0 {
+				innerCov := clamp01(0.5 - (dp + borderW))
+				// Border ring
+				blendOver(pix, idx, 0x25, 0x63, 0xEB, outerCov*0.95)
+				// Interior white surface (#FFFFFF)
+				if innerCov > 0 {
+					blendOver(pix, idx, 0xFF, 0xFF, 0xFF, innerCov)
+				}
+			}
+
+			// 3. Subtle 2x3 drag-handle dots on the left (#94A3B8)
+			if fx >= gripX0-3*s && fx <= gripX1+3*s {
+				for _, gx := range []float64{gripX0, gripX1} {
+					for _, gy := range []float64{gripCY - gripGapY, gripCY, gripCY + gripGapY} {
+						dg := math.Hypot(fx-gx, fy-gy) - gripR
+						if cov := clamp01(0.5 - dg); cov > 0 {
+							blendOver(pix, idx, 0x94, 0xA3, 0xB8, cov*0.85)
+						}
+					}
+				}
+			}
+
+			// 4. Online green halo + solid dot (#12B54B)
+			if fx >= dotCX-haloR-2 && fx <= dotCX+haloR+2 && fy >= dotCY-haloR-2 && fy <= dotCY+haloR+2 {
+				dist := math.Hypot(fx-dotCX, fy-dotCY)
+				if cov := clamp01(0.5 - (dist - haloR)); cov > 0 {
+					blendOver(pix, idx, 0xDC, 0xFC, 0xE7, cov)
+				}
+				if cov := clamp01(0.5 - (dist - dotR)); cov > 0 {
+					blendOver(pix, idx, 0x12, 0xB5, 0x4B, cov)
+				}
+			}
+
+			// 5. Hotkey chip (#EDF3FB fill + #DDE4EE border)
+			if fx >= hx0-2 && fx <= hx1+2 && fy >= hy0-2 && fy <= hy1+2 {
+				dh := sdRoundedBox(fx, fy, hx0, hy0, hx1, hy1, hkR)
+				if cov := clamp01(0.5 - dh); cov > 0 {
+					blendOver(pix, idx, 0xDD, 0xE4, 0xEE, cov)
+					if ic := clamp01(0.5 - (dh + 1.0*s)); ic > 0 {
+						blendOver(pix, idx, 0xED, 0xF3, 0xFB, ic)
+					}
+				}
+			}
+
+			// 6. Stop button red pill
+			if fx >= sx0-2 && fx <= sx1+2 && fy >= sy0-2 && fy <= sy1+2 {
+				db := sdRoundedBox(fx, fy, sx0, sy0, sx1, sy1, stopR)
+				if cov := clamp01(0.5 - db); cov > 0 {
+					blendOver(pix, idx, btnR, btnG, btnB, cov)
+				}
+			}
+		}
+	}
+
+	// Render crisp antialiased GDI text on top of the 100% opaque pill interior,
+	// then restore alpha=255 for the opaque interior pixels GDI cleared to 0.
 	face, _ := syscall.UTF16PtrFromString("Microsoft YaHei UI")
 	mainFontH := -sc(14)
 	font, _, _ := procCreateFontW.Call(
 		uintptr(int32(mainFontH)),
-		0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
+		0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, // ANTIALIASED_QUALITY = 4
 		uintptr(unsafe.Pointer(face)),
 	)
 	smallFontH := -sc(11.5)
 	smallFont, _, _ := procCreateFontW.Call(
 		uintptr(int32(smallFontH)),
-		0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0,
+		0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 4, 0,
 		uintptr(unsafe.Pointer(face)),
 	)
-	oldFont, _, _ := procSelectObject.Call(hdc, font)
+	oldFont, _, _ := procSelectObject.Call(hdcMem, font)
 	defer func() {
-		_, _, _ = procSelectObject.Call(hdc, oldFont)
+		_, _, _ = procSelectObject.Call(hdcMem, oldFont)
 		_, _, _ = procDeleteObject.Call(font)
 		_, _, _ = procDeleteObject.Call(smallFont)
 	}()
 
-	_, _, _ = procSetBkMode.Call(hdc, bkTransparent)
-	_, _, _ = procSetTextColor.Call(hdc, rgb(0x14, 0x1D, 0x31))
+	_, _, _ = procSetBkMode.Call(hdcMem, bkTransparent)
+	_, _, _ = procSetTextColor.Call(hdcMem, rgb(0x14, 0x1D, 0x31))
 
 	label := "AI 远程操控中"
 	if strings.TrimSpace(action) != "" {
@@ -718,21 +836,49 @@ func (o *Overlay) paintHUD(hwnd uintptr) {
 		label = "远程操控中 · " + strings.TrimSpace(peer)
 	}
 	uLabel, _ := syscall.UTF16FromString(label)
-	textRect := winRect{Left: int32(sc(38)), Top: 0, Right: int32(hkRect.Min.X - sc(10)), Bottom: int32(h)}
-	_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&uLabel[0])), uintptr(len(uLabel)-1), uintptr(unsafe.Pointer(&textRect)), dtVCenter|dtSingleLine|dtEndEllip)
+	textRect := winRect{Left: int32(px0 + 48*s), Top: int32(py0), Right: int32(hx0 - 10*s), Bottom: int32(py1)}
+	_, _, _ = procDrawTextW.Call(hdcMem, uintptr(unsafe.Pointer(&uLabel[0])), uintptr(len(uLabel)-1), uintptr(unsafe.Pointer(&textRect)), dtVCenter|dtSingleLine|dtEndEllip)
 
-	// Stop button white text ("停止接管")
-	_, _, _ = procSetTextColor.Call(hdc, rgb(0xFF, 0xFF, 0xFF))
+	_, _, _ = procSetTextColor.Call(hdcMem, rgb(0xFF, 0xFF, 0xFF))
 	btnText, _ := syscall.UTF16FromString("停止接管")
 	btnRect := winRect{Left: int32(sr.Min.X), Top: int32(sr.Min.Y), Right: int32(sr.Max.X), Bottom: int32(sr.Max.Y)}
-	_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&btnText[0])), uintptr(len(btnText)-1), uintptr(unsafe.Pointer(&btnRect)), dtCenter|dtVCenter|dtSingleLine)
+	_, _, _ = procDrawTextW.Call(hdcMem, uintptr(unsafe.Pointer(&btnText[0])), uintptr(len(btnText)-1), uintptr(unsafe.Pointer(&btnRect)), dtCenter|dtVCenter|dtSingleLine)
 
-	// Muted hotkey chip text ("Ctrl+Alt+Esc")
-	_, _, _ = procSelectObject.Call(hdc, smallFont)
-	_, _, _ = procSetTextColor.Call(hdc, rgb(0x53, 0x63, 0x7A))
+	_, _, _ = procSelectObject.Call(hdcMem, smallFont)
+	_, _, _ = procSetTextColor.Call(hdcMem, rgb(0x53, 0x63, 0x7A))
 	hkText, _ := syscall.UTF16FromString("Ctrl+Alt+Esc")
-	hkWinRect := winRect{Left: int32(hkRect.Min.X), Top: int32(hkRect.Min.Y), Right: int32(hkRect.Max.X), Bottom: int32(hkRect.Max.Y)}
-	_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&hkText[0])), uintptr(len(hkText)-1), uintptr(unsafe.Pointer(&hkWinRect)), dtCenter|dtVCenter|dtSingleLine)
+	hkWinRect := winRect{Left: int32(hx0), Top: int32(hy0), Right: int32(hx1), Bottom: int32(hy1)}
+	_, _, _ = procDrawTextW.Call(hdcMem, uintptr(unsafe.Pointer(&hkText[0])), uintptr(len(hkText)-1), uintptr(unsafe.Pointer(&hkWinRect)), dtCenter|dtVCenter|dtSingleLine)
+
+	// Restore full alpha=255 on the text-bearing opaque pill interior (GDI DrawTextW zeroes alpha byte).
+	iy0 := maxInt(0, int(py0+borderW+1))
+	iy1 := minInt(h, int(py1-borderW-1))
+	ix0 := maxInt(0, int(px0+24*s))
+	ix1 := minInt(w, int(px1-borderW-1))
+	for y := iy0; y < iy1; y++ {
+		fy := float64(y) + 0.5
+		for x := ix0; x < ix1; x++ {
+			fx := float64(x) + 0.5
+			if sdRoundedBox(fx, fy, px0, py0, px1, py1, pillR) < -(borderW + 0.5) {
+				pix[(y*w+x)*4+3] = 255
+			}
+		}
+	}
+
+	ptDst := winPoint{X: int32(hx), Y: int32(hy)}
+	ptSrc := winPoint{X: 0, Y: 0}
+	sz := winSize{CX: int32(w), CY: int32(h)}
+	bf := blendFunction{BlendOp: acSrcOver, SourceConstantAlpha: 255, AlphaFormat: acSrcAlp}
+	_, _, _ = procUpdateLayeredWindow.Call(
+		hwnd, hdcScreen,
+		uintptr(unsafe.Pointer(&ptDst)),
+		uintptr(unsafe.Pointer(&sz)),
+		hdcMem,
+		uintptr(unsafe.Pointer(&ptSrc)),
+		0,
+		uintptr(unsafe.Pointer(&bf)),
+		ulwAlpha,
+	)
 }
 
 var borderWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
@@ -774,8 +920,88 @@ var hudWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wparam, lp
 			o.triggerStop()
 		}
 		return 0
+	case wmSetCursor:
+		if o != nil {
+			o.mu.Lock()
+			hover := o.hudHover
+			o.mu.Unlock()
+			cid := uintptr(idcSizeAll)
+			if hover {
+				cid = uintptr(idcHand)
+			}
+			if cur, _, _ := procLoadCursorW.Call(0, cid); cur != 0 {
+				_, _, _ = procSetCursor.Call(cur)
+				return 1
+			}
+		}
+	case wmLButtonDown:
+		if o != nil {
+			x := int(int16(lparam & 0xFFFF))
+			y := int(int16((lparam >> 16) & 0xFFFF))
+			sr := o.stopBtnRect()
+			if x >= sr.Min.X && x <= sr.Max.X && y >= sr.Min.Y && y <= sr.Max.Y {
+				o.mu.Lock()
+				o.hudPressStop = true
+				o.hudDragging = false
+				o.mu.Unlock()
+				_, _, _ = procSetCapture.Call(hwnd)
+				return 0
+			}
+			pr := o.pillRect()
+			if x >= pr.Min.X && x <= pr.Max.X && y >= pr.Min.Y && y <= pr.Max.Y {
+				cx, cy := getCursorPos()
+				o.mu.Lock()
+				o.hudDragging = true
+				o.hudPressStop = false
+				o.dragStartCur = winPoint{X: int32(cx), Y: int32(cy)}
+				o.dragStartWin = winPoint{X: int32(o.hudX), Y: int32(o.hudY)}
+				o.mu.Unlock()
+				_, _, _ = procSetCapture.Call(hwnd)
+				return 0
+			}
+		}
+		return 0
 	case wmMouseMove:
 		if o != nil {
+			o.mu.Lock()
+			dragging := o.hudDragging
+			startCur := o.dragStartCur
+			startWin := o.dragStartWin
+			vrect := o.virtualRect
+			w, h, pad := o.hudW, o.hudH, o.hudPad
+			o.mu.Unlock()
+
+			if dragging {
+				cx, cy := getCursorPos()
+				nx := int(startWin.X) + (cx - int(startCur.X))
+				ny := int(startWin.Y) + (cy - int(startCur.Y))
+				if vrect.Width > 0 && vrect.Height > 0 {
+					minX := vrect.Left - pad
+					maxX := vrect.Left + vrect.Width - w + pad
+					minY := vrect.Top - pad
+					maxY := vrect.Top + vrect.Height - h + pad
+					if nx < minX {
+						nx = minX
+					} else if nx > maxX {
+						nx = maxX
+					}
+					if ny < minY {
+						ny = minY
+					} else if ny > maxY {
+						ny = maxY
+					}
+				}
+				o.mu.Lock()
+				o.hudX = nx
+				o.hudY = ny
+				o.hudCustomPos = true
+				o.mu.Unlock()
+				_, _, _ = procSetWindowPos.Call(hwnd, hwndTopmost,
+					uintptr(int32(nx)), uintptr(int32(ny)),
+					0, 0, swpNoSize|swpNoAct)
+				return 0
+			}
+
 			x := int(int16(lparam & 0xFFFF))
 			y := int(int16((lparam >> 16) & 0xFFFF))
 			sr := o.stopBtnRect()
@@ -785,25 +1011,39 @@ var hudWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wparam, lp
 			o.hudHover = in
 			o.mu.Unlock()
 			if changed {
-				_, _, _ = procInvalidateRect.Call(hwnd, 0, 1)
+				o.renderHUDLayered(hwnd)
 			}
 		}
 		return 0
 	case wmLButtonUp:
 		if o != nil {
-			x := int(int16(lparam & 0xFFFF))
-			y := int(int16((lparam >> 16) & 0xFFFF))
-			sr := o.stopBtnRect()
-			if x >= sr.Min.X && x <= sr.Max.X && y >= sr.Min.Y && y <= sr.Max.Y {
-				o.triggerStop()
+			o.mu.Lock()
+			dragging := o.hudDragging
+			pressStop := o.hudPressStop
+			o.hudDragging = false
+			o.hudPressStop = false
+			o.mu.Unlock()
+			if dragging || pressStop {
+				_, _, _ = procReleaseCapture.Call()
+			}
+			if pressStop {
+				x := int(int16(lparam & 0xFFFF))
+				y := int(int16((lparam >> 16) & 0xFFFF))
+				sr := o.stopBtnRect()
+				if x >= sr.Min.X && x <= sr.Max.X && y >= sr.Min.Y && y <= sr.Max.Y {
+					o.triggerStop()
+				}
 			}
 		}
 		return 0
-	case wmPaint:
+	case wmCaptureChg:
 		if o != nil {
-			o.paintHUD(hwnd)
-			return 0
+			o.mu.Lock()
+			o.hudDragging = false
+			o.hudPressStop = false
+			o.mu.Unlock()
 		}
+		return 0
 	case wmDestroy:
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
