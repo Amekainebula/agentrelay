@@ -13,6 +13,7 @@ import (
 	"agentrelay/internal/controller"
 	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
+	"agentrelay/internal/skill"
 )
 
 func main() {
@@ -56,6 +57,10 @@ func main() {
 		cmdShell(args)
 	case "mcp":
 		cmdMCP(args)
+	case "skill":
+		if err := skill.RunCLI(args, os.Stdout, os.Stderr); err != nil {
+			fatalf("%v", err)
+		}
 	case "-h", "--help", "help":
 		printUsage()
 	default:
@@ -432,5 +437,6 @@ func printUsage() {
   agentrelay pull   <remote_path> <local_path>
   agentrelay shell
   agentrelay mcp    [--server wss://...] [--id ...] [--code ...] [--tls-pin SHA256]
+  agentrelay skill  install|print|status|path [--dir DIR] [--force]
 `)
 }

@@ -1062,6 +1062,25 @@
               <div id="aiTakeoverBox" class="ai-code"></div>
             </div>
           </div>
+          <div class="ai-item">
+            <div class="ai-head" style="cursor:pointer;user-select:none" onclick="toggleAIBlock('aiSkillWrap', 'aiSkillToggleTxt')">
+              <div>
+                <div class="ai-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span>内置 AI Skill（单文件自带）</span>
+                  <span id="aiSkillBadge" class="badge badge-muted">检查中</span>
+                </div>
+                <div class="ai-sub"><span id="aiSkillPath">~/.agents/skills/agentrelay/SKILL.md</span></div>
+              </div>
+              <div class="ai-btns" onclick="event.stopPropagation()">
+                <button class="btn btn-sm" onclick="toggleAIBlock('aiSkillWrap', 'aiSkillToggleTxt')"><span id="aiSkillToggleTxt">展开</span></button>
+                <button class="btn btn-sm" onclick="copyAISkill()">复制 Skill</button>
+                <button id="btnInstallAISkill" class="btn btn-sm" onclick="installAISkill()">安装 Skill</button>
+              </div>
+            </div>
+            <div id="aiSkillWrap" class="hidden">
+              <pre id="aiSkillBox" class="code-box"></pre>
+            </div>
+          </div>
         </div>
       </div>
 </section></div></main></div>
@@ -2657,6 +2676,63 @@
       if (e3) e3.textContent = state.mcp_config+'\n\nPowerShell\n'+c;
       if (e4) e4.textContent = t;
       refreshAIHandoffState();
+    }
+
+    let aiSkillCache = null;
+
+    function paintAISkill(info) {
+      if (!info) return;
+      aiSkillCache = info;
+      const badge = document.getElementById('aiSkillBadge');
+      const pathEl = document.getElementById('aiSkillPath');
+      const btn = document.getElementById('btnInstallAISkill');
+      const box = document.getElementById('aiSkillBox');
+      if (pathEl && info.path) pathEl.textContent = info.path;
+      if (box && typeof info.content === 'string') box.textContent = info.content;
+      if (badge) {
+        if (info.status === 'installed' || info.status === 'unchanged') {
+          badge.className = 'badge badge-ok';
+          badge.textContent = '已安装（最新）';
+        } else if (info.status === 'outdated') {
+          badge.className = 'badge badge-warn';
+          badge.textContent = '可更新';
+        } else {
+          badge.className = 'badge badge-muted';
+          badge.textContent = '未安装';
+        }
+      }
+      if (btn) {
+        btn.textContent = info.status === 'outdated' ? '更新 Skill' : (info.status === 'installed' || info.status === 'unchanged' ? '重新写入 Skill' : '安装 Skill');
+      }
+    }
+
+    async function refreshAISkill() {
+      try {
+        paintAISkill(await api('/api/mcp/skill'));
+      } catch (e) {
+        const badge = document.getElementById('aiSkillBadge');
+        if (badge) { badge.className = 'badge badge-muted'; badge.textContent = '读取失败'; }
+      }
+    }
+
+    async function copyAISkill() {
+      if (!aiSkillCache) await refreshAISkill();
+      if (aiSkillCache?.content) copyText(aiSkillCache.content, '已复制 SKILL.md');
+    }
+
+    async function installAISkill() {
+      const btn = document.getElementById('btnInstallAISkill');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api('/api/mcp/skill/install', { method: 'POST', json: { force: true } });
+        await refreshAISkill();
+        const label = res.status === 'unchanged' ? 'Skill 已是最新' : (res.status === 'updated' ? '已更新 Skill' : '已安装 Skill');
+        showAlert('ok', label, res.path, 3500);
+      } catch (e) {
+        showAlert('err', '安装 Skill 失败', e.message, 4000);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function refreshCode() {

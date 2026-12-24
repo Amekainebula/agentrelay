@@ -100,7 +100,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
    - **文件**：浏览远程目录、按需展开本机文件栏、查看/编辑文本、拖拽上传、点击「下载」勾选批量下载文件或文件夹、新建文件夹与右键删除
    - **终端**：在目标允许执行命令时，远程执行命令并指定 Shell / 工作目录 / 超时
    - **传输**：管理上传/下载队列、调整传输并发路数（1–16 路）、暂停/继续与断点续传
-   - **AI 接管**：一键复制 MCP JSON 配置、CLI 命令或带短期授权的接管指令
+   - **AI 接管**：一键复制 MCP JSON 配置、CLI 命令、带短期授权的接管指令，以及一键安装内置 `SKILL.md`
    - **设置**：切换浅色 / 深色 / 跟随系统外观，配置默认下载目录、代理、被控安全选项与关闭窗口行为
 
 > 编辑器仅允许保存完整加载的文本。超过 1 MiB 或旧版被控端未返回文件版本时，请下载完整文件。远端内容已改变时请重新打开。
@@ -151,6 +151,10 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 .\AgentRelay.exe write --content "hello" "C:\temp\hi.txt"
 .\AgentRelay.exe push .\local.zip "C:\temp\local.zip"
 .\AgentRelay.exe pull "C:\temp\local.zip" .\downloaded.zip
+
+# 安装或输出内置 AI Skill（默认写入 ~/.agents/skills/agentrelay/SKILL.md）
+.\AgentRelay.exe skill install
+.\AgentRelay.exe skill print
 
 # 无界面被控端（适合 Linux / 树莓派 / 已 root 安卓手机）
 .\AgentRelay.exe agent -server wss://relay.example.com -root C:\workspace -readonly

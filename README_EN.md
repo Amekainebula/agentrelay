@@ -105,7 +105,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
    - **Files**: Browse remote folders, toggle the local pane on demand, edit text files, drag-and-drop uploads, click **Download** to select multiple files/folders, and delete to the Recycle Bin via right-click menu.
    - **Terminal**: Run commands (when permitted by the host) with custom shell, working directory, timeout, collapsible output, and live AI MCP event summaries.
    - **Transfers**: Monitor queues, pause/resume active transfers, retry resumable items, and tune concurrency (1–16 streams).
-   - **AI Handoff**: Copy MCP config JSON, CLI command, or short-lived takeover prompts.
+   - **AI Handoff**: Copy MCP config JSON, CLI command, short-lived takeover prompts, or install the bundled `SKILL.md`.
    - **Settings**: Switch Light / Dark / System theme, download directory, proxy, security options, and close-to-tray behavior.
 
 ---
@@ -154,6 +154,10 @@ The same `AgentRelay.exe` binary also provides a headless CLI:
 .\AgentRelay.exe write --content "hello" "C:\temp\hi.txt"
 .\AgentRelay.exe push .\local.zip "C:\temp\local.zip"
 .\AgentRelay.exe pull "C:\temp\local.zip" .\downloaded.zip
+
+# Install or print the bundled AI Skill (defaults to ~/.agents/skills/agentrelay/SKILL.md)
+.\AgentRelay.exe skill install
+.\AgentRelay.exe skill print
 
 # Headless host agent (Linux / Raspberry Pi / rooted Android)
 .\AgentRelay.exe agent -server wss://relay.example.com -root C:\workspace -readonly

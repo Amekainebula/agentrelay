@@ -16,6 +16,7 @@ import (
 	"agentrelay/internal/gui"
 	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
+	"agentrelay/internal/skill"
 )
 
 func main() {
@@ -70,6 +71,10 @@ func main() {
 		cmdKey(args)
 	case "mcp":
 		cmdMCP(args)
+	case "skill":
+		if err := skill.RunCLI(args, os.Stdout, os.Stderr); err != nil {
+			fatalf("%v", err)
+		}
 	case "-h", "--help", "help":
 		printUsage()
 	default:
@@ -528,6 +533,6 @@ func printUsage() {
 直接双击 AgentRelay.exe 打开图形界面。配置中继后，按需点击「启动被控」。
 
 命令行子命令:
-  AgentRelay.exe gui | agent | login | logout | info | exec | ls | stat | cat | write | mkdir | rm | push | pull | screens | screenshot | mouse | key | mcp
+  AgentRelay.exe gui | agent | login | logout | info | exec | ls | stat | cat | write | mkdir | rm | push | pull | screens | screenshot | mouse | key | mcp | skill
 `)
 }

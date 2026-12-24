@@ -23,6 +23,7 @@ import (
 	"agentrelay/internal/credentials"
 	"agentrelay/internal/netutil"
 	"agentrelay/internal/protocol"
+	"agentrelay/internal/skill"
 )
 
 //go:embed ui/index.html ui/desktop.css ui/desktop.js assets/icon.png
@@ -982,6 +983,34 @@ func (a *App) handler() http.Handler {
 
 	mux.HandleFunc("/api/mcp/grant", api(a.handleGrant))
 	mux.HandleFunc("/api/mcp/revoke", api(a.handleGrant))
+	mux.HandleFunc("/api/mcp/skill", api(func(w http.ResponseWriter, r *http.Request) {
+		st, err := skill.Inspect(r.URL.Query().Get("dir"))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		st.Content = skill.Content
+		writeJSON(w, http.StatusOK, st)
+	}))
+	mux.HandleFunc("/api/mcp/skill/install", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		var body struct {
+			Dir   string `json:"dir"`
+			Force bool   `json:"force"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		res, err := skill.Install(body.Dir, body.Force)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
 	mux.HandleFunc("/api/ctrl/retry", api(a.handleRetry))
 	mux.HandleFunc("/api/ctrl/connect", api(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

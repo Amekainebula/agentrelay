@@ -69,6 +69,8 @@ func TestAllButtonEndpoints(t *testing.T) {
 		{"POST", "/api/ctrl/download/remove", map[string]any{"id": "x"}, 200},
 		{"POST", "/api/ctrl/download/clear", nil, 200},
 		{"POST", "/api/mcp/events/clear", nil, 200},
+		{"GET", "/api/mcp/skill", nil, 200},
+		{"POST", "/api/mcp/skill/install", map[string]any{"force": true}, 200},
 		{"GET", "/api/ime?mode=en", nil, 200},
 		{"POST", "/api/ctrl/transfer-window", map[string]any{"window": 4}, 200},
 		{"POST", "/api/ctrl/transfer-window", map[string]any{"window": 99}, 400},

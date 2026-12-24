@@ -117,6 +117,7 @@ function goView(key){
   if(state.controller?.connected&&!hasLoadedFiles&&!fileLoading)loadDir()
  }
  if(key==='exec')ui('execCmd').focus()
+ if(key==='mcp')refreshAISkill()
 }
 function syncDesktop(){
  paintTheme(state.theme)
