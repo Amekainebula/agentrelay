@@ -1,0 +1,524 @@
+//go:build windows
+
+package desktop
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"math"
+	"sort"
+	"sync"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	modUser32 = syscall.NewLazyDLL("user32.dll")
+	modGdi32  = syscall.NewLazyDLL("gdi32.dll")
+	modShcore = syscall.NewLazyDLL("shcore.dll")
+
+	procSetProcessDpiAwarenessContext = modUser32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware            = modUser32.NewProc("SetProcessDPIAware")
+	procSetProcessDpiAwareness        = modShcore.NewProc("SetProcessDpiAwareness")
+	procGetDpiForMonitor              = modShcore.NewProc("GetDpiForMonitor")
+
+	procGetSystemMetrics    = modUser32.NewProc("GetSystemMetrics")
+	procEnumDisplayMonitors = modUser32.NewProc("EnumDisplayMonitors")
+	procGetMonitorInfoW     = modUser32.NewProc("GetMonitorInfoW")
+	procGetCursorPos        = modUser32.NewProc("GetCursorPos")
+	procGetDC               = modUser32.NewProc("GetDC")
+	procReleaseDC           = modUser32.NewProc("ReleaseDC")
+
+	procCreateCompatibleDC     = modGdi32.NewProc("CreateCompatibleDC")
+	procCreateCompatibleBitmap = modGdi32.NewProc("CreateCompatibleBitmap")
+	procSelectObject           = modGdi32.NewProc("SelectObject")
+	procDeleteObject           = modGdi32.NewProc("DeleteObject")
+	procDeleteDC               = modGdi32.NewProc("DeleteDC")
+	procBitBlt                 = modGdi32.NewProc("BitBlt")
+	procGetDIBits              = modGdi32.NewProc("GetDIBits")
+)
+
+const (
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCXVirtualScreen = 78
+	smCYVirtualScreen = 79
+
+	srccopy    = 0x00CC0020
+	captureblt = 0x40000000
+
+	biRGB         = 0
+	dibRGBColors  = 0
+	monitorPrim   = 1
+	mdtEffective  = 0
+	dpiCtxPerMon2 = ^uintptr(3) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)
+)
+
+type winRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type winPoint struct {
+	X, Y int32
+}
+
+type monitorInfoExW struct {
+	CbSize    uint32
+	RcMonitor winRect
+	RcWork    winRect
+	DwFlags   uint32
+	SzDevice  [32]uint16
+}
+
+type bitmapInfoHeader struct {
+	BiSize          uint32
+	BiWidth         int32
+	BiHeight        int32
+	BiPlanes        uint16
+	BiBitCount      uint16
+	BiCompression   uint32
+	BiSizeImage     uint32
+	BiXPelsPerMeter int32
+	BiYPelsPerMeter int32
+	BiClrUsed       uint32
+	BiClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	BmiHeader bitmapInfoHeader
+	BmiColors [1]uint32
+}
+
+var (
+	dpiOnce    sync.Once
+	captureMu  sync.Mutex
+	enumMu     sync.Mutex
+	enumResult []Display
+)
+
+func ensureDPIAwareness() {
+	dpiOnce.Do(func() {
+		if procSetProcessDpiAwarenessContext.Find() == nil {
+			r, _, _ := procSetProcessDpiAwarenessContext.Call(dpiCtxPerMon2)
+			if r != 0 {
+				return
+			}
+		}
+		if procSetProcessDpiAwareness.Find() == nil {
+			r, _, _ := procSetProcessDpiAwareness.Call(2) // PROCESS_PER_MONITOR_DPI_AWARE
+			if r == 0 {
+				return
+			}
+		}
+		if procSetProcessDPIAware.Find() == nil {
+			_, _, _ = procSetProcessDPIAware.Call()
+		}
+	})
+}
+
+func getSystemMetric(idx int) int {
+	v, _, _ := procGetSystemMetrics.Call(uintptr(idx))
+	return int(int32(v))
+}
+
+func getCursorPos() (int, int) {
+	var pt winPoint
+	if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r != 0 {
+		return int(pt.X), int(pt.Y)
+	}
+	return 0, 0
+}
+
+func getMonitorDPIScale(hmon uintptr) float64 {
+	if procGetDpiForMonitor.Find() != nil {
+		return 1.0
+	}
+	var dpiX, dpiY uint32
+	r, _, _ := procGetDpiForMonitor.Call(hmon, mdtEffective, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
+	if r != 0 || dpiX == 0 {
+		return 1.0
+	}
+	return math.Round(float64(dpiX)/96.0*100) / 100
+}
+
+var monitorEnumCB = syscall.NewCallback(func(hmon, hdc, lprc, lparam uintptr) uintptr {
+	var mi monitorInfoExW
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&mi))); r != 0 {
+		name := syscall.UTF16ToString(mi.SzDevice[:])
+		enumResult = append(enumResult, Display{
+			Name:    name,
+			Primary: (mi.DwFlags & monitorPrim) != 0,
+			Bounds: Rect{
+				Left:   int(mi.RcMonitor.Left),
+				Top:    int(mi.RcMonitor.Top),
+				Width:  int(mi.RcMonitor.Right - mi.RcMonitor.Left),
+				Height: int(mi.RcMonitor.Bottom - mi.RcMonitor.Top),
+			},
+			WorkArea: Rect{
+				Left:   int(mi.RcWork.Left),
+				Top:    int(mi.RcWork.Top),
+				Width:  int(mi.RcWork.Right - mi.RcWork.Left),
+				Height: int(mi.RcWork.Bottom - mi.RcWork.Top),
+			},
+			DPIScale: getMonitorDPIScale(hmon),
+		})
+	}
+	return 1
+})
+
+// ListScreens enumerates all active Windows monitors and cursor position.
+func ListScreens() (ScreenInfo, error) {
+	ensureDPIAwareness()
+	enumMu.Lock()
+	enumResult = nil
+	_, _, _ = procEnumDisplayMonitors.Call(0, 0, monitorEnumCB, 0)
+	displays := append([]Display(nil), enumResult...)
+	enumMu.Unlock()
+
+	sort.SliceStable(displays, func(i, j int) bool {
+		if displays[i].Primary != displays[j].Primary {
+			return displays[i].Primary
+		}
+		if displays[i].Bounds.Left != displays[j].Bounds.Left {
+			return displays[i].Bounds.Left < displays[j].Bounds.Left
+		}
+		return displays[i].Bounds.Top < displays[j].Bounds.Top
+	})
+	for i := range displays {
+		displays[i].ID = i
+	}
+
+	vrect := Rect{
+		Left:   getSystemMetric(smXVirtualScreen),
+		Top:    getSystemMetric(smYVirtualScreen),
+		Width:  getSystemMetric(smCXVirtualScreen),
+		Height: getSystemMetric(smCYVirtualScreen),
+	}
+	if len(displays) == 0 && vrect.Width > 0 && vrect.Height > 0 {
+		displays = []Display{{
+			ID:       0,
+			Name:     "DISPLAY0",
+			Primary:  true,
+			Bounds:   vrect,
+			WorkArea: vrect,
+			DPIScale: 1.0,
+		}}
+	}
+	cx, cy := getCursorPos()
+	return ScreenInfo{
+		Displays:    displays,
+		VirtualRect: vrect,
+		CursorX:     cx,
+		CursorY:     cy,
+	}, nil
+}
+
+// CaptureScreen grabs a display, full virtual desktop, or cropped region as JPEG/PNG.
+func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
+	ensureDPIAwareness()
+	opts = NormalizeCaptureOptions(opts)
+
+	captureMu.Lock()
+	defer captureMu.Unlock()
+
+	info, err := ListScreens()
+	if err != nil {
+		return CaptureResult{}, err
+	}
+	if info.VirtualRect.Width <= 0 || info.VirtualRect.Height <= 0 {
+		return CaptureResult{}, errors.New("无法获取桌面分辨率（当前会话可能未连接到活动桌面或已锁屏）")
+	}
+
+	var rect Rect
+	displayID := opts.DisplayID
+	dpiScale := 1.0
+	if opts.Region != nil && opts.Region.Width > 0 && opts.Region.Height > 0 {
+		rect = intersectRect(*opts.Region, info.VirtualRect)
+		if rect.Width <= 0 || rect.Height <= 0 {
+			return CaptureResult{}, errors.New("指定的截图区域超出桌面范围")
+		}
+		displayID = -1
+		if len(info.Displays) > 0 {
+			dpiScale = info.Displays[0].DPIScale
+		}
+	} else if displayID == -1 {
+		rect = info.VirtualRect
+		if len(info.Displays) > 0 {
+			dpiScale = info.Displays[0].DPIScale
+		}
+	} else {
+		if displayID < 0 || displayID >= len(info.Displays) {
+			return CaptureResult{}, fmt.Errorf("显示器编号 %d 不存在（共 %d 个显示器）", displayID, len(info.Displays))
+		}
+		rect = info.Displays[displayID].Bounds
+		dpiScale = info.Displays[displayID].DPIScale
+	}
+
+	rawImg, err := grabRectRGBA(rect)
+	if err != nil {
+		return CaptureResult{}, err
+	}
+
+	outImg := rawImg
+	if rect.Width > opts.MaxWidth {
+		newH := int(math.Round(float64(rect.Height) * float64(opts.MaxWidth) / float64(rect.Width)))
+		if newH < 1 {
+			newH = 1
+		}
+		outImg = scaleRGBA(rawImg, opts.MaxWidth, newH)
+	}
+
+	outW := outImg.Bounds().Dx()
+	outH := outImg.Bounds().Dy()
+
+	curIn := rect.Contains(info.CursorX, info.CursorY)
+	curImgX, curImgY := 0, 0
+	if curIn {
+		curImgX = int(math.Round(float64(info.CursorX-rect.Left) * float64(outW-1) / float64(maxInt(1, rect.Width-1))))
+		curImgY = int(math.Round(float64(info.CursorY-rect.Top) * float64(outH-1) / float64(maxInt(1, rect.Height-1))))
+		if opts.DrawCursor {
+			drawCursorMarker(outImg, curImgX, curImgY)
+		}
+	}
+
+	data, mime, finalW, finalH, err := encodeBounded(outImg, opts.Format, opts.Quality, opts.MaxBytes)
+	if err != nil {
+		return CaptureResult{}, err
+	}
+
+	// Recompute cursor image position if encodeBounded had to downscale to fit MaxBytes.
+	if curIn && (finalW != outW || finalH != outH) {
+		curImgX = int(math.Round(float64(info.CursorX-rect.Left) * float64(finalW-1) / float64(maxInt(1, rect.Width-1))))
+		curImgY = int(math.Round(float64(info.CursorY-rect.Top) * float64(finalH-1) / float64(maxInt(1, rect.Height-1))))
+	}
+
+	return CaptureResult{
+		Data:          data,
+		MimeType:      mime,
+		DisplayID:     displayID,
+		CaptureRect:   rect,
+		ImageWidth:    finalW,
+		ImageHeight:   finalH,
+		DPIScale:      dpiScale,
+		CursorX:       info.CursorX,
+		CursorY:       info.CursorY,
+		CursorInImage: curIn,
+		CursorImageX:  curImgX,
+		CursorImageY:  curImgY,
+	}, nil
+}
+
+func grabRectRGBA(r Rect) (*image.RGBA, error) {
+	hdcScreen, _, _ := procGetDC.Call(0)
+	if hdcScreen == 0 {
+		return nil, errors.New("GetDC(0) 失败")
+	}
+	defer procReleaseDC.Call(0, hdcScreen)
+
+	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcScreen)
+	if hdcMem == 0 {
+		return nil, errors.New("CreateCompatibleDC 失败")
+	}
+	defer procDeleteDC.Call(hdcMem)
+
+	hbm, _, _ := procCreateCompatibleBitmap.Call(hdcScreen, uintptr(r.Width), uintptr(r.Height))
+	if hbm == 0 {
+		return nil, errors.New("CreateCompatibleBitmap 失败")
+	}
+	defer procDeleteObject.Call(hbm)
+
+	oldObj, _, _ := procSelectObject.Call(hdcMem, hbm)
+	defer procSelectObject.Call(hdcMem, oldObj)
+
+	ok, _, err := procBitBlt.Call(
+		hdcMem, 0, 0, uintptr(r.Width), uintptr(r.Height),
+		hdcScreen, uintptr(int32(r.Left)), uintptr(int32(r.Top)),
+		srccopy|captureblt,
+	)
+	if ok == 0 {
+		return nil, fmt.Errorf("BitBlt 抓屏失败（可能处于锁屏或 UAC 安全桌面）: %v", err)
+	}
+
+	var bi bitmapInfo
+	bi.BmiHeader.BiSize = uint32(unsafe.Sizeof(bi.BmiHeader))
+	bi.BmiHeader.BiWidth = int32(r.Width)
+	bi.BmiHeader.BiHeight = -int32(r.Height) // top-down DIB
+	bi.BmiHeader.BiPlanes = 1
+	bi.BmiHeader.BiBitCount = 32
+	bi.BmiHeader.BiCompression = biRGB
+
+	buf := make([]byte, r.Width*r.Height*4)
+	lines, _, err := procGetDIBits.Call(
+		hdcMem, hbm, 0, uintptr(r.Height),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&bi)),
+		dibRGBColors,
+	)
+	if lines == 0 {
+		return nil, fmt.Errorf("GetDIBits 读取像素失败: %v", err)
+	}
+
+	// Convert BGRA -> RGBA in place with opaque alpha.
+	for i := 0; i < len(buf); i += 4 {
+		buf[i], buf[i+2] = buf[i+2], buf[i]
+		buf[i+3] = 255
+	}
+	return &image.RGBA{
+		Pix:    buf,
+		Stride: r.Width * 4,
+		Rect:   image.Rect(0, 0, r.Width, r.Height),
+	}, nil
+}
+
+func scaleRGBA(src *image.RGBA, dstW, dstH int) *image.RGBA {
+	srcW := src.Bounds().Dx()
+	srcH := src.Bounds().Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	xRatio := float64(srcW) / float64(dstW)
+	yRatio := float64(srcH) / float64(dstH)
+
+	for y := 0; y < dstH; y++ {
+		sy := (float64(y)+0.5)*yRatio - 0.5
+		if sy < 0 {
+			sy = 0
+		}
+		y0 := int(sy)
+		y1 := y0 + 1
+		if y1 >= srcH {
+			y1 = srcH - 1
+		}
+		wy := sy - float64(y0)
+		wy0 := 1.0 - wy
+
+		row0 := y0 * src.Stride
+		row1 := y1 * src.Stride
+		dRow := y * dst.Stride
+
+		for x := 0; x < dstW; x++ {
+			sx := (float64(x)+0.5)*xRatio - 0.5
+			if sx < 0 {
+				sx = 0
+			}
+			x0 := int(sx)
+			x1 := x0 + 1
+			if x1 >= srcW {
+				x1 = srcW - 1
+			}
+			wx := sx - float64(x0)
+			wx0 := 1.0 - wx
+
+			i00 := row0 + x0*4
+			i10 := row0 + x1*4
+			i01 := row1 + x0*4
+			i11 := row1 + x1*4
+
+			w00 := wx0 * wy0
+			w10 := wx * wy0
+			w01 := wx0 * wy
+			w11 := wx * wy
+
+			di := dRow + x*4
+			dst.Pix[di+0] = uint8(float64(src.Pix[i00+0])*w00 + float64(src.Pix[i10+0])*w10 + float64(src.Pix[i01+0])*w01 + float64(src.Pix[i11+0])*w11)
+			dst.Pix[di+1] = uint8(float64(src.Pix[i00+1])*w00 + float64(src.Pix[i10+1])*w10 + float64(src.Pix[i01+1])*w01 + float64(src.Pix[i11+1])*w11)
+			dst.Pix[di+2] = uint8(float64(src.Pix[i00+2])*w00 + float64(src.Pix[i10+2])*w10 + float64(src.Pix[i01+2])*w01 + float64(src.Pix[i11+2])*w11)
+			dst.Pix[di+3] = 255
+		}
+	}
+	return dst
+}
+
+// drawCursorMarker overlays a crisp blue/white ring & center dot at the live cursor position.
+func drawCursorMarker(img *image.RGBA, cx, cy int) {
+	b := img.Bounds()
+	outerR := 9
+	innerR := 6
+	dotR := 2
+	white := color.RGBA{255, 255, 255, 255}
+	blue := color.RGBA{0x15, 0x59, 0xED, 255}
+	for dy := -outerR; dy <= outerR; dy++ {
+		y := cy + dy
+		if y < b.Min.Y || y >= b.Max.Y {
+			continue
+		}
+		for dx := -outerR; dx <= outerR; dx++ {
+			x := cx + dx
+			if x < b.Min.X || x >= b.Max.X {
+				continue
+			}
+			d2 := dx*dx + dy*dy
+			switch {
+			case d2 <= dotR*dotR:
+				img.SetRGBA(x, y, blue)
+			case d2 >= innerR*innerR && d2 <= (innerR+2)*(innerR+2):
+				img.SetRGBA(x, y, blue)
+			case d2 > (innerR+2)*(innerR+2) && d2 <= outerR*outerR:
+				img.SetRGBA(x, y, white)
+			}
+		}
+	}
+}
+
+func encodeBounded(img *image.RGBA, format string, quality, maxBytes int) ([]byte, string, int, int, error) {
+	cur := img
+	q := quality
+	for attempt := 0; attempt < 5; attempt++ {
+		var buf bytes.Buffer
+		var mime string
+		var err error
+		if format == "png" && attempt == 0 {
+			mime = "image/png"
+			err = png.Encode(&buf, cur)
+		} else {
+			mime = "image/jpeg"
+			err = jpeg.Encode(&buf, cur, &jpeg.Options{Quality: q})
+		}
+		if err != nil {
+			return nil, "", 0, 0, err
+		}
+		if buf.Len() <= maxBytes {
+			return buf.Bytes(), mime, cur.Bounds().Dx(), cur.Bounds().Dy(), nil
+		}
+		if q > 50 {
+			q -= 15
+		} else {
+			nw := int(float64(cur.Bounds().Dx()) * 0.78)
+			nh := int(float64(cur.Bounds().Dy()) * 0.78)
+			if nw < 320 || nh < 180 {
+				return buf.Bytes(), mime, cur.Bounds().Dx(), cur.Bounds().Dy(), nil
+			}
+			cur = scaleRGBA(cur, nw, nh)
+		}
+	}
+	return nil, "", 0, 0, errors.New("截图超过单帧大小上限")
+}
+
+func intersectRect(a, b Rect) Rect {
+	left := maxInt(a.Left, b.Left)
+	top := maxInt(a.Top, b.Top)
+	right := minInt(a.Left+a.Width, b.Left+b.Width)
+	bottom := minInt(a.Top+a.Height, b.Top+b.Height)
+	if right <= left || bottom <= top {
+		return Rect{}
+	}
+	return Rect{Left: left, Top: top, Width: right - left, Height: bottom - top}
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

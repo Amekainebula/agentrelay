@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -426,6 +427,52 @@ func (c *Client) DeleteWithOptions(ctx context.Context, req protocol.DeleteReq) 
 // UploadFile transfers a local file to the target with chunking and SHA-256 verification.
 func (c *Client) UploadFile(ctx context.Context, localPath, remotePath string) (protocol.UploadCommitResp, error) {
 	return c.UploadFileWithProgress(ctx, localPath, remotePath, nil)
+}
+
+// ListScreens retrieves monitor layout and live cursor position on the target machine.
+func (c *Client) ListScreens(ctx context.Context) (protocol.ScreenListResp, error) {
+	var resp protocol.ScreenListResp
+	err := c.Call(ctx, protocol.ActionScreenList, map[string]any{}, &resp)
+	return resp, err
+}
+
+// CaptureScreen grabs a screenshot from the target machine, preferring binary frames when supported.
+func (c *Client) CaptureScreen(ctx context.Context, req protocol.ScreenCaptureReq) (protocol.ScreenCaptureResp, []byte, error) {
+	c.mu.Lock()
+	binOK := c.target.BinaryFrames
+	c.mu.Unlock()
+	req.Binary = binOK
+	var resp protocol.ScreenCaptureResp
+	rawBin, err := c.callBinary(ctx, protocol.ActionScreenCapture, req, nil, &resp)
+	if err != nil {
+		return protocol.ScreenCaptureResp{}, nil, err
+	}
+	if resp.Binary && len(rawBin) > 0 {
+		return resp, rawBin, nil
+	}
+	if resp.DataBase64 != "" {
+		dec, derr := base64.StdEncoding.DecodeString(resp.DataBase64)
+		if derr != nil {
+			return protocol.ScreenCaptureResp{}, nil, fmt.Errorf("解码截图数据失败: %w", derr)
+		}
+		resp.DataBase64 = ""
+		return resp, dec, nil
+	}
+	return resp, rawBin, nil
+}
+
+// MouseInput executes a mouse action on the target desktop.
+func (c *Client) MouseInput(ctx context.Context, req protocol.MouseInputReq) (protocol.MouseInputResp, error) {
+	var resp protocol.MouseInputResp
+	err := c.Call(ctx, protocol.ActionMouseInput, req, &resp)
+	return resp, err
+}
+
+// KeyboardInput executes text typing or key presses on the target desktop.
+func (c *Client) KeyboardInput(ctx context.Context, req protocol.KeyboardInputReq) (protocol.KeyboardInputResp, error) {
+	var resp protocol.KeyboardInputResp
+	err := c.Call(ctx, protocol.ActionKeyboardInput, req, &resp)
+	return resp, err
 }
 
 // DownloadFile transfers a remote file to localPath with chunking and SHA-256 verification.
