@@ -97,13 +97,15 @@ const (
 	dtSingleLine = 0x00000020
 	dtEndEllip   = 0x00008000
 
-	psSolid         = 0
-	bkTransparent   = 1
-	idcArrow        = 32512
-	idcHand         = 32649
-	hudHeight       = 44
-	hudWidth        = 430
-	hudStopBtnWidth = 148
+	psSolid            = 0
+	bkTransparent      = 1
+	idcArrow           = 32512
+	idcHand            = 32649
+	baseHudWidth       = 472
+	baseHudHeight      = 46
+	baseHudTopMargin   = 62
+	baseHotkeyWidth    = 96
+	baseStopBtnWidth   = 96
 )
 
 type wndClassExW struct {
@@ -164,6 +166,9 @@ type Overlay struct {
 	action     string
 	borderHwnd uintptr
 	hudHwnd    uintptr
+	hudW       int
+	hudH       int
+	hudScale   float64
 	hudHover   bool
 	readyCh    chan struct{}
 	doneCh     chan struct{}
@@ -346,7 +351,7 @@ func (o *Overlay) runThread() {
 		uintptr(unsafe.Pointer(hudCls)),
 		uintptr(unsafe.Pointer(hudTitle)),
 		wsPopup,
-		0, 0, hudWidth, hudHeight,
+		0, 0, baseHudWidth, baseHudHeight,
 		0, 0, hinst, 0,
 	)
 
@@ -357,11 +362,7 @@ func (o *Overlay) runThread() {
 		if procSetWindowDisplayAffinity.Find() == nil {
 			_, _, _ = procSetWindowDisplayAffinity.Call(hudHwnd, wdaExcludeFromCapture)
 		}
-		_, _, _ = procSetLayeredWindowAttributes.Call(hudHwnd, 0, 242, lwaAlpha)
-		rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, hudWidth+1, hudHeight+1, hudHeight, hudHeight)
-		if rgn != 0 {
-			_, _, _ = procSetWindowRgn.Call(hudHwnd, rgn, 1)
-		}
+		_, _, _ = procSetLayeredWindowAttributes.Call(hudHwnd, 0, 248, lwaAlpha)
 	}
 
 	overlayMu.Lock()
@@ -434,12 +435,34 @@ func (o *Overlay) syncOnUIThread() {
 	}
 
 	if hudHwnd != 0 {
+		scale := info.Displays[0].DPIScale
+		if scale < 1.0 {
+			scale = 1.0
+		}
+		w := int(math.Round(float64(baseHudWidth) * scale))
+		h := int(math.Round(float64(baseHudHeight) * scale))
+		topOff := int(math.Round(float64(baseHudTopMargin) * scale))
+
+		o.mu.Lock()
+		sizeChanged := o.hudW != w || o.hudH != h
+		o.hudW = w
+		o.hudH = h
+		o.hudScale = scale
+		o.mu.Unlock()
+
+		if sizeChanged {
+			rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(h), uintptr(h))
+			if rgn != 0 {
+				_, _, _ = procSetWindowRgn.Call(hudHwnd, rgn, 1)
+			}
+		}
+
 		_, _, _ = procRegisterHotKey.Call(hudHwnd, hotKeyStop, modControl|modAlt|modNoRep, uintptr(VKEscape))
-		hx := primary.Left + (primary.Width-hudWidth)/2
-		hy := primary.Top + 14
+		hx := primary.Left + (primary.Width-w)/2
+		hy := primary.Top + topOff
 		_, _, _ = procSetWindowPos.Call(hudHwnd, hwndTopmost,
 			uintptr(int32(hx)), uintptr(int32(hy)),
-			hudWidth, hudHeight,
+			uintptr(w), uintptr(h),
 			swpNoAct|swpShowWin)
 		_, _, _ = procShowWindow.Call(hudHwnd, swShowNoActivate)
 		_, _, _ = procInvalidateRect.Call(hudHwnd, 0, 1)
@@ -551,8 +574,27 @@ func paintGlowBorderLayered(hwnd uintptr, r Rect) {
 	)
 }
 
-func stopBtnRect() image.Rectangle {
-	return image.Rect(hudWidth-hudStopBtnWidth-6, 6, hudWidth-6, hudHeight-6)
+func (o *Overlay) hudMetrics() (w, h int, scale float64) {
+	o.mu.Lock()
+	w, h, scale = o.hudW, o.hudH, o.hudScale
+	o.mu.Unlock()
+	if scale < 1.0 {
+		scale = 1.0
+	}
+	if w <= 0 {
+		w = baseHudWidth
+	}
+	if h <= 0 {
+		h = baseHudHeight
+	}
+	return w, h, scale
+}
+
+func (o *Overlay) stopBtnRect() image.Rectangle {
+	w, h, s := o.hudMetrics()
+	pad := int(math.Round(6 * s))
+	btnW := int(math.Round(float64(baseStopBtnWidth) * s))
+	return image.Rect(w-btnW-pad, pad, w-pad, h-pad)
 }
 
 func rgb(r, g, b byte) uintptr {
@@ -573,59 +615,101 @@ func (o *Overlay) paintHUD(hwnd uintptr) {
 	hover := o.hudHover
 	o.mu.Unlock()
 
-	// Dark slate pill background + brand-blue border
-	bgBrush, _, _ := procCreateSolidBrush.Call(rgb(0x11, 0x18, 0x27))
-	borderPen, _, _ := procCreatePen.Call(psSolid, 2, rgb(0x3B, 0x82, 0xF6))
+	w, h, s := o.hudMetrics()
+	sc := func(v float64) int { return int(math.Round(v * s)) }
+
+	// AgentRelay light-theme frosted pill: crisp white surface + cool brand-blue border (#1559ED / #93C5FD)
+	bgBrush, _, _ := procCreateSolidBrush.Call(rgb(0xFF, 0xFF, 0xFF))
+	borderPen, _, _ := procCreatePen.Call(psSolid, uintptr(maxInt(2, sc(2))), rgb(0x25, 0x63, 0xEB))
 	oldBrush, _, _ := procSelectObject.Call(hdc, bgBrush)
 	oldPen, _, _ := procSelectObject.Call(hdc, borderPen)
-	_, _, _ = procRoundRect.Call(hdc, 1, 1, hudWidth-1, hudHeight-1, hudHeight-2, hudHeight-2)
+	_, _, _ = procRoundRect.Call(hdc, 1, 1, uintptr(w-1), uintptr(h-1), uintptr(h-2), uintptr(h-2))
 	_, _, _ = procSelectObject.Call(hdc, oldBrush)
 	_, _, _ = procSelectObject.Call(hdc, oldPen)
 	_, _, _ = procDeleteObject.Call(bgBrush)
 	_, _, _ = procDeleteObject.Call(borderPen)
 
-	// Emerald active pulse dot on left
-	dotBrush, _, _ := procCreateSolidBrush.Call(rgb(0x22, 0xC5, 0x5E))
-	dotPen, _, _ := procCreatePen.Call(psSolid, 1, rgb(0x22, 0xC5, 0x5E))
+	// Online green pulse dot (#12B54B) with soft green halo ring
+	haloBrush, _, _ := procCreateSolidBrush.Call(rgb(0xDC, 0xFC, 0xE7))
+	haloPen, _, _ := procCreatePen.Call(psSolid, 1, rgb(0xDC, 0xFC, 0xE7))
+	ohb, _, _ := procSelectObject.Call(hdc, haloBrush)
+	ohp, _, _ := procSelectObject.Call(hdc, haloPen)
+	dotCX := sc(22)
+	dotCY := h / 2
+	haloR := sc(8)
+	_, _, _ = procEllipse.Call(hdc, uintptr(dotCX-haloR), uintptr(dotCY-haloR), uintptr(dotCX+haloR), uintptr(dotCY+haloR))
+	_, _, _ = procSelectObject.Call(hdc, ohb)
+	_, _, _ = procSelectObject.Call(hdc, ohp)
+	_, _, _ = procDeleteObject.Call(haloBrush)
+	_, _, _ = procDeleteObject.Call(haloPen)
+
+	dotBrush, _, _ := procCreateSolidBrush.Call(rgb(0x12, 0xB5, 0x4B))
+	dotPen, _, _ := procCreatePen.Call(psSolid, 1, rgb(0x12, 0xB5, 0x4B))
 	ob2, _, _ := procSelectObject.Call(hdc, dotBrush)
 	op2, _, _ := procSelectObject.Call(hdc, dotPen)
-	_, _, _ = procEllipse.Call(hdc, 16, 17, 26, 27)
+	dotR := sc(4.5)
+	_, _, _ = procEllipse.Call(hdc, uintptr(dotCX-dotR), uintptr(dotCY-dotR), uintptr(dotCX+dotR), uintptr(dotCY+dotR))
 	_, _, _ = procSelectObject.Call(hdc, ob2)
 	_, _, _ = procSelectObject.Call(hdc, op2)
 	_, _, _ = procDeleteObject.Call(dotBrush)
 	_, _, _ = procDeleteObject.Call(dotPen)
 
-	// Stop button pill on right
-	sr := stopBtnRect()
+	// Stop button pill on far right (clean AgentRelay danger pill, generous padding)
+	sr := o.stopBtnRect()
 	btnCol := rgb(0xDC, 0x26, 0x26)
 	if hover {
-		btnCol = rgb(0xEF, 0x44, 0x44)
+		btnCol = rgb(0xB9, 0x1C, 0x1C)
 	}
 	btnBrush, _, _ := procCreateSolidBrush.Call(btnCol)
 	btnPen, _, _ := procCreatePen.Call(psSolid, 1, btnCol)
 	ob3, _, _ := procSelectObject.Call(hdc, btnBrush)
 	op3, _, _ := procSelectObject.Call(hdc, btnPen)
-	_, _, _ = procRoundRect.Call(hdc, uintptr(sr.Min.X), uintptr(sr.Min.Y), uintptr(sr.Max.X), uintptr(sr.Max.Y), 30, 30)
+	btnRad := sr.Dy()
+	_, _, _ = procRoundRect.Call(hdc, uintptr(sr.Min.X), uintptr(sr.Min.Y), uintptr(sr.Max.X), uintptr(sr.Max.Y), uintptr(btnRad), uintptr(btnRad))
 	_, _, _ = procSelectObject.Call(hdc, ob3)
 	_, _, _ = procSelectObject.Call(hdc, op3)
 	_, _, _ = procDeleteObject.Call(btnBrush)
 	_, _, _ = procDeleteObject.Call(btnPen)
 
-	// Typography
+	// Hotkey hint chip beside stop button (#EDF3FB cool-blue surface matching AgentRelay sidebar)
+	hkW := sc(float64(baseHotkeyWidth))
+	hkGap := sc(8)
+	hkPadY := sc(9)
+	hkRect := image.Rect(sr.Min.X-hkGap-hkW, hkPadY, sr.Min.X-hkGap, h-hkPadY)
+	hkBrush, _, _ := procCreateSolidBrush.Call(rgb(0xED, 0xF3, 0xFB))
+	hkPen, _, _ := procCreatePen.Call(psSolid, 1, rgb(0xDD, 0xE4, 0xEE))
+	ob4, _, _ := procSelectObject.Call(hdc, hkBrush)
+	op4, _, _ := procSelectObject.Call(hdc, hkPen)
+	hkRad := sc(12)
+	_, _, _ = procRoundRect.Call(hdc, uintptr(hkRect.Min.X), uintptr(hkRect.Min.Y), uintptr(hkRect.Max.X), uintptr(hkRect.Max.Y), uintptr(hkRad), uintptr(hkRad))
+	_, _, _ = procSelectObject.Call(hdc, ob4)
+	_, _, _ = procSelectObject.Call(hdc, op4)
+	_, _, _ = procDeleteObject.Call(hkBrush)
+	_, _, _ = procDeleteObject.Call(hkPen)
+
+	// Primary typography (AgentRelay #141D31 navy text)
 	face, _ := syscall.UTF16PtrFromString("Microsoft YaHei UI")
+	mainFontH := -sc(14)
 	font, _, _ := procCreateFontW.Call(
-		uintptr(^uint32(15)+1), // -15px
+		uintptr(int32(mainFontH)),
 		0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	smallFontH := -sc(11.5)
+	smallFont, _, _ := procCreateFontW.Call(
+		uintptr(int32(smallFontH)),
+		0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0,
 		uintptr(unsafe.Pointer(face)),
 	)
 	oldFont, _, _ := procSelectObject.Call(hdc, font)
 	defer func() {
 		_, _, _ = procSelectObject.Call(hdc, oldFont)
 		_, _, _ = procDeleteObject.Call(font)
+		_, _, _ = procDeleteObject.Call(smallFont)
 	}()
 
 	_, _, _ = procSetBkMode.Call(hdc, bkTransparent)
-	_, _, _ = procSetTextColor.Call(hdc, rgb(0xF8, 0xFA, 0xFC))
+	_, _, _ = procSetTextColor.Call(hdc, rgb(0x14, 0x1D, 0x31))
 
 	label := "AI 远程操控中"
 	if strings.TrimSpace(action) != "" {
@@ -634,12 +718,21 @@ func (o *Overlay) paintHUD(hwnd uintptr) {
 		label = "远程操控中 · " + strings.TrimSpace(peer)
 	}
 	uLabel, _ := syscall.UTF16FromString(label)
-	textRect := winRect{Left: 34, Top: 0, Right: int32(sr.Min.X - 10), Bottom: hudHeight}
+	textRect := winRect{Left: int32(sc(38)), Top: 0, Right: int32(hkRect.Min.X - sc(10)), Bottom: int32(h)}
 	_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&uLabel[0])), uintptr(len(uLabel)-1), uintptr(unsafe.Pointer(&textRect)), dtVCenter|dtSingleLine|dtEndEllip)
 
-	btnText, _ := syscall.UTF16FromString("停止 Ctrl+Alt+Esc")
+	// Stop button white text ("停止接管")
+	_, _, _ = procSetTextColor.Call(hdc, rgb(0xFF, 0xFF, 0xFF))
+	btnText, _ := syscall.UTF16FromString("停止接管")
 	btnRect := winRect{Left: int32(sr.Min.X), Top: int32(sr.Min.Y), Right: int32(sr.Max.X), Bottom: int32(sr.Max.Y)}
 	_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&btnText[0])), uintptr(len(btnText)-1), uintptr(unsafe.Pointer(&btnRect)), dtCenter|dtVCenter|dtSingleLine)
+
+	// Muted hotkey chip text ("Ctrl+Alt+Esc")
+	_, _, _ = procSelectObject.Call(hdc, smallFont)
+	_, _, _ = procSetTextColor.Call(hdc, rgb(0x53, 0x63, 0x7A))
+	hkText, _ := syscall.UTF16FromString("Ctrl+Alt+Esc")
+	hkWinRect := winRect{Left: int32(hkRect.Min.X), Top: int32(hkRect.Min.Y), Right: int32(hkRect.Max.X), Bottom: int32(hkRect.Max.Y)}
+	_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&hkText[0])), uintptr(len(hkText)-1), uintptr(unsafe.Pointer(&hkWinRect)), dtCenter|dtVCenter|dtSingleLine)
 }
 
 var borderWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
@@ -685,7 +778,7 @@ var hudWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wparam, lp
 		if o != nil {
 			x := int(int16(lparam & 0xFFFF))
 			y := int(int16((lparam >> 16) & 0xFFFF))
-			sr := stopBtnRect()
+			sr := o.stopBtnRect()
 			in := x >= sr.Min.X && x <= sr.Max.X && y >= sr.Min.Y && y <= sr.Max.Y
 			o.mu.Lock()
 			changed := o.hudHover != in
@@ -700,7 +793,7 @@ var hudWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wparam, lp
 		if o != nil {
 			x := int(int16(lparam & 0xFFFF))
 			y := int(int16((lparam >> 16) & 0xFFFF))
-			sr := stopBtnRect()
+			sr := o.stopBtnRect()
 			if x >= sr.Min.X && x <= sr.Max.X && y >= sr.Min.Y && y <= sr.Max.Y {
 				o.triggerStop()
 			}
