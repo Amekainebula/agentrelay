@@ -156,7 +156,7 @@ async function pauseTransfer(id,paused){
  try{await api('/api/ui/pause',{method:'POST',json:{id,paused}})}catch(e){toast(e.message,true)}
 }
 
-let localStack=[],localEntries=[],localChoice=null,remoteChoice=null
+let localStack=[],localEntries=[],localChoice=null,remoteChoice=null,remoteSelectMode=false
 const selectedRemoteSet=new Set()
 const visibleFile=e=>e.name.toLowerCase().includes(ui('fileSearch').value.trim().toLowerCase())
 function fileIcon(e){
@@ -241,9 +241,26 @@ async function sendSelection(){
  if(!localChoice)return ui('uploadInput').click()
  try{await handleUploadFiles([localChoice.file||await localChoice.handle.getFile()])}catch(e){toast(e.message,true)}
 }
+function setSelectMode(on){
+ remoteSelectMode=!!on&&!!state.controller?.connected
+ const pane=ui('remotePane')
+ if(pane)pane.classList.toggle('select-mode',remoteSelectMode)
+ const cancel=ui('cancelSelect')
+ if(cancel)cancel.classList.toggle('hidden',!remoteSelectMode)
+ if(!remoteSelectMode){
+  selectedRemoteSet.clear()
+  remoteChoice=null
+ }
+ syncRemoteSelectionUI()
+}
 function clearRemoteSelection(){
+ remoteSelectMode=false
  selectedRemoteSet.clear()
  remoteChoice=null
+ const pane=ui('remotePane')
+ if(pane)pane.classList.remove('select-mode')
+ const cancel=ui('cancelSelect')
+ if(cancel)cancel.classList.add('hidden')
  syncDownloadButton()
 }
 function getSelectedRemotes(){
@@ -257,12 +274,18 @@ function syncDownloadButton(){
  const btn=ui('getFile')
  if(!btn)return
  const connected=!!state.controller?.connected
+ if(!connected&&remoteSelectMode){
+  remoteSelectMode=false
+  ui('remotePane')?.classList.remove('select-mode')
+  ui('cancelSelect')?.classList.add('hidden')
+ }
  const count=getSelectedRemotes().length
  btn.disabled=!connected
- btn.classList.toggle('has-selection',connected&&count>0)
+ btn.classList.toggle('in-select-mode',connected&&remoteSelectMode&&count===0)
+ btn.classList.toggle('has-selection',connected&&remoteSelectMode&&count>0)
  const label=btn.querySelector('span')
- if(label)label.textContent=count>1?`下载 (${count})`:'下载'
- btn.title=!connected?'请先连接目标机':count?`下载已选中的 ${count} 项`:'点击下载（请先勾选或选中文件/文件夹）'
+ if(label)label.textContent=!remoteSelectMode?'下载':count>0?`下载 (${count})`:'下载所选'
+ btn.title=!connected?'请先连接目标机':!remoteSelectMode?'点击后勾选要下载的文件或文件夹':count?`下载已勾选的 ${count} 项`:'请先勾选要下载的文件或文件夹'
 }
 let fileRequest = 0
 let fileLoading = false
@@ -301,7 +324,7 @@ function pathKey(event){
 }
 document.addEventListener('keydown', event => {
   if (activeSubTab !== 'files' || document.querySelector('.modal-bg:not(.hidden)')) return
-  if(event.key==='Escape') hideFileCtxMenu()
+  if(event.key==='Escape') { hideFileCtxMenu(); if (remoteSelectMode) setSelectMode(false) }
   if (event.ctrlKey && event.key.toLowerCase()==='l' && state.controller?.connected){
     event.preventDefault()
     editPath(true)
@@ -473,23 +496,27 @@ function toggleRemoteCheck(i, checked){
 function selectRemote(i, event){
   const entry = lastDirEntries[i]
   if (!entry) return
-  const multi = !!(event && (event.ctrlKey || event.metaKey))
-  if (entry.is_dir && !multi) return loadDir(entry.path)
-  if (multi) {
-    if (selectedRemoteSet.has(entry)) selectedRemoteSet.delete(entry)
-    else selectedRemoteSet.add(entry)
-  } else {
-    selectedRemoteSet.clear()
-    selectedRemoteSet.add(entry)
+  if (remoteSelectMode) {
+    toggleRemoteCheck(i, !selectedRemoteSet.has(entry))
+    return
   }
-  const picked = getSelectedRemotes()
-  remoteChoice = picked[picked.length - 1] || null
-  syncRemoteSelectionUI()
+  if (entry.is_dir) return loadDir(entry.path)
+  remoteChoice = entry
+  for (const row of ui('fileRows').querySelectorAll('[data-entry]')){
+    row.classList.toggle('picked', lastDirEntries[row.dataset.entry] === remoteChoice)
+  }
 }
 async function downloadSelection(){
   if (!state.controller?.connected) {
     resetFileBrowser()
     return toast('请先连接目标机', true)
+  }
+  if (!remoteSelectMode) {
+    if (!hasLoadedFiles || !lastDirEntries.length) return toast('当前目录没有可下载的项目', true)
+    selectedRemoteSet.clear()
+    remoteChoice = null
+    setSelectMode(true)
+    return
   }
   const picked = getSelectedRemotes()
   if (!picked.length) {
@@ -497,10 +524,11 @@ async function downloadSelection(){
     pane?.classList.remove('pulse-check')
     void pane?.offsetWidth
     pane?.classList.add('pulse-check')
-    return toast('请先勾选或点击要下载的文件/文件夹', true)
+    return toast('请先勾选要下载的文件或文件夹', true)
   }
   if (picked.length === 1) {
     const one = picked[0]
+    setSelectMode(false)
     if (one.is_dir) return promptDownloadFolder(one.path)
     return downloadFile(one.path, one.size)
   }
@@ -533,6 +561,7 @@ async function downloadSelection(){
     }
   }
   if (!items.length) return toast('所选文件夹内没有可下载的文件', true)
+  setSelectMode(false)
   if (folderCount > 0 || totalSize >= LARGE_UPLOAD_BYTES || items.length >= MANY_UPLOAD_FILES) {
     openDlConfirm({
       title: `确认批量下载（${picked.length} 项）`,
@@ -610,6 +639,7 @@ ui('fileRows').addEventListener('click',event=>{
   if (row && !event.target.closest('button,input,.file-actions,.file-check')) selectRemote(Number(row.dataset.entry), event)
 })
 ui('fileRows').addEventListener('dblclick',event=>{
+  if (remoteSelectMode) return
   const row = event.target.closest('[data-entry]')
   if (!row || event.target.closest('.file-actions,.file-check,input')) return
   const entry = lastDirEntries[row.dataset.entry]

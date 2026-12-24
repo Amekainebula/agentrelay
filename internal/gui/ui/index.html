@@ -824,7 +824,8 @@
 
   <div class="tools" role="group" aria-label="文件操作">
     <button class="btn btn-primary" id="sendFile" onclick="sendSelection()"><i data-icon="upload"></i>上传</button>
-    <button class="plain" id="getFile" onclick="downloadSelection()" title="下载已选中的文件或文件夹"><i data-icon="download"></i><span>下载</span></button>
+    <button class="plain" id="getFile" onclick="downloadSelection()" title="选择文件或文件夹下载"><i data-icon="download"></i><span>下载</span></button>
+    <button class="plain hidden" id="cancelSelect" onclick="setSelectMode(false)" title="退出选择">取消</button>
     <button class="plain" id="btnMkdir" onclick="promptMkdir()"><i data-icon="new"></i>新建文件夹</button>
     <label class="file-search"><i data-icon="search"></i>
       <input id="fileSearch" type="search" aria-label="搜索当前目录" placeholder="搜索当前目录" oninput="filterPanes()">

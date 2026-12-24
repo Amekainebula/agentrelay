@@ -103,7 +103,11 @@ body[data-view=files] #permissionNote{font-size:13px}
 .tools #sendFile{padding-inline:16px;border-radius:7px;gap:8px}
 .tools #getFile{border:1px solid var(--border);background:var(--surface);color:var(--text)}
 .tools #getFile:hover:enabled{background:var(--tint);color:var(--accent);border-color:var(--accent)}
-.tools #getFile.has-selection{background:var(--tint);color:var(--accent);border-color:var(--accent)}
+.tools #getFile.in-select-mode{background:var(--tint);color:var(--accent);border-color:var(--accent)}
+.tools #getFile.has-selection{background:#1559ed;color:#fff;border-color:#1559ed}
+.tools #getFile.has-selection:hover:enabled{background:#104acb;color:#fff;border-color:#104acb}
+.tools #cancelSelect{border:1px solid var(--border);color:var(--muted)}
+.tools #cancelSelect:hover:enabled{background:var(--surface-soft);color:var(--text)}
 .tools .ico,.path .ico,.file-search .ico{width:17px;height:17px;color:inherit}
 .tools #toggleLocal{border:1px solid var(--border);margin-left:4px}
 .tools #toggleLocal[aria-expanded=true]{background:var(--tint);color:var(--accent);border-color:var(--accent)}
@@ -144,6 +148,8 @@ body[data-view=files] #permissionNote{font-size:13px}
 .pane th:first-child,.pane td:first-child{padding-left:18px}
 .pane .file-check{width:40px;padding:0 4px 0 16px!important;text-align:center}
 .pane .file-check+th,.pane .file-check+td{padding-left:6px}
+#remotePane:not(.select-mode) .file-check{display:none}
+#remotePane:not(.select-mode) th:nth-child(2),#remotePane:not(.select-mode) td:nth-child(2){padding-left:18px}
 .pane .file-check input[type=checkbox]{width:16px;height:16px;margin:0;vertical-align:middle;cursor:pointer;accent-color:var(--accent)}
 @keyframes checkPulse{0%,100%{box-shadow:none}40%{box-shadow:0 0 0 3px var(--focus)}}
 #remotePane.pulse-check .file-check input[type=checkbox]{animation:checkPulse .55s ease 2;border-radius:4px}
@@ -195,6 +201,7 @@ body[data-view=files] #permissionNote{font-size:13px}
  .pane :is(.edit-entry,.download-entry){display:none!important}
  .pane th:first-child,.pane td:first-child{padding-left:12px}
  .pane .file-check{width:34px;padding:0 2px 0 10px!important}
+ #remotePane:not(.select-mode) th:nth-child(2),#remotePane:not(.select-mode) td:nth-child(2){padding-left:12px}
  .pane .filename{gap:8px}
  .pane .path{padding-inline:6px;gap:1px}
  .pane #breadcrumbs .plain:not(:last-child),.pane #breadcrumbs i,.pane #breadcrumbs .intermediate{display:none}
