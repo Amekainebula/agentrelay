@@ -1515,7 +1515,9 @@
           break;
         }
       }
-      els[Math.min(idx, 4)].focus();
+      const target = els[Math.min(idx, 4)];
+      target.focus();
+      target.setSelectionRange(target.value.length, target.value.length);
     }
 
     // Switch Windows IME to English ASCII while entering pairing ID / access code.
