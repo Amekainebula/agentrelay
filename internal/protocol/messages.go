@@ -170,15 +170,22 @@ const (
 	ActionUploadChunk   = "upload_chunk"
 	ActionUploadCommit  = "upload_commit"
 	ActionUploadAbort   = "upload_abort"
-	ActionDownloadBegin = "download_begin"
-	ActionDownloadChunk = "download_chunk"
-	ActionDownloadEnd   = "download_end"
+	ActionDownloadBegin  = "download_begin"
+	ActionDownloadChunk  = "download_chunk"
+	ActionDownloadEnd    = "download_end"
+	ActionScreenList     = "screen_list"
+	ActionScreenCapture  = "screen_capture"
+	ActionMouseInput    = "mouse_input"
+	ActionKeyboardInput = "keyboard_input"
+	ActionDesktopBatch  = "desktop_batch"
+	ActionUITree        = "ui_tree"
 )
 
 // SysInfoResp describes the target machine environment.
 type SysInfoResp struct {
-	FilesOnly bool   `json:"files_only"`
-	Hostname  string `json:"hostname"`
+	FilesOnly    bool   `json:"files_only"`
+	AllowDesktop bool   `json:"allow_desktop,omitempty"`
+	Hostname     string `json:"hostname"`
 	OS        string `json:"os"`
 	Arch      string `json:"arch"`
 	Username  string `json:"username"`
@@ -527,4 +534,168 @@ func ValidateDeviceID(id string) error {
 		return fmt.Errorf("invalid device id length: %d", len(norm))
 	}
 	return nil
+}
+
+// ScreenRect describes a screen rectangle in virtual desktop physical pixels.
+type ScreenRect struct {
+	Left   int `json:"left"`
+	Top    int `json:"top"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// DisplayInfo describes one physical monitor on the target machine.
+type DisplayInfo struct {
+	ID       int        `json:"id"`
+	Name     string     `json:"name"`
+	Primary  bool       `json:"primary"`
+	Bounds   ScreenRect `json:"bounds"`
+	WorkArea ScreenRect `json:"work_area"`
+	DPIScale float64    `json:"dpi_scale"`
+}
+
+// ScreenListResp returns the monitor layout and live cursor position.
+type ScreenListResp struct {
+	Displays    []DisplayInfo `json:"displays"`
+	VirtualRect ScreenRect    `json:"virtual_rect"`
+	CursorX     int           `json:"cursor_x"`
+	CursorY     int           `json:"cursor_y"`
+}
+
+// ScreenCaptureReq requests a screenshot from the target machine.
+type ScreenCaptureReq struct {
+	DisplayID  int         `json:"display_id,omitempty"` // 0 = primary, >0 = secondary, -1 = all monitors
+	Region     *ScreenRect `json:"region,omitempty"`     // optional crop region in virtual screen pixels
+	MaxWidth   int         `json:"max_width,omitempty"`  // default 1280, max 2560
+	Format     string      `json:"format,omitempty"`     // "jpeg" (default) or "png"
+	Quality    int         `json:"quality,omitempty"`    // 30..95 (default 80)
+	DrawCursor *bool       `json:"draw_cursor,omitempty"`
+	Binary     bool        `json:"binary,omitempty"`
+}
+
+// ScreenCaptureResp returns screenshot metadata (and base64 payload when binary frames are unavailable).
+type ScreenCaptureResp struct {
+	MimeType      string     `json:"mime_type"`
+	DisplayID     int        `json:"display_id"`
+	CaptureRect   ScreenRect `json:"capture_rect"`
+	ImageWidth    int        `json:"image_width"`
+	ImageHeight   int        `json:"image_height"`
+	DPIScale      float64    `json:"dpi_scale"`
+	CursorX       int        `json:"cursor_x"`
+	CursorY       int        `json:"cursor_y"`
+	CursorInImage bool       `json:"cursor_in_image"`
+	CursorImageX  int        `json:"cursor_image_x"`
+	CursorImageY  int        `json:"cursor_image_y"`
+	Bytes         int        `json:"bytes"`
+	Binary        bool       `json:"binary,omitempty"`
+	DataBase64    string     `json:"data_base64,omitempty"`
+}
+
+// MouseInputReq requests a mouse action on the target desktop.
+type MouseInputReq struct {
+	Op          string      `json:"op"` // move, click, down, up, drag, scroll
+	X           *int        `json:"x,omitempty"`
+	Y           *int        `json:"y,omitempty"`
+	ToX         int         `json:"to_x,omitempty"`
+	ToY         int         `json:"to_y,omitempty"`
+	Button      string      `json:"button,omitempty"` // left, right, middle
+	Clicks      int         `json:"clicks,omitempty"` // 1..3
+	DeltaX      int         `json:"delta_x,omitempty"`
+	DeltaY      int         `json:"delta_y,omitempty"`
+	CoordSpace  string      `json:"coord_space,omitempty"` // image, normalized, screen
+	RefWidth    int         `json:"ref_width,omitempty"`
+	RefHeight   int         `json:"ref_height,omitempty"`
+	DisplayID   int         `json:"display_id,omitempty"`
+	CaptureRect *ScreenRect `json:"capture_rect,omitempty"`
+	Steps       int         `json:"steps,omitempty"`
+}
+
+// MouseInputResp returns the resulting virtual desktop cursor coordinates.
+type MouseInputResp struct {
+	MappedX int `json:"mapped_x"`
+	MappedY int `json:"mapped_y"`
+	CursorX int `json:"cursor_x"`
+	CursorY int `json:"cursor_y"`
+}
+
+// KeyboardInputReq requests typing text or pressing keys/shortcuts on the target desktop.
+type KeyboardInputReq struct {
+	Op        string   `json:"op,omitempty"` // type, press, down, up
+	Text      string   `json:"text,omitempty"`
+	Key       string   `json:"key,omitempty"`
+	Modifiers []string `json:"modifiers,omitempty"`
+}
+
+// KeyboardInputResp summarizes the executed keyboard action.
+type KeyboardInputResp struct {
+	Op    string `json:"op"`
+	Count int    `json:"count"`
+}
+
+// DesktopBatchStep represents one sequential action inside DesktopBatchReq.
+type DesktopBatchStep struct {
+	Type       string            `json:"type"` // mouse | keyboard | wait | focus_window
+	Mouse      *MouseInputReq    `json:"mouse,omitempty"`
+	Keyboard   *KeyboardInputReq `json:"keyboard,omitempty"`
+	WaitMs     int               `json:"wait_ms,omitempty"`
+	WindowHWND uint64            `json:"window_hwnd,omitempty"`
+}
+
+// DesktopBatchReq executes multiple desktop actions in a single RPC and optionally captures a screenshot afterward.
+type DesktopBatchReq struct {
+	Steps      []DesktopBatchStep `json:"steps"`
+	Screenshot *ScreenCaptureReq  `json:"screenshot,omitempty"`
+}
+
+// DesktopBatchResp reports how many steps ran and optional final screenshot metadata.
+type DesktopBatchResp struct {
+	Completed  int                `json:"completed"`
+	Total      int                `json:"total"`
+	CursorX    int                `json:"cursor_x"`
+	CursorY    int                `json:"cursor_y"`
+	Screenshot *ScreenCaptureResp `json:"screenshot,omitempty"`
+}
+
+// WindowInfo describes one visible top-level window on the target machine.
+type WindowInfo struct {
+	HWND       uint64     `json:"hwnd"`
+	Title      string     `json:"title"`
+	Class      string     `json:"class,omitempty"`
+	Process    string     `json:"process,omitempty"`
+	Foreground bool       `json:"foreground,omitempty"`
+	Minimized  bool       `json:"minimized,omitempty"`
+	Bounds     ScreenRect `json:"bounds"`
+}
+
+// UIElement describes one accessible UI control on the target window.
+type UIElement struct {
+	ControlType  string     `json:"control_type"`
+	Name         string     `json:"name,omitempty"`
+	AutomationID string     `json:"automation_id,omitempty"`
+	ClassName    string     `json:"class_name,omitempty"`
+	Enabled      bool       `json:"enabled"`
+	Bounds       ScreenRect `json:"bounds"`
+	CenterX      int        `json:"center_x"`
+	CenterY      int        `json:"center_y"`
+	ImageX       *int       `json:"image_x,omitempty"`
+	ImageY       *int       `json:"image_y,omitempty"`
+	Depth        int        `json:"depth"`
+}
+
+// UITreeReq requests the visible window list and accessible UI controls of a target window.
+type UITreeReq struct {
+	HWND        uint64 `json:"hwnd,omitempty"`
+	MaxDepth    int    `json:"max_depth,omitempty"`
+	MaxElements int    `json:"max_elements,omitempty"`
+	Filter      string `json:"filter,omitempty"`
+}
+
+// UITreeResp returns visible windows and accessible controls of the target window.
+type UITreeResp struct {
+	ForegroundHWND uint64       `json:"foreground_hwnd"`
+	TargetHWND     uint64       `json:"target_hwnd"`
+	TargetTitle    string       `json:"target_title,omitempty"`
+	Windows        []WindowInfo `json:"windows"`
+	Elements       []UIElement  `json:"elements"`
+	Truncated      bool         `json:"truncated,omitempty"`
 }

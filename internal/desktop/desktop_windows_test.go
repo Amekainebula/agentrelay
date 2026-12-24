@@ -1,0 +1,55 @@
+//go:build windows
+
+package desktop
+
+import (
+	"testing"
+	"unsafe"
+)
+
+func TestWinInputStructSize(t *testing.T) {
+	if sz := unsafe.Sizeof(winInput{}); sz != 40 {
+		t.Fatalf("sizeof(winInput) = %d, want 40 on windows/amd64", sz)
+	}
+}
+
+func TestListScreensAndCapture(t *testing.T) {
+	info, err := ListScreens()
+	if err != nil {
+		t.Fatalf("ListScreens failed: %v", err)
+	}
+	if len(info.Displays) == 0 || info.VirtualRect.Width <= 0 || info.VirtualRect.Height <= 0 {
+		t.Skip("no interactive desktop available in this test session")
+	}
+	res, err := CaptureScreen(CaptureOptions{DisplayID: 0, MaxWidth: 640, Format: "jpeg", Quality: 70, DrawCursor: true})
+	if err != nil {
+		t.Skipf("CaptureScreen skipped (likely headless/locked desktop): %v", err)
+	}
+	if len(res.Data) == 0 || res.ImageWidth <= 0 || res.ImageHeight <= 0 {
+		t.Fatalf("invalid screenshot result: bytes=%d size=%dx%d", len(res.Data), res.ImageWidth, res.ImageHeight)
+	}
+}
+
+func TestInspectUITree(t *testing.T) {
+	wins, fg := ListWindows()
+	if len(wins) == 0 {
+		t.Skip("no visible desktop windows in this test session")
+	}
+	target := fg
+	for _, w := range wins {
+		if !w.Minimized && (w.Process == "msedge.exe" || w.Process == "explorer.exe" || w.Process == "Antigravity.exe") {
+			target = w.HWND
+		}
+	}
+	res, err := InspectUITree(UITreeOptions{HWND: target, MaxDepth: 5, MaxElements: 30})
+	if err != nil {
+		t.Fatalf("InspectUITree failed: %v", err)
+	}
+	t.Logf("target=%d title=%q windows=%d elements=%d", res.TargetHWND, res.TargetTitle, len(res.Windows), len(res.Elements))
+	for i, el := range res.Elements {
+		if i >= 6 {
+			break
+		}
+		t.Logf("  [%d] %s name=%q aid=%q center=(%d,%d)", i, el.ControlType, el.Name, el.AutomationID, el.CenterX, el.CenterY)
+	}
+}

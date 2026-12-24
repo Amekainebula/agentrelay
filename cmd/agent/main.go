@@ -29,6 +29,7 @@ type fileConfig struct {
 	Shell          string `json:"shell,omitempty"`
 	TLSPin         string `json:"tls_pin,omitempty"`
 	FilesOnly      bool   `json:"files_only,omitempty"`
+	AllowDesktop   bool   `json:"allow_desktop,omitempty"`
 	LogFile        string `json:"log_file,omitempty"`
 	ProxyMode      string `json:"proxy_mode,omitempty"`
 	ProxyURL       string `json:"proxy_url,omitempty"`
@@ -46,6 +47,7 @@ func main() {
 	shell := flag.String("shell", "auto", "default shell: auto, pwsh, powershell, cmd, bash, sh")
 	pin := flag.String("tls-pin", "", "trusted SHA-256 certificate fingerprint")
 	filesOnly := flag.Bool("files-only", false, "allow file management but disable commands")
+	allowDesktop := flag.Bool("allow-desktop", false, "allow remote screen capture and mouse/keyboard control")
 	ping := flag.Bool("ping", false, "test relay health and exit")
 	noInteractive := flag.Bool("no-interactive", false, "disable stdin shortcuts")
 	logFile := flag.String("log-file", "", "optional path to persist target audit logs")
@@ -100,6 +102,7 @@ func main() {
 		*serverKey = netutil.EnvServerKey(*server)
 	}
 	*filesOnly = *filesOnly || fc.FilesOnly
+	*allowDesktop = *allowDesktop || fc.AllowDesktop
 	if *rootDir == "" {
 		*rootDir = fc.RootDir
 	}
@@ -163,6 +166,7 @@ func main() {
 		Shell:          *shell,
 		TLSPin:         *pin,
 		FilesOnly:      *filesOnly,
+		AllowDesktop:   *allowDesktop,
 		NoInteractive:  *noInteractive,
 		LogFile:        *logFile,
 		ProxyMode:      proxyMode,

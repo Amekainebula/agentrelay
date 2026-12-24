@@ -734,6 +734,7 @@
             <label class="toggle"><input id="setReadOnly" type="checkbox" /> 只读模式（禁止执行命令与写入/删除）</label>
             <label class="toggle"><input id="setConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="setAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
+            <label class="toggle"><input id="setAllowDesktop" type="checkbox" onchange="verifyHostOption(this)" /> 桌面画面与键鼠操控（允许 AI / 远端截屏并操作鼠标键盘）</label>
             <label class="toggle"><input id="setAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
             <div class="field" style="min-width:220px"><label>点击关闭按钮时</label>
               <select id="setCloseBehavior">
@@ -1045,7 +1046,7 @@
                   <span>让 AI 接管目标机</span>
                   <span id="aiOccupyBadge" class="badge badge-muted">未连接</span>
                 </div>
-                <div class="ai-sub">仅本机可用，2 分钟内单次配对。再次生成将撤销上次未使用的授权。</div>
+                <div class="ai-sub">仅本机可用，10 分钟内单次配对。再次生成将撤销上次未使用的授权。</div>
               </div>
               <div class="ai-btns" onclick="event.stopPropagation()">
                 <button class="btn btn-sm" onclick="toggleAIBlock('aiTakeoverWrap', 'aiTakeoverToggleTxt')"><span id="aiTakeoverToggleTxt">展开</span></button>
@@ -1141,6 +1142,7 @@
             <label class="toggle"><input id="mSetReadOnly" type="checkbox" /> 只读模式（禁止执行命令与写入/删除）</label>
             <label class="toggle"><input id="mSetConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="mSetAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
+            <label class="toggle"><input id="mSetAllowDesktop" type="checkbox" onchange="verifyHostOption(this)" /> 桌面画面与键鼠操控（允许 AI / 远端截屏并操作鼠标键盘）</label>
             <label class="toggle"><input id="mSetAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
             <div class="field" style="min-width:220px"><label>点击关闭按钮时</label>
               <select id="mSetCloseBehavior">
@@ -1803,9 +1805,13 @@
     }
 
     function syncPermissions(prefix) {
-      const allow = document.getElementById(prefix + 'AllowExec');
-      allow.disabled = !!document.getElementById(prefix + 'Root').value.trim() || document.getElementById(prefix + 'ReadOnly').checked;
-      if (allow.disabled) allow.checked = false;
+      const restricted = !!document.getElementById(prefix + 'Root').value.trim() || document.getElementById(prefix + 'ReadOnly').checked;
+      for (const suffix of ['AllowExec', 'AllowDesktop']) {
+        const el = document.getElementById(prefix + suffix);
+        if (!el) continue;
+        el.disabled = restricted;
+        if (restricted) el.checked = false;
+      }
     }
 
     let appDialogState = null;
@@ -1878,11 +1884,14 @@
       if (!el.checked) return;
       el.checked = false;
       const isAuto = el.id.endsWith('AutoStart');
+      const isDesktop = el.id.endsWith('AllowDesktop');
       const ok = await appConfirm({
-        title: isAuto ? '确认自动启动被控' : '确认授权完整控制',
+        title: isAuto ? '确认自动启动被控' : isDesktop ? '确认授权桌面画面与键鼠操控' : '确认授权完整控制',
         message: isAuto
           ? '以后打开应用将自动启动被控并接受配对请求。确认开启？'
-          : '完整控制允许远端以当前系统用户身份运行命令。确认授权？',
+          : isDesktop
+            ? '允许远端截屏并操控本机键鼠。操控期间按 Esc 或点「停止接管」可随时中断。确认开启？'
+            : '完整控制允许远端以当前系统用户身份运行命令。确认授权？',
         okText: '确认授权',
         danger: !isAuto,
       });
@@ -1905,6 +1914,7 @@
       document.getElementById('mSetConfirm').checked = !!s.require_confirm;
       document.getElementById('mSetPin').value = s.tls_pin || '';
       document.getElementById('mSetAllowExec').checked = !!s.allow_exec;
+      document.getElementById('mSetAllowDesktop').checked = !!s.allow_desktop;
       document.getElementById('mSetAutoStart').checked = !!s.auto_start;
       document.getElementById('mSetCloseBehavior').value = s.close_behavior || (s.keep_background ? 'tray' : 'ask');
       syncPermissions('mSet');
@@ -1938,6 +1948,7 @@
       document.getElementById('setConfirm').checked = !!s.require_confirm;
       document.getElementById('setPin').value = s.tls_pin || '';
       document.getElementById('setAllowExec').checked = !!s.allow_exec;
+      document.getElementById('setAllowDesktop').checked = !!s.allow_desktop;
       document.getElementById('setAutoStart').checked = !!s.auto_start;
       document.getElementById('setCloseBehavior').value = s.close_behavior || (s.keep_background ? 'tray' : 'ask');
       syncPermissions('set');
@@ -1967,6 +1978,7 @@
         require_confirm: document.getElementById('mSetConfirm').checked,
         tls_pin: document.getElementById('mSetPin').value.trim(),
         allow_exec: document.getElementById('mSetAllowExec').checked,
+        allow_desktop: document.getElementById('mSetAllowDesktop').checked,
         auto_start: document.getElementById('mSetAutoStart').checked,
         close_behavior: document.getElementById('mSetCloseBehavior').value,
         keep_background: document.getElementById('mSetCloseBehavior').value === 'tray',
@@ -2554,8 +2566,8 @@
       return '请将以下 JSON 作为本机 stdio MCP 服务 agentrelay 的配置，保留参数数组。仅引用本机与中继匹配的桌面凭据。请说明如何重新加载。\n'+buildMCPConfig();
     }
     function buildAITakeoverPrompt(grant) {
-      if(!grant) return '点击复制时生成授权，2 分钟内仅可配对一次。请保持本机窗口开启。撤销只影响未使用的授权。';
-      return '请通过本机 agentrelay MCP 调用 remote_connect，参数为 '+JSON.stringify({authorization:grant})+'。授权 2 分钟内有效，仅使用一次。连接后调用 remote_status 并等待我的指令。';
+      if(!grant) return '点击复制时生成授权，10 分钟内仅可配对一次。请保持本机窗口开启。撤销只影响未使用的授权。';
+      return '请通过本机 agentrelay MCP 调用 remote_connect，参数为 '+JSON.stringify({authorization:grant})+'。授权 10 分钟内有效，仅使用一次。连接后调用 remote_status 并等待我的指令。';
     }
 
     function isTargetOccupiedByGUI() {
@@ -2620,7 +2632,7 @@
           if(hasActiveGUIOperation())throw Error('操作进行中，未释放连接');
           await api('/api/ctrl/disconnect',{method:'POST'});
         }
-        showAlert('ok','已复制一次性授权', (occupied&&!release?'请先断开当前连接。':'')+'请在 2 分钟内使用，保持本机窗口开启。',4000);
+        showAlert('ok','已复制一次性授权', (occupied&&!release?'请先断开当前连接。':'')+'请在 10 分钟内使用，保持本机窗口开启。',4000);
       } catch(e) {
         if(created) await revokeGrant();
         showAlert('err','未完成接管',e.message,4000);
@@ -2685,6 +2697,7 @@
         require_confirm: document.getElementById('setConfirm').checked,
         tls_pin: document.getElementById('setPin').value.trim(),
         allow_exec: document.getElementById('setAllowExec').checked,
+        allow_desktop: document.getElementById('setAllowDesktop').checked,
         auto_start: document.getElementById('setAutoStart').checked,
         close_behavior: document.getElementById('setCloseBehavior').value,
         keep_background: document.getElementById('setCloseBehavior').value === 'tray',
@@ -2725,7 +2738,7 @@
         remoteReadOnly = !!info.read_only;
         remoteFilesOnly = remoteReadOnly || !!info.files_only;
         const el = document.getElementById('ctrlSysInfo');
-        el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${info.read_only ? ' | 只读' : info.files_only ? ' | 仅文件管理' : ''}`;
+        el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${info.read_only ? ' | 只读' : info.files_only ? ' | 仅文件管理' : ''}${info.allow_desktop ? ' | 可桌面操控' : ''}`;
         resetFileBrowser();
         document.getElementById('execCwd').placeholder = info.cwd ? `默认: ${info.cwd}` : '留空使用目标默认目录';
         currentDir = info.cwd || '';

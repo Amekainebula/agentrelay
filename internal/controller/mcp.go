@@ -3,6 +3,7 @@ package controller
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -142,14 +143,12 @@ func (s *MCPServer) handle(ctx context.Context, req rpcRequest) rpcResponse {
 				Error:   &rpcError{Code: -32602, Message: "invalid params: " + err.Error()},
 			}
 		}
-		text, isErr := s.callTool(ctx, params.Name, params.Arguments)
+		content, isErr := s.callToolContent(ctx, params.Name, params.Arguments)
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"content": []map[string]any{
-					{"type": "text", "text": text},
-				},
+				"content": content,
 				"isError": isErr,
 			},
 		}
@@ -164,6 +163,16 @@ func (s *MCPServer) handle(ctx context.Context, req rpcRequest) rpcResponse {
 }
 
 func (s *MCPServer) callTool(ctx context.Context, name string, raw json.RawMessage) (string, bool) {
+	blocks, isErr := s.callToolContent(ctx, name, raw)
+	for _, b := range blocks {
+		if t, ok := b["text"].(string); ok {
+			return t, isErr
+		}
+	}
+	return "", isErr
+}
+
+func (s *MCPServer) callToolContent(ctx context.Context, name string, raw json.RawMessage) ([]map[string]any, bool) {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
@@ -171,7 +180,160 @@ func (s *MCPServer) callTool(ctx context.Context, name string, raw json.RawMessa
 		b, _ := json.MarshalIndent(v, "", "  ")
 		return string(b)
 	}
+	textResp := func(text string, isErr bool) ([]map[string]any, bool) {
+		return []map[string]any{{"type": "text", "text": text}}, isErr
+	}
 
+	switch name {
+	case "remote_screens":
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		resp, err := s.client.ListScreens(cctx)
+		if err != nil {
+			return textResp(err.Error(), true)
+		}
+		return textResp(toJSON(resp), false)
+
+	case "remote_screenshot":
+		var args struct {
+			DisplayID  int                  `json:"display_id"`
+			Region     *protocol.ScreenRect `json:"region"`
+			MaxWidth   int                  `json:"max_width"`
+			Format     string               `json:"format"`
+			Quality    int                  `json:"quality"`
+			DrawCursor *bool                `json:"draw_cursor"`
+		}
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return textResp(err.Error(), true)
+		}
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		resp, imgBytes, err := s.client.CaptureScreen(cctx, protocol.ScreenCaptureReq{
+			DisplayID:  args.DisplayID,
+			Region:     args.Region,
+			MaxWidth:   args.MaxWidth,
+			Format:     args.Format,
+			Quality:    args.Quality,
+			DrawCursor: args.DrawCursor,
+		})
+		if err != nil {
+			return textResp(err.Error(), true)
+		}
+		AppendMCPEvent(MCPEvent{
+			Kind:   "screen",
+			Target: s.client.Target().Hostname,
+			Cmd:    fmt.Sprintf("remote_screenshot display=%d %dx%d", resp.DisplayID, resp.ImageWidth, resp.ImageHeight),
+		})
+		return []map[string]any{
+			{
+				"type":     "image",
+				"data":     base64.StdEncoding.EncodeToString(imgBytes),
+				"mimeType": resp.MimeType,
+			},
+			{
+				"type": "text",
+				"text": toJSON(resp),
+			},
+		}, false
+
+	case "remote_mouse":
+		var req protocol.MouseInputReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return textResp(err.Error(), true)
+		}
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		resp, err := s.client.MouseInput(cctx, req)
+		if err != nil {
+			return textResp(err.Error(), true)
+		}
+		AppendMCPEvent(MCPEvent{
+			Kind:   "input",
+			Target: s.client.Target().Hostname,
+			Cmd:    fmt.Sprintf("remote_mouse %s (%d,%d)", req.Op, resp.CursorX, resp.CursorY),
+		})
+		return textResp(toJSON(resp), false)
+
+	case "remote_keyboard":
+		var req protocol.KeyboardInputReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return textResp(err.Error(), true)
+		}
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		resp, err := s.client.KeyboardInput(cctx, req)
+		if err != nil {
+			return textResp(err.Error(), true)
+		}
+		summary := fmt.Sprintf("remote_keyboard %s", resp.Op)
+		if resp.Op == "type" {
+			summary = fmt.Sprintf("remote_keyboard type (%d chars)", resp.Count)
+		} else if req.Key != "" {
+			summary = fmt.Sprintf("remote_keyboard %s %s", resp.Op, req.Key)
+		}
+		AppendMCPEvent(MCPEvent{
+			Kind:   "input",
+			Target: s.client.Target().Hostname,
+			Cmd:    summary,
+		})
+		return textResp(toJSON(resp), false)
+
+	case "remote_desktop_batch":
+		var req protocol.DesktopBatchReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return textResp(err.Error(), true)
+		}
+		cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		resp, imgBytes, err := s.client.DesktopBatch(cctx, req)
+		if err != nil {
+			return textResp(err.Error(), true)
+		}
+		AppendMCPEvent(MCPEvent{
+			Kind:   "input",
+			Target: s.client.Target().Hostname,
+			Cmd:    fmt.Sprintf("remote_desktop_batch steps=%d screenshot=%v", resp.Completed, resp.Screenshot != nil),
+		})
+		if resp.Screenshot != nil && len(imgBytes) > 0 {
+			return []map[string]any{
+				{
+					"type":     "image",
+					"data":     base64.StdEncoding.EncodeToString(imgBytes),
+					"mimeType": resp.Screenshot.MimeType,
+				},
+				{
+					"type": "text",
+					"text": toJSON(resp),
+				},
+			}, false
+		}
+		return textResp(toJSON(resp), false)
+
+	case "remote_ui_tree":
+		var req protocol.UITreeReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return textResp(err.Error(), true)
+		}
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		resp, err := s.client.UITree(cctx, req)
+		if err != nil {
+			return textResp(err.Error(), true)
+		}
+		AppendMCPEvent(MCPEvent{
+			Kind:   "screen",
+			Target: s.client.Target().Hostname,
+			Cmd:    fmt.Sprintf("remote_ui_tree windows=%d elements=%d", len(resp.Windows), len(resp.Elements)),
+		})
+		return textResp(toJSON(resp), false)
+
+	default:
+		text, isErr := s.callTextTool(ctx, name, raw, toJSON)
+		return textResp(text, isErr)
+	}
+}
+
+func (s *MCPServer) callTextTool(ctx context.Context, name string, raw json.RawMessage, toJSON func(any) string) (string, bool) {
 	switch name {
 	case "remote_connect":
 		var args struct {
@@ -435,7 +597,7 @@ func mcpTools() []map[string]any {
 			"name":        "remote_connect",
 			"description": "Connect and pair to a target machine with a single-use local authorization, or both id and code.",
 			"inputSchema": objSchema(map[string]any{
-				"authorization": strProp("Local single-use desktop grant, valid for 2 minutes"),
+				"authorization": strProp("Local single-use desktop grant, valid for 10 minutes"),
 				"id":            strProp("Target pairing ID, e.g. '482 917 305'"),
 				"code":          strProp("Target temporary access code, e.g. 'K7M9-P4X2'"),
 				"server":        strProp("Optional relay server URL (defaults to configured server)"),
@@ -526,6 +688,98 @@ func mcpTools() []map[string]any {
 				"remote_path": strProp("Remote source file path"),
 				"local_path":  strProp("Local destination file path"),
 			}, "remote_path", "local_path"),
+		},
+		{
+			"name":        "remote_screens",
+			"description": "List active displays, DPI scales, virtual desktop bounds, and live cursor position on the target machine (requires Allow Desktop enabled on the target).",
+			"inputSchema": objSchema(map[string]any{}),
+		},
+		{
+			"name":        "remote_screenshot",
+			"description": "Capture a screenshot of a target display or cropped region and return the image plus exact coordinate metadata for subsequent remote_mouse calls.",
+			"inputSchema": objSchema(map[string]any{
+				"display_id":  intProp("Display index from remote_screens (0 = primary, -1 = full virtual desktop)"),
+				"max_width":   intProp("Maximum output image width in pixels (default 1280, range 320..2560)"),
+				"format":      strProp("Image format: 'jpeg' (default, compact) or 'png' (lossless for small crops)"),
+				"quality":     intProp("JPEG quality 30..95 (default 80)"),
+				"draw_cursor": boolProp("Draw a visible blue/white cursor marker on the screenshot (default true)"),
+				"region": map[string]any{
+					"type":        "object",
+					"description": "Optional crop rectangle in virtual desktop physical pixels {left, top, width, height}",
+					"properties": map[string]any{
+						"left":   intProp("Left X coordinate"),
+						"top":    intProp("Top Y coordinate"),
+						"width":  intProp("Crop width"),
+						"height": intProp("Crop height"),
+					},
+					"required": []string{"left", "top", "width", "height"},
+				},
+			}),
+		},
+		{
+			"name":        "remote_mouse",
+			"description": "Control the remote mouse cursor (move, click, double-click, right-click, down, up, drag, scroll). Defaults to image coordinates matching the most recent remote_screenshot.",
+			"inputSchema": objSchema(map[string]any{
+				"op":          strProp("Operation: 'move', 'click', 'down', 'up', 'drag', or 'scroll'"),
+				"x":           intProp("X coordinate (in coord_space; optional for scroll)"),
+				"y":           intProp("Y coordinate (in coord_space; optional for scroll)"),
+				"to_x":        intProp("Destination X coordinate for 'drag'"),
+				"to_y":        intProp("Destination Y coordinate for 'drag'"),
+				"button":      strProp("Mouse button: 'left' (default), 'right', or 'middle'"),
+				"clicks":      intProp("Click count for 'click': 1 (default), 2 (double-click), or 3"),
+				"delta_x":     intProp("Horizontal scroll notches for 'scroll' (positive = right)"),
+				"delta_y":     intProp("Vertical scroll notches for 'scroll' (positive = up, negative = down)"),
+				"coord_space": strProp("Coordinate space: 'image' (default, matches last screenshot), 'normalized' (0..1000), or 'screen' (virtual pixels)"),
+				"ref_width":   intProp("Optional screenshot width override when coord_space='image'"),
+				"ref_height":  intProp("Optional screenshot height override when coord_space='image'"),
+				"display_id":  intProp("Optional display index when no screenshot context is present"),
+				"steps":       intProp("Interpolation steps for 'drag' (default 12)"),
+			}, "op"),
+		},
+		{
+			"name":        "remote_keyboard",
+			"description": "Type Unicode text or press keys/shortcuts (e.g. 'enter', 'ctrl+c', 'alt+tab') on the target machine.",
+			"inputSchema": objSchema(map[string]any{
+				"op":        strProp("Operation: 'type' (Unicode text), 'press' (tap key/combo), 'down', or 'up'"),
+				"text":      strProp("Text to type when op='type' (supports Unicode/Chinese regardless of IME)"),
+				"key":       strProp("Key name or shortcut combo when op='press'/'down'/'up', e.g. 'enter', 'esc', 'tab', 'ctrl+c', 'ctrl+shift+s'"),
+				"modifiers": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional modifier keys: ctrl, shift, alt, win"},
+			}),
+		},
+		{
+			"name":        "remote_desktop_batch",
+			"description": "Execute a sequence of desktop actions (mouse, keyboard, wait, focus_window) in a single fast RPC and optionally capture a trailing screenshot to drastically reduce LLM round-trips.",
+			"inputSchema": objSchema(map[string]any{
+				"steps": map[string]any{
+					"type":        "array",
+					"description": "Ordered list of up to 30 steps. Each item has type: 'mouse' | 'keyboard' | 'wait' | 'focus_window'",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"type":        strProp("Step type: 'mouse', 'keyboard', 'wait', or 'focus_window'"),
+							"mouse":       map[string]any{"type": "object", "description": "Same fields as remote_mouse when type='mouse'"},
+							"keyboard":    map[string]any{"type": "object", "description": "Same fields as remote_keyboard when type='keyboard'"},
+							"wait_ms":     intProp("Milliseconds to pause when type='wait' (max 10000)"),
+							"window_hwnd": intProp("Window HWND from remote_ui_tree to restore & focus when type='focus_window'"),
+						},
+						"required": []string{"type"},
+					},
+				},
+				"screenshot": map[string]any{
+					"type":        "object",
+					"description": "Optional trailing screenshot parameters (same as remote_screenshot) captured automatically after all steps finish",
+				},
+			}, "steps"),
+		},
+		{
+			"name":        "remote_ui_tree",
+			"description": "List all visible top-level windows (with HWND, process, minimized state, bounds) and inspect accessible UI Automation controls (buttons, inputs, tabs, links with exact screen & image coordinates) of the foreground or specified window.",
+			"inputSchema": objSchema(map[string]any{
+				"hwnd":         intProp("Optional target window HWND (0 = current foreground window)"),
+				"max_depth":    intProp("UI tree traversal depth (default 6, max 12)"),
+				"max_elements": intProp("Maximum UI elements returned (default 120, max 300)"),
+				"filter":       strProp("Optional case-insensitive substring filter on element name, automation_id, or control_type"),
+			}),
 		},
 	}
 }

@@ -39,6 +39,7 @@ type Settings struct {
 	TLSPin         string `json:"tls_pin,omitempty"`
 	AutoStart      bool   `json:"auto_start"`
 	AllowExec      bool   `json:"allow_exec"`
+	AllowDesktop   bool   `json:"allow_desktop"`
 	RootDir        string `json:"root_dir,omitempty"`
 	StaticCode     string `json:"static_code,omitempty"`
 	ReadOnly       bool   `json:"read_only,omitempty"`
@@ -282,6 +283,7 @@ type App struct {
 	ctrlScope       string
 	settingsWarning string
 	grant           *handoff
+	lastConfirmKey  string
 	token           string
 	exePath         string
 
@@ -498,6 +500,7 @@ func (a *App) startAgent() error {
 		Shell:          s.Shell,
 		TLSPin:         s.TLSPin,
 		FilesOnly:      !s.AllowExec,
+		AllowDesktop:   s.AllowDesktop && !s.ReadOnly && s.RootDir == "",
 		NoInteractive:  true,
 		LogFile:        logFile,
 		ProxyMode:      s.ProxyMode,
@@ -552,6 +555,28 @@ func (a *App) restartAgent() error {
 	return a.startAgent()
 }
 
+func (a *App) maybeNotifyConfirm(pc *agent.ConfirmRequest) {
+	a.mu.Lock()
+	if pc == nil {
+		a.lastConfirmKey = ""
+		a.mu.Unlock()
+		return
+	}
+	key := fmt.Sprintf("%d|%s|%s", pc.ExpiresAt, pc.ClientName, pc.RemoteAddr)
+	if key == a.lastConfirmKey {
+		a.mu.Unlock()
+		return
+	}
+	a.lastConfirmKey = key
+	a.mu.Unlock()
+
+	who := strings.TrimSpace(pc.ClientName)
+	if who == "" {
+		who = "远端设备"
+	}
+	winNotifyConfirm("连接请求", who+" 请求连接本机")
+}
+
 func (a *App) buildState() map[string]any {
 	a.mu.Lock()
 	s := a.settings
@@ -565,14 +590,16 @@ func (a *App) buildState() map[string]any {
 	} else {
 		snap = agent.Snapshot{
 			ServerURL: s.Server,
-			ReadOnly:  s.ReadOnly,
-			FilesOnly: !s.AllowExec || s.ReadOnly || s.RootDir != "",
-			RootDir:   s.RootDir,
+			ReadOnly:     s.ReadOnly,
+			FilesOnly:    !s.AllowExec || s.ReadOnly || s.RootDir != "",
+			AllowDesktop: s.AllowDesktop && !s.ReadOnly && s.RootDir == "",
+			RootDir:      s.RootDir,
 			Shell:     s.Shell,
 			Logs:      []agent.LogEntry{},
 		}
 	}
 	winSetTrayStatus(formatTrayStatus(running, s.Server, snap))
+	a.maybeNotifyConfirm(snap.PendingConfirm)
 
 	var ctrlInfo map[string]any
 	connected := a.ctrlClient.Connected()
@@ -913,6 +940,7 @@ func (a *App) handler() http.Handler {
 		s.TLSPin = strings.TrimSpace(s.TLSPin)
 		if s.RootDir != "" || s.ReadOnly {
 			s.AllowExec = false
+			s.AllowDesktop = false
 		}
 		if err := saveSettings(s); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -931,6 +959,7 @@ func (a *App) handler() http.Handler {
 			prev.ServerKey != s.ServerKey ||
 			prev.TLSPin != s.TLSPin ||
 			prev.AllowExec != s.AllowExec ||
+			prev.AllowDesktop != s.AllowDesktop ||
 			prev.RootDir != s.RootDir ||
 			prev.StaticCode != s.StaticCode ||
 			prev.ReadOnly != s.ReadOnly ||

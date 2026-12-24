@@ -12,6 +12,8 @@ import (
 	"agentrelay/internal/protocol"
 )
 
+const handoffTTL = 10 * time.Minute
+
 // Only the local desktop holds the code. Issue one proof for one relay challenge.
 type handoff struct {
 	token, server, id, code string
@@ -57,9 +59,9 @@ func (a *App) handleGrant(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.revokeLocked()
-	g := &handoff{token: token, server: in.Server, id: in.ID, code: in.Code, until: time.Now().Add(2 * time.Minute)}
+	g := &handoff{token: token, server: in.Server, id: in.ID, code: in.Code, until: time.Now().Add(handoffTTL)}
 	a.grant = g
-	g.expiry = time.AfterFunc(2*time.Minute, func() {
+	g.expiry = time.AfterFunc(handoffTTL, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.grant == g {
