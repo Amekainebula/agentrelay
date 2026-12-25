@@ -284,8 +284,13 @@ type App struct {
 	ctrlScope       string
 	settingsWarning string
 	grant           *handoff
-	lastConfirmKey  string
-	token           string
+	lastConfirmKey   string
+	lastElevateKey   string
+	identitySeed     string
+	identityKeyID    string
+	trustedPeers     []protocol.TrustedPeer
+	trustedHosts     []SavedTrustedHost
+	token            string
 	exePath         string
 
 	lifecycle      sync.Mutex // serialize host settings, pause and start
@@ -334,8 +339,13 @@ func New(opts Options) *App {
 	}
 	settings, loadErr := readSettings()
 	host, _ := os.Hostname()
+	idSeed, idKeyID := loadOrCreateIdentitySeed()
 	app := &App{prefs: readPreferences(), hostname: host,
-		token:      hex.EncodeToString(buf),
+		identitySeed:  idSeed,
+		identityKeyID: idKeyID,
+		trustedPeers:  loadTrustedPeers(),
+		trustedHosts:  loadTrustedHosts(),
+		token:         hex.EncodeToString(buf),
 		exePath:    exe,
 		settings:   settings,
 		history:    controller.LoadMCPEvents(40),
@@ -510,6 +520,14 @@ func (a *App) startAgent() error {
 		ProxyMode:      s.ProxyMode,
 		ProxyURL:       s.ProxyURL,
 		LocalAddr:      s.LocalAddr,
+		TrustedPeers:   append([]protocol.TrustedPeer(nil), a.trustedPeers...),
+		OnTrustedChanged: func(list []protocol.TrustedPeer) {
+			a.mu.Lock()
+			a.trustedPeers = append([]protocol.TrustedPeer(nil), list...)
+			a.mu.Unlock()
+			_ = saveTrustedPeers(list)
+			a.broadcastState()
+		},
 	})
 	if err != nil {
 		return err
@@ -592,18 +610,42 @@ func (a *App) buildState() map[string]any {
 	if ag != nil && running {
 		snap = ag.Snapshot()
 	} else {
+		a.mu.Lock()
+		tp := append([]protocol.TrustedPeer(nil), a.trustedPeers...)
+		a.mu.Unlock()
 		snap = agent.Snapshot{
-			ServerURL: s.Server,
+			ServerURL:    s.Server,
 			ReadOnly:     s.ReadOnly,
 			FilesOnly:    !s.AllowExec || s.ReadOnly || s.RootDir != "",
 			AllowDesktop: s.AllowDesktop && !s.ReadOnly && s.RootDir == "",
 			RootDir:      s.RootDir,
-			Shell:     s.Shell,
-			Logs:      []agent.LogEntry{},
+			Shell:        s.Shell,
+			TrustedPeers: tp,
+			Logs:         []agent.LogEntry{},
 		}
 	}
 	winSetTrayStatus(formatTrayStatus(running, s.Server, snap))
 	a.maybeNotifyConfirm(snap.PendingConfirm)
+	if snap.PendingElevation != nil {
+		key := fmt.Sprintf("%s|%d", snap.PendingElevation.ClientName, snap.PendingElevation.ExpiresAt)
+		a.mu.Lock()
+		first := key != a.lastElevateKey
+		if first {
+			a.lastElevateKey = key
+		}
+		a.mu.Unlock()
+		if first {
+			who := strings.TrimSpace(snap.PendingElevation.ClientName)
+			if who == "" {
+				who = "远端设备"
+			}
+			winNotifyConfirm("单次提权申请", who+" 申请提升本次会话权限")
+		}
+	} else {
+		a.mu.Lock()
+		a.lastElevateKey = ""
+		a.mu.Unlock()
+	}
 
 	var ctrlInfo map[string]any
 	connected := a.ctrlClient.Connected()
@@ -619,6 +661,8 @@ func (a *App) buildState() map[string]any {
 	}
 	notice := a.ctrlNotice
 	info, history, waiting := a.ctrlInfo, a.history, a.waitingConfirm
+	trustedHosts := append([]SavedTrustedHost(nil), a.trustedHosts...)
+	idKeyID := a.identityKeyID
 	a.mu.Unlock()
 	if connected {
 		ctrlInfo = map[string]any{
@@ -638,6 +682,8 @@ func (a *App) buildState() map[string]any {
 	s.KeepBackground = s.CloseBehavior == "tray"
 	return map[string]any{
 		"hostname": host, "theme": theme, "recent": recent, "relay_scope": configuredScope, "ctrl_scope": scope,
+		"identity_key_id":   idKeyID,
+		"trusted_hosts":     trustedHosts,
 		"settings_warning":  warning,
 		"agent_running":     running,
 		"agent":             snap,
@@ -899,6 +945,13 @@ func (a *App) handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, a.buildState())
 	}))
+	mux.HandleFunc("/api/agent/whitelist", api(a.handleWhitelist))
+	mux.HandleFunc("/api/agent/whitelist/remove", api(a.handleWhitelistRemove))
+	mux.HandleFunc("/api/agent/whitelist/trust-current", api(a.handleWhitelistTrustCurrent))
+	mux.HandleFunc("/api/agent/whitelist/bind-offer", api(a.handleWhitelistBindOffer))
+	mux.HandleFunc("/api/agent/whitelist/bind-clear", api(a.handleWhitelistBindClear))
+	mux.HandleFunc("/api/agent/elevation/respond", api(a.handleElevationRespond))
+	mux.HandleFunc("/api/agent/elevation/revoke", api(a.handleElevationRevoke))
 
 	mux.HandleFunc("/api/agent/settings", api(func(w http.ResponseWriter, r *http.Request) {
 		a.lifecycle.Lock()
@@ -1055,38 +1108,12 @@ func (a *App) handler() http.Handler {
 		profile := s.profileFor(srv)
 		profile.DeviceID = body.ID
 		profile.AccessCode = body.Code
-		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
-		defer cancel()
-		await := func(wait bool) { a.mu.Lock(); a.waitingConfirm = wait; a.broadcastStateLocked(); a.mu.Unlock() }
-		target, err := a.ctrlClient.ConnectWithStatus(ctx, profile, await)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		a.mu.Lock()
-		a.ctrlNotice = nil
-		a.ctrlInfo = protocol.SysInfoResp{ReadOnly: true, FilesOnly: true}
-		a.ctrlLastID = target.DeviceID
-		a.ctrlLastHost = target.Hostname
-		a.ctrlScope = relayScope(srv)
-		prefErr := a.rememberLocked(srv, target)
-		a.mu.Unlock()
-		infoCtx, icancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer icancel()
-		info, infoErr := a.ctrlClient.SysInfo(infoCtx)
-		if infoErr != nil {
-			info.ReadOnly = true
-			info.FilesOnly = true
-		}
-		a.mu.Lock()
-		a.ctrlInfo = info
-		a.mu.Unlock()
-		a.broadcastState()
-		writeJSON(w, http.StatusOK, map[string]any{
-			"target":   target,
-			"sys_info": info, "recent_saved": prefErr == nil,
-		})
+		a.completeCtrlConnect(w, r, srv, profile, false)
 	}))
+	mux.HandleFunc("/api/ctrl/connect-trusted", api(a.handleCtrlConnectTrusted))
+	mux.HandleFunc("/api/ctrl/connect-bind", api(a.handleCtrlConnectBind))
+	mux.HandleFunc("/api/ctrl/trusted-hosts/remove", api(a.handleCtrlTrustedHostsRemove))
+	mux.HandleFunc("/api/ctrl/elevate", api(a.handleCtrlElevate))
 
 	mux.HandleFunc("/api/ctrl/disconnect", api(func(w http.ResponseWriter, r *http.Request) {
 		a.cancelDesktopStream()

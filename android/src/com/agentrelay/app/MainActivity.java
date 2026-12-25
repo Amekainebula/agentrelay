@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.View;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -30,7 +31,7 @@ public class MainActivity extends Activity {
     private String pendingPickTarget = "";
     private ValueCallback<Uri[]> filePathCallback;
     private final RemoteBridgeManager remoteBridge = new RemoteBridgeManager();
-    private boolean landscapeFullscreen = false;
+    private boolean immersiveFullscreen = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -124,8 +125,9 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (landscapeFullscreen && webView != null) {
-            webView.post(() -> webView.evaluateJavascript("window.exitMobileRemoteFullscreen && window.exitMobileRemoteFullscreen()", null));
+        if (immersiveFullscreen && webView != null) {
+            webView.post(() -> webView.evaluateJavascript(
+                    "(window.handleMobileRemoteBack ? window.handleMobileRemoteBack() : (window.exitMobileRemoteFullscreen && window.exitMobileRemoteFullscreen()))", null));
             return;
         }
         super.onBackPressed();
@@ -320,11 +322,24 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setLandscapeFullscreen(final boolean enabled) {
-            landscapeFullscreen = enabled;
+        public void setImmersiveMode(final boolean enabled, final boolean landscape) {
+            immersiveFullscreen = enabled;
             runOnUiThread(() -> {
+                boolean isTablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
                 if (enabled) {
-                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                    if (landscape) {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                    } else if (isTablet) {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+                    } else {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    }
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                        getWindow().setAttributes(lp);
+                    }
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     getWindow().getDecorView().setSystemUiVisibility(
                             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                                     | View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -333,10 +348,16 @@ public class MainActivity extends Activity {
                                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
                 } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                     applyTheme(getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getString("theme", "system"));
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void setLandscapeFullscreen(final boolean enabled) {
+            setImmersiveMode(enabled, enabled);
         }
 
         @JavascriptInterface

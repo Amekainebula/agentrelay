@@ -559,6 +559,17 @@
           <button class="btn btn-danger btn-sm" onclick="sendConfirm(false)">拒绝</button>
         </div>
       </div>
+      <div id="elevateBanner" class="confirm-box hidden">
+        <div>
+          <strong style="color:#92400e">收到单次会话提权申请</strong>
+          <div id="elevateText" style="font-size:13px;color:#78350f;margin-top:2px"></div>
+          <div style="font-size:12px;color:#92400e;margin-top:3px">仅本次连接有效，断开后自动恢复白名单默认权限，也可随时一键收回。</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-shrink:0">
+          <button class="btn btn-primary btn-sm" onclick="sendElevationResp(true)">允许本次提权</button>
+          <button class="btn btn-danger btn-sm" onclick="sendElevationResp(false)">拒绝</button>
+        </div>
+      </div>
 
 <section id="tabAgent" data-page="home">
       <form id="setupBanner" class="card hidden" onsubmit="saveSetup(event)">
@@ -592,10 +603,10 @@
 <button class="plain" data-icon="copy" title="复制识别码" onclick="copyText(state.agent.device_id,'已复制识别码')"></button></div>
 <div class="inline key"><span id="hostCodeLabel">临时验证码</span><button class="plain" data-icon="eye" id="eyeCode" title="显示验证码" onclick="toggleSecret()"></button></div>
 <div class="inline"><strong class="digits" id="agentCode">•••• ••••</strong><button class="plain" data-icon="copy" title="复制验证码" onclick="copyText(state.agent.access_code,'已复制验证码')"></button></div>
-<div class="inline pair-actions"><button class="btn" id="btnToggleAgent" onclick="toggleAgent()">暂停被控</button><button id="btnResumeDesktop" class="btn btn-primary hidden" onclick="resumeHostDesktop()">恢复桌面</button><button id="btnKick" class="btn hidden" onclick="kickCtrl()">断开主控</button><button class="plain" data-icon="refresh" title="刷新验证码" id="btnRefreshCode" onclick="refreshCode()"></button></div>
+<div class="inline pair-actions"><button class="btn" id="btnToggleAgent" onclick="toggleAgent()">暂停被控</button><button id="btnResumeDesktop" class="btn btn-primary hidden" onclick="resumeHostDesktop()">恢复桌面</button><button id="btnTrustCurrent" class="btn btn-primary hidden" onclick="openQuickTrustModal()">一键信任设备</button><button id="btnRevokeElev" class="btn btn-danger hidden" onclick="revokeHostElevation()">收回提权</button><button id="btnKick" class="btn hidden" onclick="kickCtrl()">断开主控</button><button class="plain" data-icon="refresh" title="刷新验证码" id="btnRefreshCode" onclick="refreshCode()"></button></div>
 </div>
 <div class="pair-card connect">
-<div class="inline between"><h2>连接远程设备</h2><button class="plain" title="临时中继与测速" data-icon="sliders" onclick="document.getElementById('tmpRelay').classList.toggle('hidden')"></button></div>
+<div class="inline between"><h2>连接远程设备</h2><div class="inline" style="gap:4px"><button class="btn btn-sm" title="粘贴电脑端生成的一次性绑定码并加入免密直连" onclick="pasteBindInvite()">粘贴绑定码</button><button class="plain" title="临时中继与测速" data-icon="sliders" onclick="document.getElementById('tmpRelay').classList.toggle('hidden')"></button></div></div>
 <div class="hidden" id="tmpRelay">
           <div class="ctrl-server-row" style="max-width:440px">
             <label for="ctrlServer">中继</label>
@@ -629,8 +640,12 @@
           </div>
         </div>
 
-<div class="pair-actions"><button class="btn btn-primary" id="btnCtrlConnect" onclick="ctrlConnect()">连接设备　→</button><button id="btnCtrlDisconnect" class="btn btn-danger hidden" onclick="ctrlDisconnect()">断开连接</button></div>
+<div class="pair-actions"><button class="btn btn-primary" id="btnCtrlConnect" onclick="ctrlConnect()">连接设备　→</button><button id="btnCtrlElevate" class="btn hidden" onclick="openCtrlElevateModal()">申请本次提权</button><button id="btnCtrlDisconnect" class="btn btn-danger hidden" onclick="ctrlDisconnect()">断开连接</button></div>
 </div></div>
+<div id="trustedHostsWrap" class="hidden">
+  <div class="inline between recent-title"><h2>免密直连设备</h2><span style="font-size:12px;color:var(--muted)">已通过 Ed25519 密钥绑定，点击直接连接</span></div>
+  <div id="trustedHostsList"></div>
+</div>
 <div class="inline between recent-title"><h2>最近连接</h2><button class="plain" id="forget" onclick="forgetRecent()">清除记录</button></div>
 <div id="recents"></div>
 </section>
@@ -648,6 +663,27 @@
               </button>
             </span>
 </div>
+      <div class="card" id="whitelistCard">
+        <div class="card-title" style="margin-bottom:10px">
+          <span>信任设备白名单（免密直连）</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button id="btnWlTrustCurrDev" class="btn btn-sm hidden" onclick="openQuickTrustModal()">一键信任当前连接</button>
+            <button id="btnWlClearBind" class="btn btn-sm hidden" onclick="clearBindOffers()">作废未使用绑定码</button>
+            <button class="btn btn-primary btn-sm" onclick="openWhitelistModal('bind')">生成一次性绑定码</button>
+          </div>
+        </div>
+        <div id="bindOfferBox" class="hidden" style="margin-bottom:12px;padding:11px 13px;border-radius:10px;background:var(--surface-soft);border:1px solid var(--border)">
+          <div class="inline between" style="margin-bottom:6px">
+            <strong style="font-size:13px">一次性绑定码（5 分钟内有效，用完即焚）</strong>
+            <button class="btn btn-primary btn-sm" onclick="copyBindOffer()">复制绑定码</button>
+          </div>
+          <code id="bindOfferCode" style="display:block;font-family:var(--mono);font-size:12px;word-break:break-all;padding:7px 9px;border-radius:7px;background:var(--bg);border:1px solid var(--border);user-select:all"></code>
+          <div id="bindOfferMeta" style="font-size:12px;color:var(--muted);margin-top:5px"></div>
+        </div>
+        <div id="whitelistRows">
+          <div class="vacant" style="padding:18px 8px">暂无白名单设备。生成一次性绑定码，或在设备连接后一键加入白名单。</div>
+        </div>
+      </div>
       <div class="card">
         <div class="card-title" style="margin-bottom:12px">
           <div class="atabs">
@@ -993,11 +1029,42 @@
         <select id="rdDisplay" title="切换显示器" onchange="rdApplyConfig()">
           <option value="0">主屏幕</option>
         </select>
-        <select id="rdQuality" title="画质档位" onchange="rdApplyConfig()">
+        <select id="rdQuality" title="画质档位" onchange="rdOnPresetChange()">
           <option value="smooth">流畅</option>
           <option value="balanced" selected>均衡</option>
           <option value="hd">高清</option>
+          <option value="custom">自定义</option>
         </select>
+        <div class="rd-keys-wrap">
+          <button id="rdStreamBtn" class="btn btn-sm" title="自定义帧率与码率" onclick="rdToggleStreamMenu(event)"><i data-icon="sliders"></i><span>帧率/码率</span></button>
+          <div id="rdStreamMenu" class="rd-stream-menu hidden" onclick="event.stopPropagation()">
+            <div class="rd-sm-row">
+              <div class="rd-sm-head"><span>目标帧率</span><b id="rdFpsLabel">24 FPS</b></div>
+              <input id="rdFpsInput" type="range" min="5" max="60" step="1" value="24" oninput="rdOnCustomInput()" onchange="rdOnCustomCommit()" />
+            </div>
+            <div class="rd-sm-row">
+              <div class="rd-sm-head"><span>码率上限</span><b id="rdBitrateLabel">自动</b></div>
+              <input id="rdBitrateInput" type="range" min="0" max="12000" step="500" value="0" oninput="rdOnCustomInput()" onchange="rdOnCustomCommit()" />
+            </div>
+            <div class="rd-sm-row">
+              <div class="rd-sm-head"><span>画面宽度</span><b id="rdWidthLabel">1280px</b></div>
+              <div class="rd-sm-chips" id="rdWidthChips">
+                <button type="button" data-w="960" onclick="rdSelectWidth(960)">960</button>
+                <button type="button" data-w="1280" onclick="rdSelectWidth(1280)">1280</button>
+                <button type="button" data-w="1600" onclick="rdSelectWidth(1600)">1600</button>
+                <button type="button" data-w="1920" onclick="rdSelectWidth(1920)">1920</button>
+                <button type="button" data-w="2560" onclick="rdSelectWidth(2560)">原画</button>
+              </div>
+            </div>
+            <div class="rd-sm-row">
+              <div class="rd-sm-head"><span>远程声音</span><b id="rdAudioLabel">已关闭</b></div>
+              <div class="rd-sm-chips">
+                <button type="button" id="rdAudioBtn" onclick="rdToggleAudio()">声音：关</button>
+                <button type="button" id="rdMuteHostBtn" onclick="rdToggleMuteHost()">静音对方：关</button>
+              </div>
+            </div>
+          </div>
+        </div>
         <button id="rdScaleBtn" class="btn btn-sm" title="切换缩放模式" onclick="rdToggleScale()">适应窗口</button>
         <button id="rdModeBtn" class="btn btn-sm rd-mode-ctrl" title="切换控制或仅查看模式" onclick="rdToggleControl()">控制中</button>
         <div class="rd-keys-wrap">
@@ -1378,6 +1445,93 @@
       <div class="modal-foot">
         <button id="btnUpConfirmCancel" class="btn" onclick="closeUpConfirm()">取消</button>
         <button id="btnUpConfirmGo" class="btn btn-primary" onclick="confirmPendingUpload()">确认加入上传队列</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- WHITELIST PERMISSIONS / BIND OFFER MODAL -->
+  <div id="wlPermModal" class="modal-bg hidden" onclick="if(event.target===this) closeWhitelistModal()">
+    <div class="modal" style="max-width:460px">
+      <div class="modal-head">
+        <span id="wlModalTitle">白名单权限设置</span>
+        <button class="btn btn-sm" onclick="closeWhitelistModal()">关闭</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+        <div class="field">
+          <label>设备备注名</label>
+          <input id="wlName" type="text" placeholder="例如：我的手机 / 平板" />
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px">
+          <label class="toggle"><input id="wlSkipConfirm" type="checkbox" checked /> 免确认直连（白名单设备连接时无需本机弹窗确认）</label>
+          <label class="toggle"><input id="wlAllowFiles" type="checkbox" checked onchange="syncWlPermToggles()" /> 允许文件管理（浏览、下载、上传）</label>
+          <label class="toggle"><input id="wlReadOnly" type="checkbox" onchange="syncWlPermToggles()" /> 只读模式（禁止写入/删除/命令/键鼠操控）</label>
+          <label class="toggle"><input id="wlAllowDesktop" type="checkbox" checked onchange="syncWlPermToggles()" /> 允许远程桌面</label>
+          <label class="toggle" style="margin-left:20px"><input id="wlDesktopViewOnly" type="checkbox" onchange="syncWlPermToggles()" /> 仅查看画面（禁止鼠标键盘操控）</label>
+          <label class="toggle"><input id="wlAllowExec" type="checkbox" onchange="syncWlPermToggles()" /> 允许执行系统命令（高危，建议按需单次提权）</label>
+        </div>
+        <div class="field">
+          <label>文件根目录限制（可选，留空不限制；设置后禁止执行命令）</label>
+          <input id="wlRootDir" type="text" placeholder="例如 D:\Share（留空不限制）" oninput="syncWlPermToggles()" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeWhitelistModal()">取消</button>
+        <button id="wlModalSubmit" class="btn btn-primary" onclick="submitWhitelistModal()">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ONE-CLICK TRUST CURRENT PEER (5s COUNTDOWN CONFIRM) MODAL -->
+  <div id="quickTrustModal" class="modal-bg hidden" onclick="if(event.target===this) closeQuickTrustModal()">
+    <div class="modal" style="max-width:460px">
+      <div class="modal-head">
+        <span>一键信任当前连接设备</span>
+        <button class="btn btn-sm" onclick="closeQuickTrustModal()">关闭</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+        <div id="qtPeerMeta" style="font-size:12.5px;color:var(--muted);padding:8px 10px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border)"></div>
+        <div class="field">
+          <label>设备备注名</label>
+          <input id="qtName" type="text" placeholder="例如：我的手机 / 平板" />
+        </div>
+        <div style="padding:10px 12px;border-radius:9px;background:var(--surface-soft);border:1px solid var(--border);font-size:12.5px;line-height:1.65">
+          <div style="font-weight:700;margin-bottom:4px;color:var(--text)">确认后将自动赋予以下默认白名单权限：</div>
+          <div>• <b>免确认直连</b>：下次无需输入识别码/验证码，也无需本机弹窗确认即可直接连接</div>
+          <div>• <b>文件读写</b>：允许浏览、下载、上传与删除文件</div>
+          <div>• <b>远程桌面操控</b>：允许画面传输、键鼠操控与音频</div>
+          <div>• <b>禁止终端命令</b>：默认不开放命令执行（需要时可发起单次会话提权）</div>
+          <div style="margin-top:5px;color:var(--muted)">加入后可随时在「设备 → 信任设备白名单」修改权限或移除该设备。</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeQuickTrustModal()">取消</button>
+        <button id="btnQuickTrustSubmit" class="btn btn-primary" onclick="submitQuickTrust()" disabled>确认信任并赋予默认权限 (5s)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONTROLLER ONE-TIME ELEVATION MODAL -->
+  <div id="ctrlElevModal" class="modal-bg hidden" onclick="if(event.target===this) closeCtrlElevateModal()">
+    <div class="modal" style="max-width:440px">
+      <div class="modal-head">
+        <span>申请单次会话提权</span>
+        <button class="btn btn-sm" onclick="closeCtrlElevateModal()">关闭</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+        <p style="margin:0;font-size:12.5px;color:var(--muted)">需目标电脑端弹窗同意；仅本次连接全程有效，断开后自动恢复白名单默认权限。</p>
+        <div style="display:flex;flex-direction:column;gap:7px">
+          <label class="toggle"><input id="elUnlockWrite" type="checkbox" checked /> 解锁文件写入与删除（解除只读）</label>
+          <label class="toggle"><input id="elDesktopCtrl" type="checkbox" checked /> 开启远程桌面操控（画面 + 键鼠）</label>
+          <label class="toggle"><input id="elAllowExec" type="checkbox" /> 开启系统命令执行（终端）</label>
+        </div>
+        <div class="field">
+          <label>申请说明（可选，会显示在对方确认弹窗）</label>
+          <input id="elReason" type="text" placeholder="例如：临时远程排查问题" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeCtrlElevateModal()">取消</button>
+        <button id="btnSubmitElev" class="btn btn-primary" onclick="submitCtrlElevation()">发送提权申请</button>
       </div>
     </div>
   </div>

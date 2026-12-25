@@ -17,21 +17,25 @@ import (
 
 // DesktopStreamConfig holds clamped parameters for an interactive desktop WebSocket stream.
 type DesktopStreamConfig struct {
-	DisplayID  int
-	MaxWidth   int
-	Quality    int
-	FPS        int
-	DrawCursor bool
+	DisplayID      int
+	MaxWidth       int
+	Quality        int
+	FPS            int
+	MaxBitrateKbps int // 0 = auto (unthrottled), otherwise 300..20000 kbps
+	DrawCursor     bool
+	AudioEnabled   bool
+	MuteHost       bool
 }
 
 // DefaultDesktopStreamConfig returns balanced defaults for interactive desktop viewing.
 func DefaultDesktopStreamConfig() DesktopStreamConfig {
 	return DesktopStreamConfig{
-		DisplayID:  0,
-		MaxWidth:   1280,
-		Quality:    70,
-		FPS:        24,
-		DrawCursor: true,
+		DisplayID:      0,
+		MaxWidth:       1280,
+		Quality:        70,
+		FPS:            24,
+		MaxBitrateKbps: 0,
+		DrawCursor:     true,
 	}
 }
 
@@ -49,8 +53,15 @@ func NormalizeDesktopStreamConfig(cfg DesktopStreamConfig) DesktopStreamConfig {
 	}
 	if cfg.FPS < 1 {
 		cfg.FPS = 1
-	} else if cfg.FPS > 30 {
-		cfg.FPS = 30
+	} else if cfg.FPS > 60 {
+		cfg.FPS = 60
+	}
+	if cfg.MaxBitrateKbps < 0 {
+		cfg.MaxBitrateKbps = 0
+	} else if cfg.MaxBitrateKbps > 0 && cfg.MaxBitrateKbps < 300 {
+		cfg.MaxBitrateKbps = 300
+	} else if cfg.MaxBitrateKbps > 20000 {
+		cfg.MaxBitrateKbps = 20000
 	}
 	if cfg.DisplayID < -1 {
 		cfg.DisplayID = 0
@@ -59,12 +70,15 @@ func NormalizeDesktopStreamConfig(cfg DesktopStreamConfig) DesktopStreamConfig {
 }
 
 type desktopClientMsg struct {
-	Type       string   `json:"type"` // config | mouse | key | refresh_screens | force_frame
-	DisplayID  *int     `json:"display_id,omitempty"`
-	MaxWidth   *int     `json:"max_width,omitempty"`
-	Quality    *int     `json:"quality,omitempty"`
-	FPS        *int     `json:"fps,omitempty"`
-	DrawCursor *bool    `json:"draw_cursor,omitempty"`
+	Type           string   `json:"type"` // config | mouse | key | refresh_screens | force_frame
+	DisplayID      *int     `json:"display_id,omitempty"`
+	MaxWidth       *int     `json:"max_width,omitempty"`
+	Quality        *int     `json:"quality,omitempty"`
+	FPS            *int     `json:"fps,omitempty"`
+	MaxBitrateKbps *int     `json:"max_bitrate_kbps,omitempty"`
+	DrawCursor     *bool    `json:"draw_cursor,omitempty"`
+	AudioEnabled   *bool    `json:"audio_enabled,omitempty"`
+	MuteHost       *bool    `json:"mute_host,omitempty"`
 	Op         string   `json:"op,omitempty"`
 	X          *int     `json:"x,omitempty"`
 	Y          *int     `json:"y,omitempty"`
@@ -314,6 +328,13 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 		default:
 		}
 	}
+	audioWakeCh := make(chan struct{}, 1)
+	signalAudioWake := func() {
+		select {
+		case audioWakeCh <- struct{}{}:
+		default:
+		}
+	}
 
 	var lastRectMu sync.Mutex
 	var lastCaptureRect *protocol.ScreenRect
@@ -396,11 +417,18 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 		elapsed time.Duration
 		err     error
 	}
-	const pipelineDepth = 2
+	type byteSample struct {
+		at    time.Time
+		bytes int
+	}
+	const pipelineDepth = 3
 	inflight := make(chan chan frameJobResult, pipelineDepth)
 	var inflightRPCs sync.WaitGroup
 	var consecutiveUnchanged atomic.Int32
 	var streamErrBackoff atomic.Bool
+	var measuredKbps atomic.Int64
+	var effQuality atomic.Int32
+	effQuality.Store(int32(cfg.Quality))
 
 	wg.Add(1)
 	go func() {
@@ -409,6 +437,8 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 		var lastSentFrameID uint64
 		var lastDeliveredGen uint64
 		var frameTimes []time.Time
+		var byteSamples []byteSample
+		var rollingBytes int
 
 		for ch := range inflight {
 			var res frameJobResult
@@ -423,6 +453,7 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 
 			cfgMu.Lock()
 			curGen := cfgGen
+			curCfg := cfg
 			if resetErrNotice {
 				lastErrSent = ""
 				resetErrNotice = false
@@ -479,6 +510,10 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			if !res.resp.Unchanged {
 				consecutiveUnchanged.Store(0)
 				frameTimes = append(frameTimes, now)
+				if len(res.data) > 0 {
+					byteSamples = append(byteSamples, byteSample{at: now, bytes: len(res.data)})
+					rollingBytes += len(res.data)
+				}
 			} else {
 				consecutiveUnchanged.Add(1)
 			}
@@ -492,6 +527,40 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			}
 			fps := float64(len(frameTimes)) / 2.0
 
+			bwCutoff := now.Add(-1 * time.Second)
+			bKeep := 0
+			for bKeep < len(byteSamples) && byteSamples[bKeep].at.Before(bwCutoff) {
+				rollingBytes -= byteSamples[bKeep].bytes
+				bKeep++
+			}
+			if bKeep > 0 {
+				byteSamples = byteSamples[bKeep:]
+			}
+			if rollingBytes < 0 {
+				rollingBytes = 0
+			}
+			kbps := int64(rollingBytes) * 8 / 1000
+			measuredKbps.Store(kbps)
+
+			// Closed-loop bitrate quality adaptation when a target bitrate cap is configured.
+			if curCfg.MaxBitrateKbps > 0 && !res.resp.Unchanged {
+				target := int64(curCfg.MaxBitrateKbps)
+				q := int(effQuality.Load())
+				if kbps > target*115/100 && q > 35 {
+					q -= 6
+					if q < 35 {
+						q = 35
+					}
+					effQuality.Store(int32(q))
+				} else if kbps < target*75/100 && q < curCfg.Quality {
+					q += 3
+					if q > curCfg.Quality {
+						q = curCfg.Quality
+					}
+					effQuality.Store(int32(q))
+				}
+			}
+
 			meta := map[string]any{
 				"type":         "frame_meta",
 				"display_id":   res.resp.DisplayID,
@@ -500,6 +569,7 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 				"image_height": res.resp.ImageHeight,
 				"dpi_scale":    res.resp.DPIScale,
 				"bytes":        len(res.data),
+				"bitrate_kbps": kbps,
 				"rtt_ms":       res.elapsed.Milliseconds(),
 				"fps":          fps,
 				"unchanged":    res.resp.Unchanged,
@@ -517,6 +587,95 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 					return
 				}
 			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		wasEnabled := false
+		var lastAudioErr string
+		for ctx.Err() == nil {
+			cfgMu.Lock()
+			enabled := cfg.AudioEnabled
+			muteHost := cfg.MuteHost
+			cfgMu.Unlock()
+
+			if !enabled {
+				if wasEnabled {
+					wasEnabled = false
+					if ctrl.Connected() {
+						actx, acancel := context.WithTimeout(ctx, 2*time.Second)
+						_, _, _ = ctrl.AudioPull(actx, protocol.AudioPullReq{Enable: false, MuteHost: false})
+						acancel()
+					}
+					_ = sendJSON(map[string]any{
+						"type":       "audio_state",
+						"enabled":    false,
+						"host_muted": false,
+					})
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-audioWakeCh:
+				}
+				continue
+			}
+
+			if !ctrl.Connected() {
+				return
+			}
+			wasEnabled = true
+			actx, acancel := context.WithTimeout(ctx, 4*time.Second)
+			resp, pcm, aerr := ctrl.AudioPull(actx, protocol.AudioPullReq{
+				Enable:   true,
+				MuteHost: muteHost,
+				MaxBytes: 24 << 10,
+			})
+			acancel()
+			if aerr != nil {
+				if aerr.Error() != lastAudioErr {
+					lastAudioErr = aerr.Error()
+					_ = sendJSON(map[string]any{
+						"type":    "audio_error",
+						"message": aerr.Error(),
+					})
+				}
+				t := time.NewTimer(600 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return
+				case <-audioWakeCh:
+					t.Stop()
+				case <-t.C:
+				}
+				continue
+			}
+			lastAudioErr = ""
+			meta := map[string]any{
+				"type":        "audio_meta",
+				"sample_rate": resp.SampleRate,
+				"channels":    resp.Channels,
+				"bytes":       len(pcm),
+				"silent":      resp.Silent || len(pcm) == 0,
+				"host_muted":  resp.HostMuted,
+				"mode":        resp.Mode,
+			}
+			if resp.Silent || len(pcm) == 0 {
+				_ = sendJSON(meta)
+				continue
+			}
+			if err := sendFrame(meta, pcm); err != nil {
+				cancel()
+				return
+			}
+		}
+		if wasEnabled && ctrl.Connected() {
+			actx, acancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _, _ = ctrl.AudioPull(actx, protocol.AudioPullReq{Enable: false, MuteHost: false})
+			acancel()
 		}
 	}()
 
@@ -568,11 +727,29 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			cfgMu.Unlock()
 
 			dc := cur.DrawCursor
+			q := cur.Quality
+			maxFrameBytes := 0
+			if cur.MaxBitrateKbps > 0 {
+				if eq := int(effQuality.Load()); eq >= 35 && eq <= cur.Quality {
+					q = eq
+				}
+				perFrame := (cur.MaxBitrateKbps * 1000 / 8) / max(1, cur.FPS)
+				if forceKF {
+					perFrame = perFrame * 5 / 2
+				}
+				if perFrame < 16<<10 {
+					perFrame = 16 << 10
+				} else if perFrame > 1400<<10 {
+					perFrame = 1400 << 10
+				}
+				maxFrameBytes = perFrame
+			}
 			req := protocol.ScreenCaptureReq{
 				DisplayID:     cur.DisplayID,
 				MaxWidth:      cur.MaxWidth,
 				Format:        "jpeg",
-				Quality:       cur.Quality,
+				Quality:       q,
+				MaxBytes:      maxFrameBytes,
 				DrawCursor:    &dc,
 				Stream:        true,
 				TileMode:      true,
@@ -603,6 +780,18 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			}(req, gen, resCh)
 
 			targetGap := time.Second / time.Duration(cur.FPS)
+			if cur.MaxBitrateKbps > 0 {
+				if curKbps := measuredKbps.Load(); curKbps > int64(cur.MaxBitrateKbps)*125/100 {
+					ratio := float64(curKbps) / float64(cur.MaxBitrateKbps)
+					if ratio > 3.0 {
+						ratio = 3.0
+					}
+					paced := time.Duration(float64(targetGap) * ratio)
+					if paced > targetGap {
+						targetGap = paced
+					}
+				}
+			}
 			idle := consecutiveUnchanged.Load()
 			if idle > 0 {
 				idleGap := time.Duration(min(int(idle)*45+60, 180)) * time.Millisecond
@@ -642,15 +831,40 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			if msg.FPS != nil {
 				cfg.FPS = *msg.FPS
 			}
+			if msg.MaxBitrateKbps != nil {
+				cfg.MaxBitrateKbps = *msg.MaxBitrateKbps
+			}
 			if msg.DrawCursor != nil {
 				cfg.DrawCursor = *msg.DrawCursor
 			}
+			videoChanged := msg.DisplayID != nil || msg.MaxWidth != nil || msg.Quality != nil || msg.FPS != nil || msg.MaxBitrateKbps != nil || msg.DrawCursor != nil
+			audioChanged := false
+			if msg.AudioEnabled != nil {
+				if cfg.AudioEnabled != *msg.AudioEnabled {
+					audioChanged = true
+				}
+				cfg.AudioEnabled = *msg.AudioEnabled
+			}
+			if msg.MuteHost != nil {
+				if cfg.MuteHost != *msg.MuteHost {
+					audioChanged = true
+				}
+				cfg.MuteHost = *msg.MuteHost
+			}
 			cfg = NormalizeDesktopStreamConfig(cfg)
-			cfgGen++
-			needKeyframe = true
+			if videoChanged {
+				effQuality.Store(int32(cfg.Quality))
+				cfgGen++
+				needKeyframe = true
+			}
 			cfgMu.Unlock()
-			consecutiveUnchanged.Store(0)
-			signalWake()
+			if videoChanged {
+				consecutiveUnchanged.Store(0)
+				signalWake()
+			}
+			if audioChanged {
+				signalAudioWake()
+			}
 
 		case "force_frame":
 			cfgMu.Lock()

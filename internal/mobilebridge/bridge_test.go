@@ -101,7 +101,16 @@ func TestUniqueLocalPathAndRemoteJoin(t *testing.T) {
 	}
 
 	// Ensure invalid connect body returns 400.
-	b := New(Config{})
+	b := New(Config{TempDir: dir})
+	tf, err := b.createTempUploadFile()
+	if err != nil {
+		t.Fatalf("createTempUploadFile failed: %v", err)
+	}
+	if filepath.Dir(tf.Name()) != dir {
+		t.Fatalf("expected temp upload file inside %q, got %q", dir, tf.Name())
+	}
+	_ = tf.Close()
+	_ = os.Remove(tf.Name())
 	srv := httptest.NewServer(b.Handler())
 	defer srv.Close()
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/connect", bytes.NewBufferString(`{"id":"123"}`))

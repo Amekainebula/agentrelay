@@ -51,12 +51,14 @@ type deviceSession struct {
 	conn           *wsutil.Conn
 	done           chan struct{}
 
-	mu         sync.Mutex
-	codeHash   string
-	failed     int
-	lockedTill time.Time
-	ctrl       *controllerSession
-	pending    chan protocol.PairDecisionPayload
+	mu          sync.Mutex
+	codeHash    string
+	trustedKeys map[string]protocol.TrustedKeyEntry // keyID -> trusted key entry
+	bindTokens  map[string]protocol.BindTokenAuth
+	failed      int
+	lockedTill  time.Time
+	ctrl        *controllerSession
+	pending     chan protocol.PairDecisionPayload
 }
 
 type controllerSession struct {
@@ -251,13 +253,38 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 				_ = sendErr(conn, msg.ID, "invalid code hash")
 				continue
 			}
+			newHash := strings.ToLower(p.CodeHash)
+			tkeys := make(map[string]protocol.TrustedKeyEntry, len(p.TrustedKeys))
+			for _, tk := range p.TrustedKeys {
+				kid := strings.ToLower(strings.TrimSpace(tk.KeyID))
+				pub := strings.ToLower(strings.TrimSpace(tk.PubKeyHex))
+				if derived, derr := protocol.KeyIDFromPubKeyHex(pub); derr == nil && derived == kid {
+					tkeys[kid] = protocol.TrustedKeyEntry{
+						KeyID:          kid,
+						PubKeyHex:      pub,
+						RequireConfirm: tk.RequireConfirm,
+					}
+				}
+			}
+			nowUnix := time.Now().Unix()
+			btoks := make(map[string]protocol.BindTokenAuth, len(p.BindTokens))
+			for _, bt := range p.BindTokens {
+				if bt.BindID != "" && len(bt.TokenHash) == 64 && bt.ExpiresUnix > nowUnix && len(btoks) < 10 {
+					bt.TokenHash = strings.ToLower(bt.TokenHash)
+					btoks[bt.BindID] = bt
+				}
+			}
 			dev.mu.Lock()
-			dev.codeHash = strings.ToLower(p.CodeHash)
-			dev.failed = 0
-			dev.lockedTill = time.Time{}
+			if dev.codeHash != newHash {
+				dev.codeHash = newHash
+				dev.failed = 0
+				dev.lockedTill = time.Time{}
+			}
+			dev.trustedKeys = tkeys
+			dev.bindTokens = btoks
 			dev.mu.Unlock()
 			_ = conn.WriteJSON(protocol.Envelope{Type: protocol.TypeAuthUpdated, ID: msg.ID})
-			s.log.Printf("[agent] auth updated id=%s", deviceID)
+			s.log.Printf("[agent] auth updated id=%s trusted=%d bind=%d", deviceID, len(tkeys), len(btoks))
 
 		case protocol.TypeKick:
 			s.kickController(dev, "disconnected by target user")
@@ -361,6 +388,14 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	authMode := strings.ToLower(strings.TrimSpace(initPayload.AuthMode))
+	if authMode != protocol.AuthModeCode && authMode != protocol.AuthModeTrusted && authMode != protocol.AuthModeBind {
+		_ = sendErr(conn, "", "unsupported auth mode")
+		return
+	}
+	reqKeyID := strings.ToLower(strings.TrimSpace(initPayload.KeyID))
+	reqPubHex := strings.ToLower(strings.TrimSpace(initPayload.PubKeyHex))
+
 	dev.mu.Lock()
 	if !dev.lockedTill.IsZero() && time.Now().Before(dev.lockedTill) {
 		rem := int(time.Until(dev.lockedTill).Seconds()) + 1
@@ -378,6 +413,37 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		_ = sendErr(conn, "", "target device already has an active controller session")
 		return
 	}
+	var trustedEntry protocol.TrustedKeyEntry
+	if authMode == protocol.AuthModeTrusted {
+		var ok bool
+		trustedEntry, ok = dev.trustedKeys[reqKeyID]
+		if !ok || trustedEntry.PubKeyHex == "" {
+			dev.mu.Unlock()
+			_ = sendErr(conn, "", "device is not in target whitelist or has been revoked")
+			s.log.Printf("[pair] untrusted key id=%s ip=%s key=%s", deviceID, ip, reqKeyID)
+			return
+		}
+	} else if authMode == protocol.AuthModeBind {
+		derived, derr := protocol.KeyIDFromPubKeyHex(reqPubHex)
+		if derr != nil || derived != reqKeyID {
+			dev.mu.Unlock()
+			_ = sendErr(conn, "", "invalid controller identity key for binding")
+			return
+		}
+		hasValidBind := false
+		nowUnix := time.Now().Unix()
+		for _, bt := range dev.bindTokens {
+			if bt.ExpiresUnix > nowUnix {
+				hasValidBind = true
+				break
+			}
+		}
+		if !hasValidBind {
+			dev.mu.Unlock()
+			_ = sendErr(conn, "", "binding token expired or already used")
+			return
+		}
+	}
 	dev.mu.Unlock()
 
 	// Step 2: challenge nonce
@@ -386,9 +452,16 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		_ = sendErr(conn, "", "internal error generating challenge")
 		return
 	}
-	chPayload, _ := protocol.MarshalPayload(protocol.PairChallengePayload{RequireConfirm: dev.requireConfirm,
-		DeviceID: deviceID,
-		Nonce:    nonce,
+	// Whitelisted devices bypass host confirmation by default (RequireConfirm=false).
+	needConfirm := dev.requireConfirm && authMode == protocol.AuthModeCode
+	if authMode == protocol.AuthModeTrusted {
+		needConfirm = trustedEntry.RequireConfirm
+	}
+	chPayload, _ := protocol.MarshalPayload(protocol.PairChallengePayload{
+		RequireConfirm: needConfirm,
+		DeviceID:       deviceID,
+		Nonce:          nonce,
+		AuthMode:       authMode,
 	})
 	if err := conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypePairChallenge,
@@ -397,7 +470,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Step 3: verify HMAC proof
+	// Step 3: verify proof (code HMAC, Ed25519 trusted challenge, or single-use bind token + Ed25519)
 	var authEnv protocol.Envelope
 	if err := conn.ReadJSON(&authEnv); err != nil {
 		return
@@ -412,13 +485,57 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var matchedBindID string
+	var verifiedKeyID, verifiedPubHex, verifiedPeerSig string
+
 	dev.mu.Lock()
 	if !dev.lockedTill.IsZero() && time.Now().Before(dev.lockedTill) {
 		dev.mu.Unlock()
 		_ = sendErr(conn, "", "device temporarily locked due to failed attempts")
 		return
 	}
-	valid := protocol.VerifyAuthProof(dev.codeHash, nonce, authPayload.Proof)
+	valid := false
+	switch authMode {
+	case protocol.AuthModeTrusted:
+		curEntry, ok := dev.trustedKeys[reqKeyID]
+		if ok && curEntry.PubKeyHex != "" && protocol.VerifyTrustChallenge(curEntry.PubKeyHex, protocol.TrustDomainAuth, deviceID, nonce, authPayload.Proof) {
+			valid = true
+			verifiedKeyID = reqKeyID
+			verifiedPubHex = curEntry.PubKeyHex
+			verifiedPeerSig = strings.ToLower(strings.TrimSpace(authPayload.Proof))
+		}
+	case protocol.AuthModeBind:
+		nowUnix := time.Now().Unix()
+		for bid, bt := range dev.bindTokens {
+			if bt.ExpiresUnix <= nowUnix {
+				delete(dev.bindTokens, bid)
+				continue
+			}
+			if protocol.VerifyAuthProof(bt.TokenHash, nonce, authPayload.Proof) &&
+				protocol.VerifyTrustChallenge(reqPubHex, protocol.TrustDomainBind, deviceID, nonce, authPayload.PeerSig) {
+				valid = true
+				matchedBindID = bid
+				verifiedKeyID = reqKeyID
+				verifiedPubHex = reqPubHex
+				verifiedPeerSig = strings.ToLower(strings.TrimSpace(authPayload.PeerSig))
+				// Consume single-use bind token atomically.
+				delete(dev.bindTokens, bid)
+				break
+			}
+		}
+	default:
+		if protocol.VerifyAuthProof(dev.codeHash, nonce, authPayload.Proof) {
+			valid = true
+			if reqPubHex != "" && authPayload.PeerSig != "" {
+				if derived, derr := protocol.KeyIDFromPubKeyHex(reqPubHex); derr == nil &&
+					protocol.VerifyTrustChallenge(reqPubHex, protocol.TrustDomainPeer, deviceID, nonce, authPayload.PeerSig) {
+					verifiedKeyID = derived
+					verifiedPubHex = reqPubHex
+					verifiedPeerSig = strings.ToLower(strings.TrimSpace(authPayload.PeerSig))
+				}
+			}
+		}
+	}
 	if !valid {
 		dev.failed++
 		attempts := dev.failed
@@ -439,11 +556,15 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 			Payload: failPayload,
 		})
 		if locked {
-			_ = sendErr(conn, "", "invalid access code; device locked for 60s")
+			_ = sendErr(conn, "", "authentication failed; device locked for 60s")
+		} else if authMode == protocol.AuthModeBind {
+			_ = sendErr(conn, "", "invalid or expired binding code")
+		} else if authMode == protocol.AuthModeTrusted {
+			_ = sendErr(conn, "", "trusted device signature verification failed")
 		} else {
 			_ = sendErr(conn, "", "invalid access code")
 		}
-		s.log.Printf("[pair] failed id=%s ip=%s attempts=%d locked=%v", deviceID, ip, attempts, locked)
+		s.log.Printf("[pair] failed id=%s mode=%q ip=%s attempts=%d locked=%v", deviceID, authMode, ip, attempts, locked)
 		return
 	}
 	dev.failed = 0
@@ -459,7 +580,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var decisionCh chan protocol.PairDecisionPayload
-	if dev.requireConfirm {
+	if needConfirm {
 		decisionCh = make(chan protocol.PairDecisionPayload, 1)
 		dev.pending = decisionCh
 	}
@@ -544,6 +665,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		OS:           dev.os,
 		Arch:         dev.arch,
 		BinaryFrames: true,
+		AuthMode:     authMode,
 	})
 	if err := conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypePairOK,
@@ -555,12 +677,18 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 	pairedPayload, _ := protocol.MarshalPayload(protocol.PairedPayload{
 		ClientName: clientName,
 		RemoteAddr: ip,
+		AuthMode:   authMode,
+		KeyID:      verifiedKeyID,
+		PubKeyHex:  verifiedPubHex,
+		Nonce:      nonce,
+		PeerSig:    verifiedPeerSig,
+		BindID:     matchedBindID,
 	})
 	_ = dev.conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypePaired,
 		Payload: pairedPayload,
 	})
-	s.log.Printf("[pair] connected id=%s ip=%s client=%s", deviceID, ip, clientName)
+	s.log.Printf("[pair] connected id=%s mode=%q ip=%s client=%s key=%s", deviceID, authMode, ip, clientName, verifiedKeyID)
 
 	// Step 5: forward requests/cancels/binary frames to agent
 	for {

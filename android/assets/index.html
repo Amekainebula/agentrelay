@@ -151,26 +151,70 @@
 </section>
 <section id="remote" class="hidden">
   <h1>远程控制</h1>
-  <div id="rmPairCard" class="card">
-    <div class="line" style="margin-bottom:10px">
-      <b class="grow" style="font-size:15px">连接目标设备</b>
-      <button class="mini-act primary" onclick="rmPastePairing()">粘贴配对信息</button>
+  <div id="rmPairSection" style="display:flex;flex-direction:column;gap:12px">
+    <div id="rmTrustedHostsWrap" class="hidden">
+      <div class="line" style="margin-bottom:6px">
+        <h2 style="font-size:16px">免密直连设备</h2>
+        <span class="end" style="font-size:12px">白名单一键连接</span>
+      </div>
+      <div id="rmTrustedHostsList" class="card" style="padding:2px 12px"></div>
     </div>
-    <div class="field">
-      <label>目标识别码（9 位数字）</label>
-      <input id="rmID" type="text" inputmode="numeric" placeholder="例如 482 917 305" />
+
+    <div id="rmPairCard" class="card rm-pair-card">
+      <div class="line" style="margin-bottom:12px">
+        <b class="grow" style="font-size:15.5px">连接目标设备</b>
+        <div style="display:flex;gap:6px;flex:none">
+          <button class="mini-act" onclick="rmPasteBindCode()">粘贴绑定码</button>
+          <button class="mini-act primary" onclick="rmPastePairing()">粘贴配对信息</button>
+        </div>
+      </div>
+
+      <div class="rm-pair-block">
+        <div class="rm-pair-label">
+          <span>目标识别码</span>
+          <button class="rm-pair-icon" data-icon="paste" title="粘贴识别码" onclick="rmPasteInto('id')"></button>
+        </div>
+        <div class="rm-seg-group">
+          <input id="rmIdSeg0" class="rm-seg-input" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="000" data-idx="0" oninput="rmOnSegInput(event)" oncompositionend="rmOnSegInput(event)" onkeydown="rmOnSegKey(event)" onpaste="rmOnSegPaste(event)" onfocus="this.select()" />
+          <input id="rmIdSeg1" class="rm-seg-input" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="000" data-idx="1" oninput="rmOnSegInput(event)" oncompositionend="rmOnSegInput(event)" onkeydown="rmOnSegKey(event)" onpaste="rmOnSegPaste(event)" onfocus="this.select()" />
+          <input id="rmIdSeg2" class="rm-seg-input" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="000" data-idx="2" oninput="rmOnSegInput(event)" oncompositionend="rmOnSegInput(event)" onkeydown="rmOnSegKey(event)" onpaste="rmOnSegPaste(event)" onfocus="this.select()" />
+        </div>
+      </div>
+
+      <div class="rm-pair-block">
+        <div class="rm-pair-label">
+          <span>验证码</span>
+          <div class="rm-pair-label-acts">
+            <button id="rmCodeEye" class="rm-pair-icon" data-icon="eye" title="显示验证码" onclick="rmToggleCodeVisible()"></button>
+            <button class="rm-pair-icon" data-icon="paste" title="粘贴验证码" onclick="rmPasteInto('code')"></button>
+          </div>
+        </div>
+        <div class="rm-seg-group">
+          <input id="rmCodeSeg0" class="rm-seg-input rm-code-seg" type="password" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="XXXX" data-idx="3" oninput="rmOnSegInput(event)" oncompositionend="rmOnSegInput(event)" onkeydown="rmOnSegKey(event)" onpaste="rmOnSegPaste(event)" onfocus="this.select()" />
+          <span class="rm-seg-dash">-</span>
+          <input id="rmCodeSeg1" class="rm-seg-input rm-code-seg" type="password" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="XXXX" data-idx="4" oninput="rmOnSegInput(event)" oncompositionend="rmOnSegInput(event)" onkeydown="rmOnSegKey(event)" onpaste="rmOnSegPaste(event)" onfocus="this.select()" />
+        </div>
+      </div>
+
+      <div class="rm-relay-bar">
+        <span id="rmRelaySummary" class="rm-relay-summary">使用默认中继</span>
+        <button class="link" style="font-size:12.5px" onclick="mobile('rmRelayWrap').classList.toggle('hidden')">临时切换 ▾</button>
+      </div>
+      <div id="rmRelayWrap" class="hidden field" style="margin-top:6px">
+        <label>中继地址（留空使用设置页中继）</label>
+        <input id="rmServer" type="text" placeholder="wss://relay.example.com:9443" />
+      </div>
+      <button id="rmConnectBtn" class="btn btn-primary" style="margin-top:10px" onclick="rmConnect()">连接设备 →</button>
+      <div id="rmPairErr" class="err hidden"></div>
     </div>
-    <div class="field">
-      <label>验证码（8 位）</label>
-      <input id="rmCode" type="text" autocapitalize="characters" spellcheck="false" placeholder="例如 K7M9-P4X2" />
+
+    <div id="rmRecentWrap" class="hidden">
+      <div class="line" style="margin-bottom:6px">
+        <h2 style="font-size:16px">最近连接</h2>
+        <button class="link end" style="font-size:13px" onclick="rmClearRecent()">清除记录</button>
+      </div>
+      <div id="rmRecentList" class="card" style="padding:2px 12px"></div>
     </div>
-    <button class="link" style="font-size:12.5px;margin-bottom:8px" onclick="mobile('rmRelayWrap').classList.toggle('hidden')">临时切换中继地址 ▾</button>
-    <div id="rmRelayWrap" class="hidden field">
-      <label>中继地址（留空使用设置页中继）</label>
-      <input id="rmServer" type="text" placeholder="wss://relay.example.com:9443" />
-    </div>
-    <button id="rmConnectBtn" class="btn btn-primary" onclick="rmConnect()">连接设备</button>
-    <div id="rmPairErr" class="err hidden"></div>
   </div>
 
   <div id="rmConnected" class="hidden" style="display:flex;flex-direction:column;gap:12px">
@@ -183,67 +227,15 @@
         </div>
         <button class="mini-act" style="color:#b91c1c" onclick="rmDisconnect()">断开</button>
       </div>
-      <div class="segments rm-subtabs">
-        <button id="rmTabDesktop" class="active" onclick="rmSwitchSubTab('desktop')">远程桌面</button>
-        <button id="rmTabFiles" onclick="rmSwitchSubTab('files')">远程文件</button>
+      <div class="row" style="gap:8px">
+        <button id="rmEnterDesktopBtn" class="btn btn-primary" onclick="rmEnterDesktop()">
+          <i data-icon="desktop"></i>进入远程桌面
+        </button>
+        <button id="rmElevateBtn" class="btn outline hidden" style="flex:0 0 auto;width:auto;padding:0 14px" onclick="rmOpenElevModal()">申请提权</button>
       </div>
     </div>
 
-    <div id="rmDesktopPane">
-      <div id="rmStage" class="rm-stage">
-        <div id="rmBar" class="rm-bar">
-          <span class="rm-pill"><span id="rmDot" class="dot"></span><span id="rmStatus">准备中</span></span>
-          <span id="rmStats" class="rm-stats">-- FPS</span>
-          <select id="rmDisplay" class="rm-sel" onchange="rmApplyConfig()"><option value="0">主屏</option></select>
-          <select id="rmQuality" class="rm-sel" onchange="rmApplyConfig()">
-            <option value="smooth" selected>流畅</option>
-            <option value="balanced">均衡</option>
-            <option value="hd">高清</option>
-          </select>
-          <button id="rmTouchModeBtn" class="rm-btn active" onclick="rmToggleTouchMode()">触控板</button>
-          <button id="rmFsBtn" class="rm-btn" onclick="rmToggleFullscreen()">横屏</button>
-        </div>
-
-        <div id="rmViewport" class="rm-viewport">
-          <div id="rmCanvasWrap" class="rm-canvas-wrap">
-            <canvas id="rmCanvas" class="rm-canvas"></canvas>
-            <div id="rmCursor" class="rm-cursor hidden"></div>
-          </div>
-          <div id="rmOverlay" class="rm-overlay">
-            <b id="rmOvTitle">正在连接远程桌面…</b>
-            <small id="rmOvDesc">请确保目标电脑已开启「桌面画面与键鼠操控」</small>
-            <div class="rm-ov-acts">
-              <button class="rm-btn primary" onclick="rmRetryStream()">重试</button>
-              <button class="rm-btn" onclick="rmSwitchSubTab('files')">转到文件</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="rmShortcutsBar" class="rm-shortcuts hidden">
-          <button onclick="rmSendShortcut('win')">Win</button>
-          <button onclick="rmSendShortcut('alt+tab')">Alt+Tab</button>
-          <button onclick="rmSendShortcut('ctrl+c')">Ctrl+C</button>
-          <button onclick="rmSendShortcut('ctrl+v')">Ctrl+V</button>
-          <button onclick="rmSendShortcut('ctrl+a')">Ctrl+A</button>
-          <button onclick="rmSendShortcut('win+d')">显桌面</button>
-          <button onclick="rmSendShortcut('ctrl+shift+esc')">任务管理器</button>
-          <button onclick="rmSendShortcut('esc')">Esc</button>
-        </div>
-
-        <div id="rmDock" class="rm-dock">
-          <button class="rm-btn" onclick="rmOpenKeyboard()">键盘</button>
-          <button class="rm-btn" onclick="rmRightClick()">右键</button>
-          <button id="rmDragBtn" class="rm-btn" onclick="rmToggleDragLock()">拖拽</button>
-          <button class="rm-btn" onclick="rmToggleShortcuts()">快捷键</button>
-          <button id="rmCtrlBtn" class="rm-btn active" onclick="rmToggleControl()">控制</button>
-          <button id="rmZoomResetBtn" class="rm-btn hidden" onclick="rmResetZoom()">1×</button>
-          <button class="rm-btn" onclick="rmRefresh()">刷新</button>
-        </div>
-        <input id="rmKeyInput" class="rm-key-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
-      </div>
-    </div>
-
-    <div id="rmFilesPane" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+    <div id="rmFilesPane" style="display:flex;flex-direction:column;gap:10px">
       <div id="rmTxBox" class="hidden"></div>
       <div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px">
         <div class="line">
@@ -260,6 +252,178 @@
       </div>
       <div id="rmFileList" class="card" style="padding:2px 12px"></div>
     </div>
+  </div>
+
+  <!-- UU-style Unobstructed Fullscreen Remote Desktop Stage -->
+  <div id="rmStage" class="rm-stage hidden">
+    <div id="rmViewport" class="rm-viewport">
+      <div id="rmCanvasWrap" class="rm-canvas-wrap">
+        <canvas id="rmCanvas" class="rm-canvas"></canvas>
+        <div id="rmCursor" class="rm-cursor hidden"></div>
+      </div>
+      <div id="rmTapRing" class="rm-tap-ring hidden"></div>
+      <button id="rmZoomResetBtn" class="rm-zoom-pill hidden" onclick="rmResetZoom()">1×</button>
+
+      <div id="rmOverlay" class="rm-overlay">
+        <b id="rmOvTitle">正在连接远程桌面…</b>
+        <small id="rmOvDesc">请确保目标电脑已开启「桌面画面与键鼠操控」</small>
+        <div class="rm-ov-acts">
+          <button class="rm-btn primary" onclick="rmRetryStream()">重试</button>
+          <button class="rm-btn" onclick="rmExitToFiles()">远程文件</button>
+          <button class="rm-btn" onclick="rmExitDesktop()">退出画面</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Draggable Edge-Snapping Floating Control Ball -->
+    <button id="rmFab" class="rm-fab" type="button" aria-label="展开远程控制菜单">
+      <span id="rmFabDot" class="rm-fab-dot"></span>
+      <span class="rm-fab-ico" data-icon="sliders"></span>
+    </button>
+
+    <!-- Translucent Floating Control Drawer -->
+    <div id="rmDrawerBackdrop" class="rm-drawer-bg hidden" onclick="rmOnDrawerBackdropClick(event)">
+      <div id="rmDrawer" class="rm-drawer" role="dialog" aria-modal="true" aria-label="远程桌面控制面板">
+        <div class="rm-drawer-head">
+          <div class="rm-drawer-title">
+            <span id="rmDot" class="dot"></span>
+            <b id="rmDrawerPeer">远程桌面</b>
+            <span id="rmStatus" class="rm-drawer-state">准备中</span>
+          </div>
+          <span id="rmStats" class="rm-drawer-stats">-- FPS · -- ms</span>
+          <button class="rm-drawer-close" type="button" aria-label="关闭面板" onclick="rmCloseDrawer()">✕</button>
+        </div>
+
+        <div class="rm-drawer-body">
+          <div class="rm-drawer-col">
+            <div class="rm-action-grid">
+              <button id="rmTouchModeBtn" class="rm-tile active" onclick="rmToggleTouchMode()">
+                <span class="rm-tile-k">触控板</span>
+                <small id="rmTouchModeSub">滑动移光标</small>
+              </button>
+              <button id="rmOrientBtn" class="rm-tile active" onclick="rmToggleOrientation()">
+                <span class="rm-tile-k">横屏</span>
+                <small>切换方向</small>
+              </button>
+              <button class="rm-tile" onclick="rmOpenKeyboard()">
+                <span class="rm-tile-k">键盘</span>
+                <small>系统输入法</small>
+              </button>
+              <button class="rm-tile" onclick="rmRightClick(true)">
+                <span class="rm-tile-k">右键</span>
+                <small>光标处点击</small>
+              </button>
+              <button id="rmDragBtn" class="rm-tile" onclick="rmToggleDragLock()">
+                <span class="rm-tile-k">拖拽锁</span>
+                <small>按住左键</small>
+              </button>
+              <button id="rmCtrlBtn" class="rm-tile active" onclick="rmToggleControl()">
+                <span class="rm-tile-k">控制中</span>
+                <small>键鼠可用</small>
+              </button>
+              <button class="rm-tile" onclick="rmRefresh()">
+                <span class="rm-tile-k">刷新</span>
+                <small>重载画面</small>
+              </button>
+              <button class="rm-tile" onclick="rmResetZoom();rmCloseDrawer()">
+                <span class="rm-tile-k">1× 复位</span>
+                <small>恢复缩放</small>
+              </button>
+            </div>
+
+            <div class="rm-sec-label">组合快捷键</div>
+            <div class="rm-shortcuts">
+              <button onclick="rmSendShortcut('esc')">Esc</button>
+              <button onclick="rmSendShortcut('win')">Win</button>
+              <button onclick="rmSendShortcut('alt+tab')">Alt+Tab</button>
+              <button onclick="rmSendShortcut('ctrl+c')">Ctrl+C</button>
+              <button onclick="rmSendShortcut('ctrl+v')">Ctrl+V</button>
+              <button onclick="rmSendShortcut('ctrl+a')">Ctrl+A</button>
+              <button onclick="rmSendShortcut('ctrl+z')">Ctrl+Z</button>
+              <button onclick="rmSendShortcut('win+d')">显桌面</button>
+              <button onclick="rmSendShortcut('ctrl+shift+esc')">任务管理器</button>
+              <button onclick="rmSendShortcut('alt+f4')">Alt+F4</button>
+              <button onclick="rmSendShortcut('delete')">Del</button>
+              <button onclick="rmSendShortcut('enter')">Enter</button>
+            </div>
+            <div class="rm-gesture-tip" id="rmGestureTip">触控板：单指移光标 · 轻点左键 · 轻点按住拖动 · 双指轻点右键 · 双指滑动滚轮 · 捏合缩放</div>
+          </div>
+
+          <div class="rm-drawer-col">
+            <div class="rm-sec-label">画面 · 帧率 · 码率</div>
+            <div class="rm-stream-box">
+              <div class="rm-stream-row">
+                <span>显示器</span>
+                <select id="rmDisplay" class="rm-sel" onchange="rmApplyConfig()"><option value="0">主屏</option></select>
+              </div>
+              <div class="rm-stream-row">
+                <span>画质档位</span>
+                <div class="rm-chip-group" id="rmPresetChips">
+                  <button data-preset="smooth" onclick="rmSelectPreset('smooth')">流畅</button>
+                  <button data-preset="balanced" onclick="rmSelectPreset('balanced')">均衡</button>
+                  <button data-preset="hd" onclick="rmSelectPreset('hd')">高清</button>
+                  <button data-preset="custom" onclick="rmSelectPreset('custom')">自定义</button>
+                </div>
+              </div>
+              <div class="rm-slider-row">
+                <div class="rm-slider-head">
+                  <span>目标帧率</span>
+                  <b id="rmFpsVal">24 FPS</b>
+                </div>
+                <input id="rmFpsRange" type="range" min="5" max="60" step="1" value="24" oninput="rmOnSliderInput()" onchange="rmOnSliderCommit()" />
+                <div class="rm-quick-vals">
+                  <button onclick="rmQuickFps(15)">15</button>
+                  <button onclick="rmQuickFps(24)">24</button>
+                  <button onclick="rmQuickFps(30)">30</button>
+                  <button onclick="rmQuickFps(45)">45</button>
+                  <button onclick="rmQuickFps(60)">60</button>
+                </div>
+              </div>
+              <div class="rm-slider-row">
+                <div class="rm-slider-head">
+                  <span>码率上限</span>
+                  <b id="rmBitrateVal">自动</b>
+                </div>
+                <input id="rmBitrateRange" type="range" min="0" max="12000" step="500" value="0" oninput="rmOnSliderInput()" onchange="rmOnSliderCommit()" />
+                <div class="rm-quick-vals">
+                  <button onclick="rmQuickBitrate(0)">自动</button>
+                  <button onclick="rmQuickBitrate(1000)">1M</button>
+                  <button onclick="rmQuickBitrate(3000)">3M</button>
+                  <button onclick="rmQuickBitrate(6000)">6M</button>
+                  <button onclick="rmQuickBitrate(12000)">12M</button>
+                </div>
+              </div>
+              <div class="rm-stream-row">
+                <span>画面宽度</span>
+                <div class="rm-chip-group" id="rmWidthChips">
+                  <button data-w="800" onclick="rmSelectWidth(800)">800</button>
+                  <button data-w="1280" onclick="rmSelectWidth(1280)">1280</button>
+                  <button data-w="1600" onclick="rmSelectWidth(1600)">1600</button>
+                  <button data-w="1920" onclick="rmSelectWidth(1920)">1920</button>
+                  <button data-w="2560" onclick="rmSelectWidth(2560)">原画</button>
+                </div>
+              </div>
+              <div class="rm-stream-row rm-audio-row">
+                <span>电脑声音</span>
+                <div class="rm-chip-group">
+                  <button id="rmAudioBtn" onclick="rmToggleAudio()">声音：关</button>
+                  <button id="rmMuteHostBtn" onclick="rmToggleMuteHost()">静音电脑：关</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="rm-drawer-foot">
+          <button id="rmDrawerElevBtn" class="rm-btn primary hidden" onclick="rmCloseDrawer();rmOpenElevModal()">申请提权</button>
+          <button class="rm-btn" onclick="rmExitToFiles()">远程文件</button>
+          <button class="rm-btn" onclick="rmExitDesktop()">退出桌面</button>
+          <button class="rm-btn danger" onclick="rmDisconnect()">断开连接</button>
+        </div>
+      </div>
+    </div>
+
+    <input id="rmKeyInput" class="rm-key-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
   </div>
 </section>
 <section id="tx" class="hidden"><h1>传输</h1>
@@ -355,6 +519,51 @@
 <p>仅允许你认识的设备连接。</p>
 <div class="row"><button class="btn" onclick="handleConfirm(false)">拒绝</button><button class="btn btn-primary" id="accept" onclick="handleConfirm(true)">允许本次连接</button></div>
 </div></div>
+  <div id="rmElevModal" class="modal-bg hidden" onclick="if(event.target===this) rmCloseElevModal()">
+    <div class="modal-card rm-del-card">
+      <div class="modal-head">申请单次会话提权</div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
+        <div class="rm-del-label">需电脑端弹窗同意；仅本次连接全程有效，断开后自动恢复白名单默认权限。</div>
+        <label class="toggle"><input id="rmElUnlockWrite" type="checkbox" checked /> 解锁文件写入与删除（解除只读）</label>
+        <label class="toggle"><input id="rmElDesktopCtrl" type="checkbox" checked /> 开启远程桌面操控（画面 + 键鼠）</label>
+        <label class="toggle"><input id="rmElAllowExec" type="checkbox" /> 开启系统命令执行</label>
+        <div class="field" style="margin:2px 0 0">
+          <label>申请说明（可选）</label>
+          <input id="rmElReason" type="text" placeholder="例如：需要临时操作电脑" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" onclick="rmCloseElevModal()">取消</button>
+        <button id="rmBtnElevSubmit" type="button" class="btn btn-primary" onclick="rmSubmitElevation()">发送提权申请</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="rmDelModal" class="modal-bg hidden" onclick="if(event.target===this) rmCloseDelModal()">
+    <div class="modal-card rm-del-card">
+      <div class="modal-head rm-del-head">
+        <span id="rmDelTitle">确认删除</span>
+      </div>
+      <div class="modal-body">
+        <div id="rmDelTypeLabel" class="rm-del-label">目标路径：</div>
+        <div id="rmDelPathBox" class="rm-del-path"></div>
+        <div id="rmDelWarnBox" class="rm-del-warn safe"></div>
+        <label id="rmDelPermRow" class="toggle rm-del-perm">
+          <input id="rmDelPermanent" type="checkbox" onchange="rmUpdateDelModalUI()" />
+          <span>永久删除（跳过回收站，不可恢复）</span>
+        </label>
+        <div id="rmDelConfirmWrap" class="rm-del-confirm hidden">
+          <label>请输入 <code id="rmDelExpectedName"></code> <button type="button" class="mini-act" onclick="rmCopyDelExpectedName()">复制</button> 以确认操作：</label>
+          <input id="rmDelConfirmInput" type="text" autocomplete="off" spellcheck="false" placeholder="输入或粘贴上方完整名称" oninput="rmUpdateDelModalUI()" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="rmBtnDelCancel" type="button" class="btn" onclick="rmCloseDelModal()">取消</button>
+        <button id="rmBtnDelSubmit" type="button" class="btn btn-danger" onclick="rmConfirmDelete()" disabled>确认移入回收站</button>
+      </div>
+    </div>
+  </div>
+
   <div id="appDialogModal" class="modal-bg hidden" onclick="if(event.target===this) closeAppConfirm(false)">
     <div class="modal-card">
       <div id="appDialogTitle" class="modal-head">确认操作</div>

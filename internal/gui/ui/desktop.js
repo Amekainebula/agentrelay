@@ -140,6 +140,7 @@ function syncDesktop(){
  syncDownloadButton()
  syncThemedSelects()
  if(typeof rdSyncConnection==='function')rdSyncConnection()
+ if(typeof renderWhitelistUI==='function')renderWhitelistUI()
  ui('localUp').disabled=localStack.length<2
  ui('targetName').title=c.target?.device_id||''
  ui('targetGlyph').innerHTML=glyph(c.target?.os==='android'?'phone':'devices')
@@ -817,11 +818,19 @@ window.addEventListener('resize', () => closeThemedSelect(false))
 window.addEventListener('scroll', e => { if (activeSelect && !selectMenuEl.contains(e.target)) closeThemedSelect(false) }, true)
 
 // ---- Human Remote Desktop (Sunlogin-style interactive viewport) ----
+const RD_STREAM_KEY = 'ar_desktop_stream_v1'
 const rdPresets = {
-  smooth:   { max_width: 960,  quality: 55, fps: 20 },
-  balanced: { max_width: 1280, quality: 70, fps: 24 },
-  hd:       { max_width: 1920, quality: 82, fps: 30 }
+  smooth:   { max_width: 960,  quality: 55, fps: 20, max_bitrate_kbps: 2000 },
+  balanced: { max_width: 1280, quality: 70, fps: 24, max_bitrate_kbps: 4500 },
+  hd:       { max_width: 1920, quality: 82, fps: 30, max_bitrate_kbps: 10000 }
 }
+let rdStreamCfg = (function loadDesktopStreamCfg(){
+  try {
+    const s = JSON.parse(localStorage.getItem(RD_STREAM_KEY) || 'null')
+    if (s && typeof s === 'object') return Object.assign({ preset: 'balanced', max_width: 1280, quality: 70, fps: 24, max_bitrate_kbps: 0, audio_enabled: false, mute_host: false }, s)
+  } catch {}
+  return { preset: 'balanced', max_width: 1280, quality: 70, fps: 24, max_bitrate_kbps: 0, audio_enabled: false, mute_host: false }
+})()
 const rdCodeMap = {
   Backspace:'backspace', Tab:'tab', Enter:'enter', NumpadEnter:'enter',
   Escape:'esc', Space:'space',
@@ -849,6 +858,11 @@ let rdManualStopped = false
 let rdControlMode = true
 let rdScaleMode = 'fit' // 'fit' | 'actual'
 let rdPendingMeta = null
+let rdPendingAudioMeta = null
+let rdPendingBinKind = ''
+let rdAudioCtx = null
+let rdAudioNextTime = 0
+let rdHostMutedLive = false
 let rdDecoding = false
 let rdDrawQueue = []
 let rdNeedKeyframe = false
@@ -948,15 +962,165 @@ function rdReleaseHeldInputs(){
   }
 }
 
+function rdSaveStreamCfg(){
+  try { localStorage.setItem(RD_STREAM_KEY, JSON.stringify(rdStreamCfg)) } catch {}
+}
+
+function rdSyncStreamMenuUI(){
+  const sel = ui('rdQuality')
+  if (sel && sel.value !== (rdStreamCfg.preset || 'balanced')) {
+    sel.value = rdStreamCfg.preset || 'balanced'
+    syncThemedSelect(sel)
+  }
+  const fi = ui('rdFpsInput'), bi = ui('rdBitrateInput')
+  if (fi) fi.value = String(rdStreamCfg.fps || 24)
+  if (bi) bi.value = String(rdStreamCfg.max_bitrate_kbps || 0)
+  const fl = ui('rdFpsLabel'), bl = ui('rdBitrateLabel'), wl = ui('rdWidthLabel')
+  if (fl) fl.textContent = `${rdStreamCfg.fps || 24} FPS`
+  const kbps = rdStreamCfg.max_bitrate_kbps || 0
+  if (bl) bl.textContent = kbps > 0 ? `${(kbps / 1000).toFixed(kbps % 1000 === 0 ? 0 : 1)} Mbps` : '自动'
+  if (wl) wl.textContent = rdStreamCfg.max_width >= 2560 ? '原画' : `${rdStreamCfg.max_width || 1280}px`
+  for (const b of document.querySelectorAll('#rdWidthChips button')) {
+    b.classList.toggle('active', Number(b.dataset.w) === Number(rdStreamCfg.max_width))
+  }
+  rdSyncAudioUI()
+}
+
+function rdSyncAudioUI(){
+  const ab = ui('rdAudioBtn'), mb = ui('rdMuteHostBtn'), al = ui('rdAudioLabel')
+  if (ab) {
+    ab.classList.toggle('active', !!rdStreamCfg.audio_enabled)
+    ab.textContent = rdStreamCfg.audio_enabled ? '声音：开' : '声音：关'
+  }
+  if (mb) {
+    mb.classList.toggle('active', !!rdStreamCfg.mute_host)
+    mb.textContent = rdStreamCfg.mute_host ? (rdHostMutedLive ? '静音对方：已屏蔽' : '静音对方：开') : '静音对方：关'
+  }
+  if (al) al.textContent = rdStreamCfg.audio_enabled ? (rdHostMutedLive ? '传输中 · 对方已静音' : '传输中') : '已关闭'
+}
+
+function rdAudioUnlock(){
+  const AC = window.AudioContext || window.webkitAudioContext
+  if (!AC) return null
+  if (!rdAudioCtx) {
+    try { rdAudioCtx = new AC() } catch { return null }
+  }
+  if (rdAudioCtx.state === 'suspended') {
+    try { rdAudioCtx.resume() } catch {}
+  }
+  return rdAudioCtx
+}
+
+function rdAudioStop(){
+  rdAudioNextTime = 0
+  rdHostMutedLive = false
+  if (rdAudioCtx) {
+    try { rdAudioCtx.close() } catch {}
+    rdAudioCtx = null
+  }
+  rdSyncAudioUI()
+}
+
+function rdAudioPlayPCM(buf, sampleRate, channels){
+  if (!rdStreamCfg.audio_enabled || !buf || !buf.byteLength) return
+  const ctx = rdAudioUnlock()
+  if (!ctx) return
+  const ch = Math.max(1, channels || 2)
+  const sr = Math.max(8000, sampleRate || 24000)
+  const frames = Math.floor(buf.byteLength / (ch * 2))
+  if (frames <= 0) return
+  const view = new DataView(buf)
+  const audioBuf = ctx.createBuffer(ch, frames, sr)
+  for (let c = 0; c < ch; c++) {
+    const out = audioBuf.getChannelData(c)
+    for (let i = 0; i < frames; i++) {
+      out[i] = view.getInt16((i * ch + c) * 2, true) / 32768
+    }
+  }
+  const now = ctx.currentTime
+  if (rdAudioNextTime < now || rdAudioNextTime - now > 0.24) {
+    rdAudioNextTime = now + 0.055
+  }
+  const src = ctx.createBufferSource()
+  src.buffer = audioBuf
+  src.connect(ctx.destination)
+  src.start(rdAudioNextTime)
+  rdAudioNextTime += audioBuf.duration
+}
+
+function rdToggleAudio(){
+  rdStreamCfg.audio_enabled = !rdStreamCfg.audio_enabled
+  if (rdStreamCfg.audio_enabled) rdAudioUnlock()
+  else rdAudioStop()
+  rdSaveStreamCfg()
+  rdSyncAudioUI()
+  rdSend({ type: 'config', audio_enabled: !!rdStreamCfg.audio_enabled, mute_host: !!rdStreamCfg.mute_host })
+}
+
+function rdToggleMuteHost(){
+  rdStreamCfg.mute_host = !rdStreamCfg.mute_host
+  rdSaveStreamCfg()
+  rdSyncAudioUI()
+  rdSend({ type: 'config', audio_enabled: !!rdStreamCfg.audio_enabled, mute_host: !!rdStreamCfg.mute_host })
+}
+
+function rdOnPresetChange(){
+  const val = ui('rdQuality')?.value || 'balanced'
+  if (rdPresets[val]) {
+    const p = rdPresets[val]
+    rdStreamCfg = Object.assign({}, rdStreamCfg, { preset: val, max_width: p.max_width, quality: p.quality, fps: p.fps, max_bitrate_kbps: p.max_bitrate_kbps })
+  } else {
+    rdStreamCfg.preset = 'custom'
+    ui('rdStreamMenu')?.classList.remove('hidden')
+  }
+  rdSaveStreamCfg()
+  rdSyncStreamMenuUI()
+  rdApplyConfig()
+}
+
+function rdToggleStreamMenu(e){
+  e.stopPropagation()
+  ui('rdKeysMenu')?.classList.add('hidden')
+  const menu = ui('rdStreamMenu')
+  if (menu) {
+    rdSyncStreamMenuUI()
+    menu.classList.toggle('hidden')
+  }
+}
+
+function rdOnCustomInput(){
+  rdStreamCfg.preset = 'custom'
+  rdStreamCfg.fps = parseInt(ui('rdFpsInput')?.value || '24', 10) || 24
+  rdStreamCfg.max_bitrate_kbps = parseInt(ui('rdBitrateInput')?.value || '0', 10) || 0
+  rdSyncStreamMenuUI()
+}
+
+function rdOnCustomCommit(){
+  rdOnCustomInput()
+  rdSaveStreamCfg()
+  rdApplyConfig()
+}
+
+function rdSelectWidth(w){
+  rdStreamCfg.preset = 'custom'
+  rdStreamCfg.max_width = w
+  rdStreamCfg.quality = w >= 1920 ? 82 : w >= 1280 ? 70 : 56
+  rdSaveStreamCfg()
+  rdSyncStreamMenuUI()
+  rdApplyConfig()
+}
+
 function rdApplyConfig(){
-  const preset = rdPresets[ui('rdQuality')?.value] || rdPresets.balanced
   const disp = parseInt(ui('rdDisplay')?.value ?? '0', 10)
   rdSend({
     type: 'config',
     display_id: Number.isNaN(disp) ? 0 : disp,
-    max_width: preset.max_width,
-    quality: preset.quality,
-    fps: preset.fps,
+    max_width: rdStreamCfg.max_width || 1280,
+    quality: rdStreamCfg.quality || 70,
+    fps: rdStreamCfg.fps || 24,
+    max_bitrate_kbps: rdStreamCfg.max_bitrate_kbps || 0,
+    audio_enabled: !!rdStreamCfg.audio_enabled,
+    mute_host: !!rdStreamCfg.mute_host,
     draw_cursor: true
   })
 }
@@ -1108,6 +1272,9 @@ function rdStartStream(manual){
   rdStreamToken++
   rdConnected = false
   rdPendingMeta = null
+  rdPendingAudioMeta = null
+  rdPendingBinKind = ''
+  if (rdStreamCfg.audio_enabled) rdAudioUnlock()
   rdDrawQueue = []
   rdNeedKeyframe = true
   rdSetStatus('warn', '连接画面中...')
@@ -1133,16 +1300,32 @@ function rdStartStream(manual){
         rdPopulateDisplays(msg.displays)
       } else if (msg.type === 'frame_meta') {
         rdPendingMeta = msg
+        rdPendingBinKind = msg.unchanged ? '' : 'frame'
         const stats = ui('rdStats')
         if (stats) {
           const fpsTxt = msg.unchanged ? '静止' : `${(msg.fps || 0).toFixed(1)} FPS`
-          const kbTxt = !msg.unchanged && msg.bytes ? ` · ${Math.max(1, Math.round(msg.bytes / 1024))} KB` : ''
+          const mbpsTxt = msg.bitrate_kbps ? ` · ${(msg.bitrate_kbps / 1000).toFixed(1)} Mbps` : ''
           const resTxt = msg.image_width && msg.image_height ? ` · ${msg.image_width}×${msg.image_height}` : ''
-          stats.textContent = `${fpsTxt} · ${msg.rtt_ms ?? '--'} ms${kbTxt}${resTxt}`
+          stats.textContent = `${fpsTxt} · ${msg.rtt_ms ?? '--'} ms${mbpsTxt}${resTxt}`
         }
         if (msg.unchanged && rdConnected) {
           rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
         }
+      } else if (msg.type === 'audio_meta') {
+        rdHostMutedLive = !!msg.host_muted
+        rdSyncAudioUI()
+        if (!msg.silent && msg.bytes > 0) {
+          rdPendingAudioMeta = msg
+          rdPendingBinKind = 'audio'
+        } else {
+          rdPendingAudioMeta = null
+          rdPendingBinKind = ''
+        }
+      } else if (msg.type === 'audio_state') {
+        rdHostMutedLive = !!msg.host_muted
+        rdSyncAudioUI()
+      } else if (msg.type === 'audio_error') {
+        toast(msg.message || '远程声音不可用', true)
       } else if (msg.type === 'error') {
         rdReleaseHeldInputs()
         rdConnected = false
@@ -1166,6 +1349,14 @@ function rdStartStream(manual){
         rdSyncControlsUI()
       }
     } else if (ev.data instanceof Blob) {
+      const kind = rdPendingBinKind
+      rdPendingBinKind = ''
+      if (kind === 'audio') {
+        const am = rdPendingAudioMeta
+        rdPendingAudioMeta = null
+        ev.data.arrayBuffer().then(ab => rdAudioPlayPCM(ab, am?.sample_rate, am?.channels)).catch(() => {})
+        return
+      }
       const meta = rdPendingMeta
       rdPendingMeta = null
       rdEnqueueFrame(ev.data, meta)
@@ -1180,6 +1371,7 @@ function rdStartStream(manual){
   ws.onclose = () => {
     if (rdWS !== ws) return
     rdReleaseHeldInputs()
+    rdAudioStop()
     rdStreamToken++
     rdWS = null
     rdConnected = false
@@ -1195,11 +1387,14 @@ function rdStartStream(manual){
 function rdStopStream(manual){
   if (manual) rdManualStopped = true
   rdReleaseHeldInputs()
+  rdAudioStop()
   rdStreamToken++
   const ws = rdWS
   rdWS = null
   rdConnected = false
   rdPendingMeta = null
+  rdPendingAudioMeta = null
+  rdPendingBinKind = ''
   rdDrawQueue = []
   rdNeedKeyframe = false
   if (ws) {
@@ -1234,6 +1429,8 @@ function rdOnEnterView(){
 function rdOnLeaveView(){
   const menu = ui('rdKeysMenu')
   if (menu) menu.classList.add('hidden')
+  const sm = ui('rdStreamMenu')
+  if (sm) sm.classList.add('hidden')
   if (document.fullscreenElement === ui('rdStage')) {
     document.exitFullscreen?.().catch(() => {})
   }
@@ -1319,6 +1516,8 @@ function rdToggleKeysMenu(e){
 function rdSendShortcut(combo){
   const menu = ui('rdKeysMenu')
   if (menu) menu.classList.add('hidden')
+  const sm = ui('rdStreamMenu')
+  if (sm) sm.classList.add('hidden')
   if (!rdControlMode) {
     toast('当前为「仅查看」模式，请先切换为「控制中」', true)
     return
@@ -1491,7 +1690,12 @@ function rdMouseButtonName(btn){
     const wrap = ui('rdKeysBtn')?.parentElement
     const menu = ui('rdKeysMenu')
     if (menu && wrap && !wrap.contains(e.target)) menu.classList.add('hidden')
+    const sWrap = ui('rdStreamBtn')?.parentElement
+    const sMenu = ui('rdStreamMenu')
+    if (sMenu && sWrap && !sWrap.contains(e.target)) sMenu.classList.add('hidden')
   })
+
+  rdSyncStreamMenuUI()
 
   document.addEventListener('fullscreenchange', () => {
     const fsBtn = ui('rdFsBtn')
@@ -1503,3 +1707,359 @@ function rdMouseButtonName(btn){
   window.addEventListener('blur', rdReleaseHeldInputs)
   document.addEventListener('visibilitychange', () => { if (document.hidden) rdReleaseHeldInputs() })
 })()
+
+// ---- Device Whitelist, One-Time Bind Invites & Session Elevation ----
+let wlModalCtx = { mode: 'bind', keyId: '' }
+let lastBindInvite = ''
+let quickTrustTimer = null
+let quickTrustLeft = 0
+
+function fmtPermBadges(p){
+  if (!p) return ''
+  const tags = []
+  if (p.require_confirm) tags.push('<span class="badge badge-warn">连接需确认</span>')
+  else tags.push('<span class="badge badge-ok">免确认直连</span>')
+  if (p.read_only) tags.push('<span class="badge badge-warn">只读</span>')
+  else if (p.allow_files) tags.push('<span class="badge badge-info">文件读写</span>')
+  if (p.allow_desktop) tags.push(p.desktop_view_only || p.read_only ? '<span class="badge badge-muted">桌面仅查看</span>' : '<span class="badge badge-ok">桌面操控</span>')
+  if (p.allow_exec && !p.read_only && !p.root_dir) tags.push('<span class="badge badge-err">命令执行</span>')
+  if (p.root_dir) tags.push(`<span class="badge badge-muted" title="${esc(p.root_dir)}">目录限制</span>`)
+  return tags.join(' ') || '<span class="badge badge-muted">无权限</span>'
+}
+
+function renderWhitelistUI(){
+  const a = state.agent || {}
+  const c = state.controller || {}
+
+  // Host home action buttons
+  ui('btnTrustCurrent')?.classList.toggle('hidden', !a.paired_can_trust)
+  ui('btnWlTrustCurrDev')?.classList.toggle('hidden', !a.paired_can_trust)
+  if (!a.paired_can_trust && ui('quickTrustModal') && !ui('quickTrustModal').classList.contains('hidden')) {
+    closeQuickTrustModal()
+  }
+  ui('btnRevokeElev')?.classList.toggle('hidden', !(a.paired && a.session_elevated))
+  ui('btnWlClearBind')?.classList.toggle('hidden', !(a.active_bind_count > 0))
+
+  // Host elevation approval banner
+  const eb = ui('elevateBanner')
+  if (eb) {
+    if (a.pending_elevation) {
+      const pe = a.pending_elevation
+      const req = pe.requested || {}
+      const parts = []
+      if (!req.read_only && req.allow_files) parts.push('文件读写')
+      if (req.allow_desktop) parts.push(req.desktop_view_only ? '查看桌面' : '远程桌面操控')
+      if (req.allow_exec) parts.push('执行系统命令')
+      const reason = pe.reason ? ` · 说明：${pe.reason}` : ''
+      ui('elevateText').textContent = `${pe.client_name} 申请提权：[${parts.join(' + ') || '扩展权限'}]${reason} (${pe.requested_at})`
+      eb.classList.remove('hidden')
+    } else {
+      eb.classList.add('hidden')
+    }
+  }
+
+  // Host whitelist list on Devices page
+  const rows = ui('whitelistRows')
+  if (rows) {
+    const peers = a.trusted_peers || []
+    if (!peers.length) {
+      rows.innerHTML = '<div class="vacant" style="padding:18px 8px">暂无白名单设备。生成一次性绑定码，或在设备连接后一键加入白名单。</div>'
+    } else {
+      rows.innerHTML = peers.map(p => {
+        const active = a.paired && a.paired_key_id === p.key_id
+        return `<div class="recent" style="grid-template-columns:auto 1fr auto auto">
+          <div class="device-icon">${glyph('shield')}</div>
+          <div>
+            <b>${esc(p.name || p.key_id)} ${active ? '<span class="badge badge-ok" style="margin-left:4px">当前在线</span>' : ''}</b>
+            <small>密钥 ${esc(p.key_id)}${p.last_seen_at ? ' · 最近连接 ' + esc(p.last_seen_at) : ''}</small>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px">${fmtPermBadges(p.permissions)}</div>
+          </div>
+          <button class="btn btn-sm" onclick="openWhitelistModal('edit',${jq(p.key_id)})">改权限</button>
+          <button class="btn btn-sm btn-danger" onclick="removeWhitelistPeer(${jq(p.key_id)},${jq(p.name || p.key_id)})">移除</button>
+        </div>`
+      }).join('')
+    }
+  }
+
+  // Controller saved trusted hosts (1-tap passwordless direct connect)
+  const thWrap = ui('trustedHostsWrap'), thList = ui('trustedHostsList')
+  if (thWrap && thList) {
+    const hosts = state.trusted_hosts || []
+    thWrap.classList.toggle('hidden', !hosts.length)
+    if (hosts.length) {
+      thList.innerHTML = hosts.map((h, i) => {
+        const online = c.connected && String(c.target?.device_id).replace(/\D/g, '') === String(h.device_id).replace(/\D/g, '')
+        const fmtID = String(h.device_id).replace(/^(\d{3})(\d{3})(\d{3})$/, '$1 $2 $3')
+        return `<div class="recent" style="grid-template-columns:auto 1fr auto auto">
+          <div class="device-icon">${glyph(h.os === 'android' ? 'phone' : 'devices')}</div>
+          <div>
+            <b>${esc(h.hostname || fmtID)}</b>
+            <small>${h.os ? esc(h.os) + ' · ' : ''}${esc(fmtID)} · 免密直连</small>
+          </div>
+          <button class="btn btn-sm ${online ? '' : 'btn-primary'}" onclick="${online ? "goView('desktop')" : 'connectTrustedHost(' + i + ')'}" ${c.connected && !online ? 'disabled' : ''}>${online ? '进入桌面' : '直连'}</button>
+          <button class="btn btn-sm" onclick="removeSavedTrustedHost(${i})">忘掉</button>
+        </div>`
+      }).join('')
+    }
+  }
+
+  // Controller one-time elevation button
+  const elBtn = ui('btnCtrlElevate')
+  if (elBtn) {
+    const si = c.sys_info || {}
+    const canElev = !!(c.connected && (si.read_only || !si.allow_desktop || si.desktop_view_only || si.files_only))
+    elBtn.classList.toggle('hidden', !canElev)
+  }
+}
+
+function syncWlPermToggles(){
+  const ro = ui('wlReadOnly')?.checked
+  const ad = ui('wlAllowDesktop')?.checked
+  const root = (ui('wlRootDir')?.value || '').trim()
+  const dvo = ui('wlDesktopViewOnly')
+  const ae = ui('wlAllowExec')
+  if (dvo) {
+    dvo.disabled = !ad || ro
+    if (ro && ad) dvo.checked = true
+    if (!ad) dvo.checked = false
+  }
+  if (ae) {
+    ae.disabled = ro || !!root
+    if (ae.disabled) ae.checked = false
+  }
+}
+
+function openQuickTrustModal(){
+  const a = state.agent || {}
+  if (!a.paired_can_trust) {
+    toast('当前没有可加入白名单的已连接设备', true)
+    return
+  }
+  const peerLabel = (a.paired || '').replace(/\s*\([^)]*\)\s*$/, '') || '可信设备'
+  const kid = a.paired_key_id || '-'
+  ui('qtPeerMeta').textContent = `当前连接：${a.paired || peerLabel} · 设备密钥 ${kid}`
+  ui('qtName').value = peerLabel
+  if (quickTrustTimer) { clearInterval(quickTrustTimer); quickTrustTimer = null }
+  quickTrustLeft = 5
+  const btn = ui('btnQuickTrustSubmit')
+  btn.disabled = true
+  btn.textContent = `确认信任并赋予默认权限 (${quickTrustLeft}s)`
+  ui('quickTrustModal').classList.remove('hidden')
+  quickTrustTimer = setInterval(() => {
+    quickTrustLeft -= 1
+    if (quickTrustLeft <= 0) {
+      clearInterval(quickTrustTimer)
+      quickTrustTimer = null
+      btn.disabled = false
+      btn.textContent = '确认信任并赋予默认权限'
+    } else {
+      btn.textContent = `确认信任并赋予默认权限 (${quickTrustLeft}s)`
+    }
+  }, 1000)
+}
+
+function closeQuickTrustModal(){
+  if (quickTrustTimer) { clearInterval(quickTrustTimer); quickTrustTimer = null }
+  quickTrustLeft = 0
+  ui('quickTrustModal')?.classList.add('hidden')
+}
+
+async function submitQuickTrust(){
+  if (quickTrustLeft > 0) return
+  const btn = ui('btnQuickTrustSubmit')
+  const name = (ui('qtName')?.value || '').trim()
+  btn.disabled = true
+  btn.textContent = '正在加入白名单...'
+  try {
+    const res = await api('/api/agent/whitelist/trust-current', { method: 'POST', json: { name, use_default: true } })
+    closeQuickTrustModal()
+    if (res.state) render(res.state)
+    toast('已将当前设备加入白名单并赋予默认权限，下次可免确认直连')
+  } catch (e) {
+    btn.disabled = false
+    btn.textContent = '确认信任并赋予默认权限'
+    toast(e.message, true)
+  }
+}
+
+function openWhitelistModal(mode, keyId){
+  wlModalCtx = { mode, keyId: keyId || '' }
+  const a = state.agent || {}
+  const title = ui('wlModalTitle'), sub = ui('wlModalSubmit')
+  let name = '', perms = { allow_files: true, read_only: false, allow_desktop: true, desktop_view_only: false, allow_exec: false, require_confirm: false, root_dir: '' }
+  if (mode === 'bind') {
+    title.textContent = '生成一次性绑定码 · 预设权限'
+    sub.textContent = '生成绑定码'
+  } else if (mode === 'trust_current') {
+    title.textContent = '将当前设备加入白名单'
+    sub.textContent = '加入白名单'
+    name = (a.paired || '').replace(/\s*\([^)]*\)\s*$/, '')
+  } else if (mode === 'edit') {
+    title.textContent = '修改白名单设备权限'
+    sub.textContent = '保存权限'
+    const found = (a.trusted_peers || []).find(p => p.key_id === keyId)
+    if (found) {
+      name = found.name || ''
+      perms = Object.assign(perms, found.permissions || {})
+    }
+  }
+  ui('wlName').value = name
+  ui('wlSkipConfirm').checked = !perms.require_confirm
+  ui('wlAllowFiles').checked = !!perms.allow_files
+  ui('wlReadOnly').checked = !!perms.read_only
+  ui('wlAllowDesktop').checked = !!perms.allow_desktop
+  ui('wlDesktopViewOnly').checked = !!perms.desktop_view_only
+  ui('wlAllowExec').checked = !!perms.allow_exec
+  ui('wlRootDir').value = perms.root_dir || ''
+  syncWlPermToggles()
+  ui('wlPermModal').classList.remove('hidden')
+}
+
+function closeWhitelistModal(){
+  ui('wlPermModal')?.classList.add('hidden')
+}
+
+async function submitWhitelistModal(){
+  const name = (ui('wlName').value || '').trim()
+  const permissions = {
+    require_confirm: !ui('wlSkipConfirm').checked,
+    allow_files: !!ui('wlAllowFiles').checked,
+    read_only: !!ui('wlReadOnly').checked,
+    allow_desktop: !!ui('wlAllowDesktop').checked,
+    desktop_view_only: !!ui('wlDesktopViewOnly').checked,
+    allow_exec: !!ui('wlAllowExec').checked,
+    root_dir: (ui('wlRootDir').value || '').trim()
+  }
+  try {
+    if (wlModalCtx.mode === 'bind') {
+      const offer = await api('/api/agent/whitelist/bind-offer', { method: 'POST', json: { name, permissions } })
+      lastBindInvite = offer.invite || ''
+      ui('bindOfferCode').textContent = lastBindInvite
+      ui('bindOfferMeta').textContent = `有效期至 ${new Date(offer.expires_at).toLocaleTimeString()} · 在手机或另一台电脑点击「粘贴绑定码」即可完成免密绑定`
+      ui('bindOfferBox').classList.remove('hidden')
+      closeWhitelistModal()
+      goView('devices')
+      copyText(lastBindInvite, '已生成并复制一次性绑定码（5 分钟有效）')
+    } else if (wlModalCtx.mode === 'trust_current') {
+      const res = await api('/api/agent/whitelist/trust-current', { method: 'POST', json: { name, permissions } })
+      closeWhitelistModal()
+      if (res.state) render(res.state)
+      toast('已将当前设备加入白名单，下次可免密直连')
+    } else if (wlModalCtx.mode === 'edit') {
+      const res = await api('/api/agent/whitelist', { method: 'POST', json: { key_id: wlModalCtx.keyId, name, permissions } })
+      closeWhitelistModal()
+      if (res.state) render(res.state)
+      toast('白名单权限已更新')
+    }
+  } catch (e) {
+    toast(e.message, true)
+  }
+}
+
+function copyBindOffer(){
+  if (lastBindInvite) copyText(lastBindInvite, '已复制一次性绑定码')
+}
+
+async function clearBindOffers(){
+  try {
+    render(await api('/api/agent/whitelist/bind-clear', { method: 'POST' }))
+    ui('bindOfferBox')?.classList.add('hidden')
+    lastBindInvite = ''
+    toast('已作废所有未使用绑定码')
+  } catch (e) { toast(e.message, true) }
+}
+
+async function removeWhitelistPeer(keyId, name){
+  if (!await appConfirm({ title: '移除白名单设备', message: `移除「${name}」后，该设备将无法免密直连（若正在连接将立刻断开）。`, okText: '移除' })) return
+  try {
+    render(await api('/api/agent/whitelist/remove', { method: 'POST', json: { key_id: keyId } }))
+    toast('已从白名单移除 ' + name)
+  } catch (e) { toast(e.message, true) }
+}
+
+async function sendElevationResp(allow){
+  try {
+    render(await api('/api/agent/elevation/respond', { method: 'POST', json: { allow } }))
+    toast(allow ? '已批准本次会话临时提权' : '已拒绝本次提权申请')
+  } catch (e) { toast(e.message, true) }
+}
+
+async function revokeHostElevation(){
+  try {
+    render(await api('/api/agent/elevation/revoke', { method: 'POST' }))
+    toast('已收回本次会话临时提权')
+  } catch (e) { toast(e.message, true) }
+}
+
+async function connectTrustedHost(i){
+  const h = (state.trusted_hosts || [])[i]
+  if (!h) return
+  try {
+    const res = await api('/api/ctrl/connect-trusted', { method: 'POST', json: { id: h.device_id, server: h.server, tls_pin: h.tls_pin || '' } })
+    toast('已通过白名单免密直连 ' + (res.target?.hostname || h.device_id))
+    if (res.sys_info?.allow_desktop) goView('desktop')
+    else goView('files')
+  } catch (e) { toast(e.message, true) }
+}
+
+async function removeSavedTrustedHost(i){
+  const h = (state.trusted_hosts || [])[i]
+  if (!h) return
+  try {
+    render(await api('/api/ctrl/trusted-hosts/remove', { method: 'POST', json: { device_id: h.device_id, server: h.server } }))
+  } catch (e) { toast(e.message, true) }
+}
+
+async function pasteBindInvite(){
+  let txt = ''
+  try { txt = await navigator.clipboard.readText() } catch {}
+  if (!txt || !txt.includes('AR-TRUST:')) {
+    txt = window.prompt('请粘贴目标电脑生成的一次性绑定码（AR-TRUST:...）：', txt || '') || ''
+  }
+  if (!txt.trim()) return
+  try {
+    const res = await api('/api/ctrl/connect-bind', { method: 'POST', json: { invite: txt.trim() } })
+    toast('绑定成功并已免密直连 ' + (res.target?.hostname || res.target?.device_id || ''))
+    if (res.sys_info?.allow_desktop) goView('desktop')
+    else goView('files')
+  } catch (e) { toast(e.message, true) }
+}
+
+function openCtrlElevateModal(){
+  const si = state.controller?.sys_info || {}
+  ui('elUnlockWrite').checked = !!si.read_only
+  ui('elDesktopCtrl').checked = !si.allow_desktop || !!si.desktop_view_only
+  ui('elAllowExec').checked = false
+  ui('elReason').value = ''
+  ui('ctrlElevModal').classList.remove('hidden')
+}
+
+function closeCtrlElevateModal(){
+  ui('ctrlElevModal')?.classList.add('hidden')
+}
+
+async function submitCtrlElevation(){
+  const btn = ui('btnSubmitElev')
+  const si = state.controller?.sys_info || {}
+  const permissions = {
+    allow_files: true,
+    read_only: !ui('elUnlockWrite').checked && !!si.read_only,
+    allow_desktop: !!ui('elDesktopCtrl').checked || !!si.allow_desktop,
+    desktop_view_only: !ui('elDesktopCtrl').checked && !!si.desktop_view_only,
+    allow_exec: !!ui('elAllowExec').checked
+  }
+  const reason = (ui('elReason').value || '').trim()
+  btn.disabled = true
+  btn.textContent = '等待对方确认...'
+  try {
+    const res = await api('/api/ctrl/elevate', { method: 'POST', json: { permissions, reason } })
+    closeCtrlElevateModal()
+    if (res.state) render(res.state)
+    toast(res.message || (res.approved ? '已获批本次会话提权' : '对方拒绝了提权'), !res.approved)
+  } catch (e) {
+    toast(e.message, true)
+  } finally {
+    btn.disabled = false
+    btn.textContent = '发送提权申请'
+  }
+}

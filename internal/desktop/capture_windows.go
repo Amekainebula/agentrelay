@@ -103,7 +103,7 @@ var (
 	captureMu          sync.Mutex
 	lastCaptureAt      time.Time
 	minCaptureInterval = 80 * time.Millisecond
-	minStreamInterval  = 25 * time.Millisecond
+	minStreamInterval  = 14 * time.Millisecond
 	reusableBGRA       []byte
 	reusableRGBA       *image.RGBA
 	tileBase           TileBaseline
@@ -641,8 +641,11 @@ func encodeBounded(img *image.RGBA, format string, quality, maxBytes int) ([]byt
 		if buf.Len() <= maxBytes {
 			return buf.Bytes(), mime, cur.Bounds().Dx(), cur.Bounds().Dy(), nil
 		}
-		if q > 50 {
+		if q > 35 {
 			q -= 15
+			if q < 35 {
+				q = 35
+			}
 		} else {
 			nw := int(float64(cur.Bounds().Dx()) * 0.78)
 			nh := int(float64(cur.Bounds().Dy()) * 0.78)

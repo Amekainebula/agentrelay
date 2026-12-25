@@ -2,6 +2,7 @@ package com.agentrelay.app;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
 
 import org.json.JSONObject;
 
@@ -10,6 +11,7 @@ import java.io.File;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 
 /**
  * Manages the on-demand local loopback Go controller bridge (libagentrelay.so -ctrl-bridge)
@@ -30,8 +32,10 @@ final class RemoteBridgeManager {
             String tlsPin = prefs.getString("tls_pin", "").trim();
             String defaultDir = prefs.getString("default_dir", "/sdcard/Download").trim();
             if (defaultDir.isEmpty()) defaultDir = "/sdcard/Download";
+            String identitySeed = ensureIdentitySeed(prefs);
 
-            String sig = server + "\n" + tlsPin + "\n" + defaultDir + "\n" + (serverKey == null ? 0 : serverKey.hashCode());
+            String sig = server + "\n" + tlsPin + "\n" + defaultDir + "\n"
+                    + (serverKey == null ? 0 : serverKey.hashCode()) + "\n" + identitySeed.hashCode();
             if (proc != null && isAlive(proc) && port > 0 && !token.isEmpty() && sig.equals(configSig)) {
                 out.put("ok", true);
                 out.put("http_url", "http://127.0.0.1:" + port);
@@ -45,8 +49,10 @@ final class RemoteBridgeManager {
             stopLocked();
 
             String bin = new File(ctx.getApplicationInfo().nativeLibraryDir, "libagentrelay.so").getAbsolutePath();
+            String cachePath = ctx.getCacheDir().getAbsolutePath();
             ProcessBuilder pb = new ProcessBuilder(bin, "-no-config", "-ctrl-bridge", "-credentials-stdin");
             pb.directory(ctx.getCacheDir());
+            pb.environment().put("TMPDIR", cachePath);
             pb.redirectErrorStream(false);
             Process p = pb.start();
 
@@ -55,6 +61,9 @@ final class RemoteBridgeManager {
             initCfg.put("server_key", serverKey != null ? serverKey : "");
             initCfg.put("tls_pin", tlsPin);
             initCfg.put("default_dir", defaultDir);
+            initCfg.put("temp_dir", cachePath);
+            initCfg.put("identity_seed", identitySeed);
+            initCfg.put("client_name", Build.MODEL != null && !Build.MODEL.trim().isEmpty() ? Build.MODEL.trim() : "Android");
             try (OutputStreamWriter w = new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8)) {
                 w.write(initCfg.toString());
                 w.write("\n");
@@ -117,6 +126,25 @@ final class RemoteBridgeManager {
         port = 0;
         token = "";
         configSig = "";
+    }
+
+    private static String ensureIdentitySeed(SharedPreferences prefs) throws Exception {
+        final String scope = "agentrelay-identity-v1";
+        String existing = Secrets.getScoped(prefs, scope, "identity_seed");
+        if (existing != null && existing.matches("[0-9a-fA-F]{64}")) {
+            return existing.toLowerCase();
+        }
+        byte[] raw = new byte[32];
+        new SecureRandom().nextBytes(raw);
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : raw) {
+            sb.append(String.format("%02x", b & 0xff));
+        }
+        String fresh = sb.toString();
+        SharedPreferences.Editor ed = prefs.edit();
+        Secrets.putScoped(ed, scope, "identity_seed", fresh);
+        ed.commit();
+        return fresh;
     }
 
     private static boolean isAlive(Process p) {

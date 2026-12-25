@@ -10,7 +10,7 @@ import (
 
 const sealed = "protected_credentials"
 
-var fields = []string{"server_key", "access_code", "static_code", "proxy_url"}
+var fields = []string{"server_key", "access_code", "static_code", "proxy_url", "identity_seed"}
 
 func Save(path string, value any) error {
 	forgetOld := forget(path)

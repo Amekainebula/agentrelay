@@ -15,6 +15,9 @@ type Profile struct {
 	Server         string `json:"server"`
 	DeviceID       string `json:"device_id"`
 	AccessCode     string `json:"access_code"`
+	AuthMode       string `json:"auth_mode,omitempty"` // "" (code) | "trusted" | "bind"
+	IdentitySeed   string `json:"identity_seed,omitempty"`
+	BindToken      string `json:"bind_token,omitempty"`
 	ServerKey      string `json:"server_key,omitempty"`
 	TLSPin         string `json:"tls_pin,omitempty"`
 	ClientName     string `json:"client_name,omitempty"`

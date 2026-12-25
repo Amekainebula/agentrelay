@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -67,9 +68,38 @@ func (c *Client) ConnectWithStatus(ctx context.Context, p Profile, await func(bo
 	if err := protocol.ValidateDeviceID(id); err != nil {
 		return protocol.PairOKPayload{}, fmt.Errorf("invalid pairing ID: %w", err)
 	}
+	authMode := strings.ToLower(strings.TrimSpace(p.AuthMode))
 	code := protocol.NormalizeAccessCode(p.AccessCode)
-	if code == "" && p.grant == "" {
-		return protocol.PairOKPayload{}, errors.New("access code is required")
+	var (
+		privKey ed25519.PrivateKey
+		pubHex  string
+		keyID   string
+	)
+	if strings.TrimSpace(p.IdentitySeed) != "" {
+		var kerr error
+		privKey, pubHex, keyID, kerr = protocol.IdentityFromSeedHex(p.IdentitySeed)
+		if kerr != nil {
+			return protocol.PairOKPayload{}, fmt.Errorf("invalid controller identity key: %w", kerr)
+		}
+	}
+	switch authMode {
+	case protocol.AuthModeTrusted:
+		if len(privKey) == 0 {
+			return protocol.PairOKPayload{}, errors.New("trusted direct connect requires controller identity key")
+		}
+	case protocol.AuthModeBind:
+		if len(privKey) == 0 {
+			return protocol.PairOKPayload{}, errors.New("device binding requires controller identity key")
+		}
+		if strings.TrimSpace(p.BindToken) == "" {
+			return protocol.PairOKPayload{}, errors.New("binding token is required")
+		}
+	case protocol.AuthModeCode:
+		if code == "" && p.grant == "" {
+			return protocol.PairOKPayload{}, errors.New("access code is required")
+		}
+	default:
+		return protocol.PairOKPayload{}, fmt.Errorf("unsupported auth mode: %q", authMode)
 	}
 	if p.ClientName == "" {
 		if h, err := os.Hostname(); err == nil && h != "" {
@@ -106,6 +136,9 @@ func (c *Client) ConnectWithStatus(ctx context.Context, p Profile, await func(bo
 		DeviceID:   id,
 		ClientName: p.ClientName,
 		ServerKey:  p.ServerKey,
+		AuthMode:   authMode,
+		KeyID:      keyID,
+		PubKeyHex:  pubHex,
 	})
 	if err := conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypePairInit,
@@ -135,18 +168,32 @@ func (c *Client) ConnectWithStatus(ctx context.Context, p Profile, await func(bo
 		return protocol.PairOKPayload{}, err
 	}
 
-	// Step 3: HMAC auth proof
-	codeHash := protocol.ComputeCodeHash(id, code)
-	proof := protocol.ComputeAuthProof(codeHash, ch.Nonce)
-	if p.grant != "" {
-		proof, err = p.redeem(ctx, ch.Nonce)
-		if err != nil {
-			_ = conn.Close()
-			return protocol.PairOKPayload{}, err
+	// Step 3: auth proof (code HMAC, Ed25519 trusted signature, or single-use bind token + Ed25519 signature)
+	var authMsg protocol.PairAuthPayload
+	switch authMode {
+	case protocol.AuthModeTrusted:
+		authMsg.Proof = protocol.SignTrustChallenge(privKey, protocol.TrustDomainAuth, id, ch.Nonce)
+	case protocol.AuthModeBind:
+		bindHash := protocol.ComputeBindTokenHash(id, p.BindToken)
+		authMsg.Proof = protocol.ComputeAuthProof(bindHash, ch.Nonce)
+		authMsg.PeerSig = protocol.SignTrustChallenge(privKey, protocol.TrustDomainBind, id, ch.Nonce)
+	default:
+		codeHash := protocol.ComputeCodeHash(id, code)
+		proof := protocol.ComputeAuthProof(codeHash, ch.Nonce)
+		if p.grant != "" {
+			proof, err = p.redeem(ctx, ch.Nonce)
+			if err != nil {
+				_ = conn.Close()
+				return protocol.PairOKPayload{}, err
+			}
+			p.grant = ""
 		}
-		p.grant = ""
+		authMsg.Proof = proof
+		if len(privKey) > 0 {
+			authMsg.PeerSig = protocol.SignTrustChallenge(privKey, protocol.TrustDomainPeer, id, ch.Nonce)
+		}
 	}
-	authPayload, _ := protocol.MarshalPayload(protocol.PairAuthPayload{Proof: proof})
+	authPayload, _ := protocol.MarshalPayload(authMsg)
 	if err := conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypePairAuth,
 		Payload: authPayload,
@@ -520,6 +567,41 @@ func (c *Client) UITree(ctx context.Context, req protocol.UITreeReq) (protocol.U
 	var resp protocol.UITreeResp
 	err := c.Call(ctx, protocol.ActionUITree, req, &resp)
 	return resp, err
+}
+
+// RequestElevation requests temporary one-time elevated permissions for the active session.
+// Blocks until the host user approves, rejects, or times out.
+func (c *Client) RequestElevation(ctx context.Context, req protocol.ElevateReq) (protocol.ElevateResp, error) {
+	var resp protocol.ElevateResp
+	err := c.Call(ctx, protocol.ActionElevateRequest, req, &resp)
+	return resp, err
+}
+
+// AudioPull pulls the next PCM16 stereo audio chunk (or disables host audio capture when Enable is false).
+func (c *Client) AudioPull(ctx context.Context, req protocol.AudioPullReq) (protocol.AudioPullResp, []byte, error) {
+	c.mu.Lock()
+	req.Binary = c.target.BinaryFrames
+	c.mu.Unlock()
+	var resp protocol.AudioPullResp
+	bin, err := c.callBinary(ctx, protocol.ActionAudioPull, req, nil, &resp)
+	if err != nil {
+		return protocol.AudioPullResp{}, nil, err
+	}
+	if resp.Silent || !req.Enable {
+		return resp, nil, nil
+	}
+	if resp.Binary && len(bin) > 0 {
+		return resp, bin, nil
+	}
+	if resp.DataBase64 != "" {
+		raw, decErr := base64.StdEncoding.DecodeString(resp.DataBase64)
+		if decErr != nil {
+			return protocol.AudioPullResp{}, nil, fmt.Errorf("invalid base64 audio data: %w", decErr)
+		}
+		resp.DataBase64 = ""
+		return resp, raw, nil
+	}
+	return resp, nil, nil
 }
 
 // DownloadFile transfers a remote file to localPath with chunking and SHA-256 verification.

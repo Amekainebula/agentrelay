@@ -107,6 +107,7 @@ function paintMobile(ready){
  mobile('requireLocal').setAttribute('aria-checked',String(cur.require_confirm??s.require_confirm??true))
  mobile('peerName').textContent=cur.paired?'已连接 '+cur.paired:'当前未连接电脑'
  mobile('dirName').textContent=s.default_dir||'/sdcard/Download'
+ rmSyncRelaySummary()
  const seconds=Math.ceil((cur.confirm_until-Date.now())/1000)
  const visible=!!(ready&&cur.pending_confirm&&seconds>0)
  mobile('confirmBox').classList.toggle('hidden',!visible)
@@ -164,32 +165,286 @@ function renderActive(tasks){
  mobile('active').innerHTML=rows?'<h2>进行中</h2>'+rows:''
 }
 
-// ---- Mobile Remote Desktop & Remote File Manager ----
+// ---- Mobile Remote Control (Desktop-consistent Pairing + UU-style Fullscreen & Custom Bitrate/FPS) ----
+const RM_RECENT_KEY='ar_mobile_recent_v1'
+const RM_TRUSTED_KEY='ar_mobile_trusted_hosts_v1'
+const RM_STREAM_KEY='ar_mobile_stream_v1'
+const RM_FAB_KEY='ar_mobile_fab_v1'
+const RM_SEG_IDS=['rmIdSeg0','rmIdSeg1','rmIdSeg2','rmCodeSeg0','rmCodeSeg1']
+const RM_SEG_LENS=[3,3,3,4,4]
 const rmPresets={
- smooth:{max_width:800,quality:52,fps:15},
- balanced:{max_width:1280,quality:68,fps:20},
- hd:{max_width:1920,quality:80,fps:24}
+ smooth:{max_width:800,quality:54,fps:15,max_bitrate_kbps:1500},
+ balanced:{max_width:1280,quality:68,fps:24,max_bitrate_kbps:3500},
+ hd:{max_width:1920,quality:82,fps:30,max_bitrate_kbps:8000}
 }
+let rmStreamCfg=(function loadStreamCfg(){
+ try{
+  const saved=JSON.parse(localStorage.getItem(RM_STREAM_KEY)||'null')
+  if(saved&&typeof saved==='object')return Object.assign({preset:'balanced',max_width:1280,quality:68,fps:24,max_bitrate_kbps:0,audio_enabled:false,mute_host:false},saved)
+ }catch{}
+ return {preset:'balanced',max_width:1280,quality:68,fps:24,max_bitrate_kbps:0,audio_enabled:false,mute_host:false}
+})()
+
 let rmBridge=null
 let rmConnected=false
-let rmSubTab='desktop' // 'desktop' | 'files'
+let rmAllowDesktop=true
+let rmTargetOS=''
+let rmReadOnly=false
+let rmDesktopViewOnly=false
+let rmFilesOnly=true
+let rmElevated=false
+let rmTrustedSession=false
+let rmCurrentHostMeta=null
+let rmUploadedPaths=new Set()
+let rmPendingDel=null
+let rmDesktopOpen=false
+let rmLandscape=true
+let rmDrawerOpen=false
+let rmDrawerOpenedAt=0
+let rmCodeVisible=false
 let rmWS=null
 let rmStreamToken=0
 let rmStreamLive=false
 let rmPendingMeta=null
+let rmPendingAudioMeta=null
+let rmPendingBinKind=''
+let rmAudioCtx=null
+let rmAudioNextTime=0
+let rmHostMutedLive=false
 let rmDecoding=false
 let rmDrawQueue=[]
 let rmNeedKeyframe=false
 let rmControlMode=true
 let rmTouchMode='trackpad' // 'trackpad' | 'direct'
 let rmDragLocked=false
-let rmFullscreen=false
 let rmCurX=640,rmCurY=360,rmCurInit=false
 let rmZoom=1,rmPanX=0,rmPanY=0
 let rmStatusTimer=null
+let rmFabIdleTimer=null
+let rmTapRingTimer=null
 let rmCurDir=''
 let rmEntries=[]
 let rmNotifiedDone=new Set()
+
+function rmSegEls(){return RM_SEG_IDS.map(id=>mobile(id))}
+function rmGetPairID(){return [0,1,2].map(i=>(mobile(RM_SEG_IDS[i])?.value||'').replace(/\D/g,'')).join('')}
+function rmGetPairCode(){return [3,4].map(i=>(mobile(RM_SEG_IDS[i])?.value||'').toUpperCase().replace(/[^A-Z0-9]/g,'')).join('')}
+function rmClearPairCode(){
+ if(mobile('rmCodeSeg0'))mobile('rmCodeSeg0').value=''
+ if(mobile('rmCodeSeg1'))mobile('rmCodeSeg1').value=''
+}
+
+function rmDistributeFrom(startIdx,raw){
+ const els=rmSegEls()
+ let idx=startIdx
+ const isID=startIdx<3
+ let clean=isID?String(raw||'').replace(/\D/g,''):String(raw||'').toUpperCase().replace(/[^A-Z0-9]/g,'')
+ const endIdx=isID?2:4
+ while(idx<=endIdx&&clean.length>0){
+  const take=RM_SEG_LENS[idx]
+  els[idx].value=clean.slice(0,take)
+  clean=clean.slice(take)
+  if(els[idx].value.length===take&&idx<4)idx++
+  else break
+ }
+ const target=els[Math.min(idx,4)]
+ if(target){
+  target.focus()
+  try{target.setSelectionRange(target.value.length,target.value.length)}catch{}
+ }
+}
+
+function rmOnSegInput(e){
+ if(e.isComposing)return
+ const el=e.target
+ const idx=parseInt(el.getAttribute('data-idx'),10)
+ const isID=idx<3
+ const maxLen=RM_SEG_LENS[idx]
+ const cleaned=isID?el.value.replace(/\D/g,''):el.value.toUpperCase().replace(/[^A-Z0-9]/g,'')
+ if(cleaned.length>maxLen){
+  rmDistributeFrom(idx,cleaned)
+  return
+ }
+ el.value=cleaned
+ if(cleaned.length===maxLen&&idx<4){
+  const next=mobile(RM_SEG_IDS[idx+1])
+  if(next){next.focus();next.select()}
+ }
+}
+
+function rmOnSegKey(e){
+ const el=e.target
+ const idx=parseInt(el.getAttribute('data-idx'),10)
+ if(e.key==='Backspace'&&el.value.length===0&&idx>0){
+  e.preventDefault()
+  const prev=mobile(RM_SEG_IDS[idx-1])
+  if(prev){prev.focus();try{prev.setSelectionRange(prev.value.length,prev.value.length)}catch{}}
+  return
+ }
+ if(e.key==='Enter'){
+  e.preventDefault()
+  rmConnect()
+ }
+}
+
+function rmApplyPastedPair(txt,fallbackIdx){
+ if(!txt||!txt.trim())return false
+ const mID=txt.match(/(?:识别码|ID)[^0-9]*([0-9][0-9\s-]{5,14}[0-9])/i)
+ const mCode=txt.match(/(?:验证码|Code)[^A-Za-z0-9]*([A-Za-z0-9]{4}[-\s]?[A-Za-z0-9]{4})/i)
+ if(mID&&mCode){
+  rmDistributeFrom(0,mID[1])
+  rmDistributeFrom(3,mCode[1])
+  return true
+ }
+ if(mID&&fallbackIdx===undefined){rmDistributeFrom(0,mID[1]);return true}
+ if(mCode&&fallbackIdx===undefined){rmDistributeFrom(3,mCode[1]);return true}
+ if(fallbackIdx!==undefined){
+  rmDistributeFrom(fallbackIdx,txt)
+  return true
+ }
+ const idOnly=txt.match(/\b(\d{3}[\s-]?\d{3}[\s-]?\d{3})\b/)
+ const codeOnly=txt.match(/\b([A-HJ-NP-Z2-9]{4}[-\s]?[A-HJ-NP-Z2-9]{4})\b/i)
+ if(idOnly)rmDistributeFrom(0,idOnly[1])
+ if(codeOnly)rmDistributeFrom(3,codeOnly[1])
+ return !!(idOnly||codeOnly)
+}
+
+function rmOnSegPaste(e){
+ const txt=(e.clipboardData||window.clipboardData)?.getData('text')||''
+ const idx=parseInt(e.target.getAttribute('data-idx'),10)
+ if(txt){
+  e.preventDefault()
+  rmApplyPastedPair(txt,idx)
+ }
+}
+
+function rmPastePairing(){
+ try{
+  const raw=(AndroidBridge.readClipboard&&AndroidBridge.readClipboard())||''
+  if(!raw.trim()){showAlert('warn','剪贴板为空','请先复制目标设备的识别码、验证码或绑定码',2400);return}
+  if(raw.includes('AR-TRUST:')){rmConnectBind(raw);return}
+  if(rmApplyPastedPair(raw))showAlert('ok','已填入配对信息','',1800)
+  else showAlert('warn','未识别到配对码','请手动输入识别码和验证码',2400)
+ }catch(e){showAlert('err','读取剪贴板失败',e.message,2800)}
+}
+
+function rmPasteBindCode(){
+ try{
+  let raw=(AndroidBridge.readClipboard&&AndroidBridge.readClipboard())||''
+  if(!raw.includes('AR-TRUST:')){
+   raw=window.prompt('请粘贴电脑端生成的一次性绑定码（AR-TRUST:...）：',raw||'')||''
+  }
+  if(!raw.trim())return
+  rmConnectBind(raw)
+ }catch(e){showAlert('err','读取绑定码失败',e.message,2800)}
+}
+
+// Saved trusted hosts for 1-tap passwordless direct connect (metadata ONLY, never secrets/codes)
+function rmLoadTrustedHosts(){
+ try{
+  const arr=JSON.parse(localStorage.getItem(RM_TRUSTED_KEY)||'[]')
+  return Array.isArray(arr)?arr:[]
+ }catch{return []}
+}
+function rmSaveTrustedHost(h){
+ if(!h||!h.device_id)return
+ const id=String(h.device_id).replace(/\D/g,'')
+ if(id.length<6)return
+ const srv=String(h.server||'').trim()
+ const list=rmLoadTrustedHosts().filter(x=>!(x.device_id===id&&(!srv||x.server===srv)))
+ list.unshift({device_id:id,hostname:String(h.hostname||id),os:String(h.os||''),server:srv,tls_pin:String(h.tls_pin||'')})
+ try{localStorage.setItem(RM_TRUSTED_KEY,JSON.stringify(list.slice(0,12)))}catch{}
+ rmRenderTrustedHosts()
+}
+function rmRemoveTrustedHost(i){
+ const list=rmLoadTrustedHosts()
+ list.splice(i,1)
+ try{localStorage.setItem(RM_TRUSTED_KEY,JSON.stringify(list))}catch{}
+ rmRenderTrustedHosts()
+}
+function rmRenderTrustedHosts(){
+ const wrap=mobile('rmTrustedHostsWrap'),listEl=mobile('rmTrustedHostsList')
+ if(!wrap||!listEl)return
+ const list=rmLoadTrustedHosts()
+ wrap.classList.toggle('hidden',!list.length)
+ if(!list.length)return
+ listEl.innerHTML=list.map((h,i)=>{
+  const fmtID=h.device_id.length===9?h.device_id.replace(/(\d{3})(\d{3})(\d{3})/,'$1 $2 $3'):h.device_id
+  const ic=h.os==='android'?'phone':'devices'
+  return `<div class="line rm-recent-row"><div class="rm-recent-ic">${glyph(ic)}</div><div class="grow" onclick="rmConnectTrusted(${i})"><b>${esc(h.hostname||fmtID)}</b><small>${h.os?esc(h.os)+' · ':''}${esc(fmtID)} · 免密</small></div><div class="rm-file-acts"><button class="mini-act primary" onclick="rmConnectTrusted(${i})">直连</button><button class="mini-act" onclick="rmRemoveTrustedHost(${i})">移除</button></div></div>`
+ }).join('')
+}
+
+function rmPasteInto(kind){
+ try{
+  const raw=(AndroidBridge.readClipboard&&AndroidBridge.readClipboard())||''
+  if(!raw.trim()){showAlert('warn','剪贴板为空','',1800);return}
+  rmApplyPastedPair(raw,kind==='id'?0:3)
+ }catch(e){showAlert('err','读取剪贴板失败',e.message,2800)}
+}
+
+function rmToggleCodeVisible(){
+ rmCodeVisible=!rmCodeVisible
+ for(const id of ['rmCodeSeg0','rmCodeSeg1']){
+  const el=mobile(id)
+  if(el)el.type=rmCodeVisible?'text':'password'
+ }
+ const btn=mobile('rmCodeEye')
+ if(btn){
+  btn.title=rmCodeVisible?'隐藏验证码':'显示验证码'
+  btn.setAttribute('aria-label',btn.title)
+ }
+}
+
+function rmSyncRelaySummary(){
+ const el=mobile('rmRelaySummary')
+ if(!el)return
+ const custom=(mobile('rmServer')?.value||'').trim()
+ const def=(cur.settings&&cur.settings.server)||''
+ const srv=custom||def
+ el.textContent=srv?('中继：'+srv.replace(/^wss?:\/\//i,'')):'未配置中继（请先在设置页填写）'
+}
+
+// Recent devices (device metadata ONLY, never pairing code)
+function rmLoadRecent(){
+ try{
+  const arr=JSON.parse(localStorage.getItem(RM_RECENT_KEY)||'[]')
+  return Array.isArray(arr)?arr:[]
+ }catch{return []}
+}
+function rmSaveRecent(item){
+ if(!item||!item.id)return
+ const cleanID=String(item.id).replace(/\D/g,'')
+ if(cleanID.length<6)return
+ const list=rmLoadRecent().filter(r=>r.id!==cleanID)
+ list.unshift({id:cleanID,name:String(item.name||cleanID),os:String(item.os||'')})
+ try{localStorage.setItem(RM_RECENT_KEY,JSON.stringify(list.slice(0,8)))}catch{}
+ rmRenderRecent()
+}
+function rmClearRecent(){
+ try{localStorage.removeItem(RM_RECENT_KEY)}catch{}
+ rmRenderRecent()
+ showAlert('ok','已清除最近连接记录','',1800)
+}
+function rmUseRecent(i){
+ const r=rmLoadRecent()[i]
+ if(!r)return
+ rmDistributeFrom(0,r.id)
+ rmClearPairCode()
+ mobile('rmCodeSeg0')?.focus()
+}
+function rmRenderRecent(){
+ const wrap=mobile('rmRecentWrap'),listEl=mobile('rmRecentList')
+ if(!wrap||!listEl)return
+ const list=rmLoadRecent()
+ wrap.classList.toggle('hidden',!list.length)
+ if(!list.length)return
+ listEl.innerHTML=list.map((r,i)=>{
+  const fmtID=r.id.length===9?r.id.replace(/(\d{3})(\d{3})(\d{3})/,'$1 $2 $3'):r.id
+  const ic=r.os==='android'?'phone':'devices'
+  return `<div class="line rm-recent-row" onclick="rmUseRecent(${i})"><div class="rm-recent-ic">${glyph(ic)}</div><div class="grow"><b>${esc(r.name||fmtID)}</b><small>${r.os?esc(r.os)+' · ':''}${esc(fmtID)}</small></div><button class="mini-act primary" onclick="event.stopPropagation();rmUseRecent(${i})">填入</button></div>`
+ }).join('')
+}
 
 function rmEnsureBridge(){
  if(rmBridge&&rmBridge.ok)return rmBridge
@@ -219,31 +474,56 @@ async function rmAPI(path,opts={}){
  return data
 }
 
-function rmPastePairing(){
- try{
-  const raw=(AndroidBridge.readClipboard&&AndroidBridge.readClipboard())||''
-  if(!raw.trim()){showAlert('warn','剪贴板为空','请先复制目标设备的识别码和验证码',2600);return}
-  const idMatch=raw.match(/(?:识别码|ID)[^0-9]*([0-9][0-9\s-]{5,14}[0-9])/i)||raw.match(/\b(\d{3}[\s-]?\d{3}[\s-]?\d{3})\b/)
-  const codeMatch=raw.match(/(?:验证码|Code)[^A-Za-z0-9]*([A-Za-z0-9]{4}[-\s]?[A-Za-z0-9]{4})/i)||raw.match(/\b([A-HJ-NP-Z2-9]{4}[-\s]?[A-HJ-NP-Z2-9]{4})\b/i)
-  if(idMatch)mobile('rmID').value=idMatch[1].replace(/\D/g,'').replace(/(\d{3})(?=\d)/g,'$1 ').trim()
-  if(codeMatch){
-   const clean=codeMatch[1].replace(/[^A-Za-z0-9]/g,'').toUpperCase()
-   mobile('rmCode').value=clean.length===8?clean.slice(0,4)+'-'+clean.slice(4):clean
-  }
-  if(idMatch||codeMatch)showAlert('ok','已填入配对信息','',2000)
-  else showAlert('warn','未识别到配对码','请手动输入识别码和验证码',2600)
- }catch(e){showAlert('err','读取剪贴板失败',e.message,3000)}
+function rmApplyConnectedSession(res,fallbackID,saveTrusted){
+ rmConnected=true
+ const t=res.target||{},info=res.sys_info||{}
+ rmAllowDesktop=info.allow_desktop!==false
+ rmDesktopViewOnly=!!info.desktop_view_only
+ rmTargetOS=String(t.os||info.os||'').toLowerCase()
+ rmReadOnly=!!info.read_only
+ rmFilesOnly=info.files_only!==false
+ rmElevated=!!info.elevated
+ rmTrustedSession=!!info.trusted||saveTrusted
+ const hostID=t.device_id||info.host_device_id||fallbackID||''
+ const peerLabel=t.hostname||hostID||'目标设备'
+ rmCurrentHostMeta={device_id:hostID,hostname:peerLabel,os:t.os||info.os||'',server:res.server||'',tls_pin:res.tls_pin||''}
+ rmUploadedPaths.clear()
+ rmSaveRecent({id:hostID,name:peerLabel,os:t.os||''})
+ if(rmTrustedSession&&hostID)rmSaveTrustedHost(rmCurrentHostMeta)
+ mobile('rmPairSection').classList.add('hidden')
+ mobile('rmConnected').classList.remove('hidden')
+ mobile('rmPeerTitle').textContent=peerLabel
+ mobile('rmDrawerPeer').textContent=peerLabel
+ rmSyncSessionPermUI()
+ rmStartStatusPoll()
+ rmLoadDir('')
+ if(rmAllowDesktop)rmEnterDesktop()
+}
+
+function rmSyncSessionPermUI(){
+ const tags=[]
+ if(rmTrustedSession)tags.push('白名单')
+ if(rmElevated)tags.push('已单次提权')
+ if(rmReadOnly)tags.push('只读')
+ else tags.push('文件读写')
+ if(rmAllowDesktop)tags.push(rmDesktopViewOnly?'桌面仅查看':'桌面操控')
+ if(!rmFilesOnly&&!rmReadOnly)tags.push('含命令')
+ mobile('rmPeerMeta').textContent=`${rmTargetOS||'PC'} · ${tags.join(' / ')}`
+ mobile('rmEnterDesktopBtn')?.classList.toggle('hidden',!rmAllowDesktop)
+ const canElev=rmConnected&&(rmReadOnly||!rmAllowDesktop||rmDesktopViewOnly||rmFilesOnly)
+ mobile('rmElevateBtn')?.classList.toggle('hidden',!canElev)
+ mobile('rmDrawerElevBtn')?.classList.toggle('hidden',!canElev)
 }
 
 async function rmConnect(){
  const btn=mobile('rmConnectBtn')
  const errEl=mobile('rmPairErr')
- const id=(mobile('rmID').value||'').replace(/\D/g,'')
- const code=(mobile('rmCode').value||'').trim()
- const server=(mobile('rmServer').value||'').trim()
+ const id=rmGetPairID()
+ const code=rmGetPairCode()
+ const server=(mobile('rmServer')?.value||'').trim()
  errEl.classList.add('hidden')
- if(id.length<6||!code){
-  errEl.textContent='请填写目标识别码和验证码'
+ if(id.length<6||code.length<4){
+  errEl.textContent='请填写完整的 9 位识别码和 8 位验证码'
   errEl.classList.remove('hidden')
   return
  }
@@ -251,67 +531,209 @@ async function rmConnect(){
  btn.textContent='连接中...'
  try{
   const res=await rmAPI('/api/connect',{method:'POST',json:{server,id,code}})
-  rmConnected=true
-  mobile('rmCode').value=''
-  mobile('rmPairCard').classList.add('hidden')
-  mobile('rmConnected').classList.remove('hidden')
-  const t=res.target||{},info=res.sys_info||{}
-  mobile('rmPeerTitle').textContent=t.hostname||t.device_id||'目标设备'
-  mobile('rmPeerMeta').textContent=`${t.os||''}/${t.arch||''}${info.allow_desktop?' · 可控屏':' · 仅文件'}`
-  rmStartStatusPoll()
-  rmSwitchSubTab(info.allow_desktop===false?'files':'desktop')
-  showAlert('ok','已连接目标设备',t.hostname||t.device_id,2400)
+  rmClearPairCode()
+  rmApplyConnectedSession(res,id,false)
+  showAlert('ok','已连接目标设备',res.target?.hostname||id,2000)
  }catch(e){
   errEl.textContent=e.message
   errEl.classList.remove('hidden')
-  showAlert('err','连接失败',e.message,4000)
+  showAlert('err','连接失败',e.message,3800)
  }finally{
   btn.disabled=false
-  btn.textContent='连接设备'
+  btn.textContent='连接设备 →'
+ }
+}
+
+async function rmConnectTrusted(i){
+ const h=rmLoadTrustedHosts()[i]
+ if(!h)return
+ const errEl=mobile('rmPairErr')
+ errEl?.classList.add('hidden')
+ showAlert('ok','正在免密直连...',h.hostname||h.device_id,1800)
+ try{
+  const res=await rmAPI('/api/connect-trusted',{method:'POST',json:{id:h.device_id,server:h.server||'',tls_pin:h.tls_pin||''}})
+  rmApplyConnectedSession(res,h.device_id,true)
+  showAlert('ok','白名单免密直连成功',res.target?.hostname||h.hostname,2200)
+ }catch(e){
+  if(errEl){errEl.textContent=e.message;errEl.classList.remove('hidden')}
+  showAlert('err','免密直连失败',e.message,4000)
+ }
+}
+
+async function rmConnectBind(inviteRaw){
+ const errEl=mobile('rmPairErr')
+ errEl?.classList.add('hidden')
+ showAlert('ok','正在验证一次性绑定码...','',2000)
+ try{
+  const server=(mobile('rmServer')?.value||'').trim()
+  const res=await rmAPI('/api/connect-bind',{method:'POST',json:{invite:inviteRaw.trim(),server}})
+  rmApplyConnectedSession(res,'',true)
+  showAlert('ok','绑定成功，下次可免密直连',res.target?.hostname||'',2800)
+ }catch(e){
+  if(errEl){errEl.textContent=e.message;errEl.classList.remove('hidden')}
+  showAlert('err','绑定失败',e.message,4200)
+ }
+}
+
+function rmOpenElevModal(){
+ if(!rmConnected)return
+ mobile('rmElUnlockWrite').checked=!!rmReadOnly
+ mobile('rmElDesktopCtrl').checked=!rmAllowDesktop||!!rmDesktopViewOnly
+ mobile('rmElAllowExec').checked=false
+ mobile('rmElReason').value=''
+ mobile('rmElevModal').classList.remove('hidden')
+}
+function rmCloseElevModal(){
+ mobile('rmElevModal')?.classList.add('hidden')
+}
+async function rmSubmitElevation(){
+ const btn=mobile('rmBtnElevSubmit')
+ const permissions={
+  allow_files:true,
+  read_only:!mobile('rmElUnlockWrite').checked&&!!rmReadOnly,
+  allow_desktop:!!mobile('rmElDesktopCtrl').checked||!!rmAllowDesktop,
+  desktop_view_only:!mobile('rmElDesktopCtrl').checked&&!!rmDesktopViewOnly,
+  allow_exec:!!mobile('rmElAllowExec').checked
+ }
+ const reason=(mobile('rmElReason').value||'').trim()
+ btn.disabled=true
+ btn.textContent='等待电脑端确认...'
+ try{
+  const res=await rmAPI('/api/elevate',{method:'POST',json:{permissions,reason}})
+  rmCloseElevModal()
+  if(res.sys_info){
+   const info=res.sys_info
+   rmAllowDesktop=info.allow_desktop!==false
+   rmDesktopViewOnly=!!info.desktop_view_only
+   rmReadOnly=!!info.read_only
+   rmFilesOnly=info.files_only!==false
+   rmElevated=!!info.elevated
+   rmSyncSessionPermUI()
+  }
+  showAlert(res.approved?'ok':'warn',res.approved?'单次提权已批准':'提权未通过',res.message||'',3200)
+ }catch(e){
+  showAlert('err','提权申请失败',e.message,3800)
+ }finally{
+  btn.disabled=false
+  btn.textContent='发送提权申请'
  }
 }
 
 async function rmDisconnect(){
- rmStopStream()
- if(rmFullscreen)rmSetFullscreen(false)
+ rmExitDesktop()
  rmStopStatusPoll()
  try{if(rmBridge)await rmAPI('/api/disconnect',{method:'POST'})}catch{}
  rmConnected=false
+ rmTargetOS=''
+ rmReadOnly=false
+ rmUploadedPaths.clear()
+ rmCloseDelModal()
  rmCurDir=''
  rmEntries=[]
  mobile('rmConnected').classList.add('hidden')
- mobile('rmPairCard').classList.remove('hidden')
- showAlert('ok','已断开远程连接','',2200)
+ mobile('rmPairSection').classList.remove('hidden')
+ rmRenderRecent()
+ showAlert('ok','已断开远程连接','',2000)
 }
 
-function rmSwitchSubTab(tab){
- rmSubTab=tab
- mobile('rmTabDesktop').classList.toggle('active',tab==='desktop')
- mobile('rmTabFiles').classList.toggle('active',tab==='files')
- mobile('rmDesktopPane').classList.toggle('hidden',tab!=='desktop')
- mobile('rmFilesPane').classList.toggle('hidden',tab!=='files')
- if(tab==='desktop'){
-  if(rmConnected)rmStartStream()
- }else{
-  if(rmFullscreen)rmSetFullscreen(false)
-  rmStopStream()
-  if(rmConnected)rmLoadDir(rmCurDir)
+function rmEnterDesktop(){
+ if(!rmConnected)return
+ rmDesktopOpen=true
+ rmDrawerOpen=false
+ if(rmStreamCfg.audio_enabled)rmAudioUnlock()
+ mobile('rmDrawerBackdrop').classList.add('hidden')
+ mobile('rmStage').classList.remove('hidden')
+ rmSyncImmersive()
+ rmSyncStreamUI()
+ rmSyncControlUI()
+ rmPlaceFab()
+ rmStartStream()
+}
+
+function rmExitDesktop(){
+ if(!rmDesktopOpen&&!rmWS)return
+ rmDesktopOpen=false
+ rmDrawerOpen=false
+ mobile('rmDrawerBackdrop').classList.add('hidden')
+ mobile('rmStage').classList.add('hidden')
+ rmStopStream()
+ rmResetZoom()
+ try{
+  if(AndroidBridge.setImmersiveMode)AndroidBridge.setImmersiveMode(false,false)
+  else if(AndroidBridge.setLandscapeFullscreen)AndroidBridge.setLandscapeFullscreen(false)
+ }catch{}
+}
+
+function rmExitToFiles(){
+ rmExitDesktop()
+ if(rmConnected)rmLoadDir(rmCurDir)
+}
+
+function rmSyncImmersive(){
+ try{
+  if(AndroidBridge.setImmersiveMode)AndroidBridge.setImmersiveMode(rmDesktopOpen,rmLandscape)
+  else if(AndroidBridge.setLandscapeFullscreen)AndroidBridge.setLandscapeFullscreen(rmDesktopOpen&&rmLandscape)
+ }catch{}
+ const ob=mobile('rmOrientBtn')
+ if(ob){
+  ob.classList.toggle('active',rmLandscape)
+  const k=ob.querySelector('.rm-tile-k')
+  if(k)k.textContent=rmLandscape?'横屏':'竖屏'
  }
 }
 
+function rmToggleOrientation(){
+ rmLandscape=!rmLandscape
+ rmResetZoom()
+ rmSyncImmersive()
+ setTimeout(rmPlaceFab,180)
+}
+
+function rmOpenDrawer(){
+ if(!rmDesktopOpen)return
+ rmDrawerOpen=true
+ rmDrawerOpenedAt=performance.now()
+ rmWakeFab()
+ rmSyncStreamUI()
+ rmSyncControlUI()
+ mobile('rmDrawerBackdrop').classList.remove('hidden')
+}
+
+function rmCloseDrawer(){
+ rmDrawerOpen=false
+ mobile('rmDrawerBackdrop').classList.add('hidden')
+ rmScheduleFabIdle()
+}
+
+function rmOnDrawerBackdropClick(e){
+ if(e.target!==mobile('rmDrawerBackdrop'))return
+ if(performance.now()-rmDrawerOpenedAt<280)return
+ rmCloseDrawer()
+}
+
+window.handleMobileRemoteBack=()=>{
+ if(rmDrawerOpen){rmCloseDrawer();return}
+ if(rmDesktopOpen){rmExitDesktop();return}
+}
+window.exitMobileRemoteFullscreen=()=>{if(rmDesktopOpen)rmExitDesktop()}
+
 function rmOnEnterTab(){
- if(rmConnected&&rmSubTab==='desktop')rmStartStream()
+ rmSyncRelaySummary()
+ rmRenderTrustedHosts()
+ rmRenderRecent()
  if(rmConnected&&!rmStatusTimer)rmStartStatusPoll()
+ if(rmConnected&&!rmDesktopOpen&&!rmEntries.length)rmLoadDir(rmCurDir)
 }
 
 function rmOnLeaveTab(){
- if(rmFullscreen)rmSetFullscreen(false)
- rmStopStream()
+ if(rmDesktopOpen)rmExitDesktop()
 }
 
 function rmSetStatus(kind,text){
- const d=mobile('rmDot'),s=mobile('rmStatus')
- if(d)d.className='dot'+(kind==='ok'?' ok':kind==='err'?' err':'')
+ const cls=kind==='ok'?' ok':kind==='err'?' err':''
+ const d=mobile('rmDot'),s=mobile('rmStatus'),fd=mobile('rmFabDot')
+ if(d)d.className='dot'+cls
+ if(fd)fd.className='rm-fab-dot'+cls
  if(s)s.textContent=text
 }
 
@@ -320,7 +742,6 @@ function rmShowOverlay(title,desc){
  mobile('rmOvTitle').textContent=title
  mobile('rmOvDesc').textContent=desc||''
 }
-
 function rmHideOverlay(){mobile('rmOverlay').classList.add('hidden')}
 
 function rmSend(obj){
@@ -328,10 +749,170 @@ function rmSend(obj){
  try{rmWS.send(JSON.stringify(obj));return true}catch{return false}
 }
 
+function rmSaveStreamCfg(){
+ try{localStorage.setItem(RM_STREAM_KEY,JSON.stringify(rmStreamCfg))}catch{}
+}
+
+function rmFmtBitrate(kbps){
+ if(!kbps||kbps<=0)return '自动'
+ return (kbps/1000).toFixed(kbps%1000===0?0:1)+' Mbps'
+}
+
+function rmSyncStreamUI(){
+ const preset=rmStreamCfg.preset||'custom'
+ for(const b of document.querySelectorAll('#rmPresetChips button')){
+  b.classList.toggle('active',b.dataset.preset===preset)
+ }
+ for(const b of document.querySelectorAll('#rmWidthChips button')){
+  b.classList.toggle('active',Number(b.dataset.w)===Number(rmStreamCfg.max_width))
+ }
+ const fpsR=mobile('rmFpsRange'),brR=mobile('rmBitrateRange')
+ if(fpsR)fpsR.value=String(rmStreamCfg.fps)
+ if(brR)brR.value=String(rmStreamCfg.max_bitrate_kbps||0)
+ if(mobile('rmFpsVal'))mobile('rmFpsVal').textContent=rmStreamCfg.fps+' FPS'
+ if(mobile('rmBitrateVal'))mobile('rmBitrateVal').textContent=rmFmtBitrate(rmStreamCfg.max_bitrate_kbps)
+ rmSyncAudioUI()
+}
+
+function rmSyncAudioUI(){
+ const ab=mobile('rmAudioBtn'),mb=mobile('rmMuteHostBtn')
+ if(ab){
+  ab.classList.toggle('active',!!rmStreamCfg.audio_enabled)
+  ab.textContent=rmStreamCfg.audio_enabled?'声音：开':'声音：关'
+ }
+ if(mb){
+  mb.classList.toggle('active',!!rmStreamCfg.mute_host)
+  mb.textContent=rmStreamCfg.mute_host?(rmHostMutedLive?'静音电脑：已屏蔽':'静音电脑：开'):'静音电脑：关'
+ }
+}
+
+function rmAudioUnlock(){
+ const AC=window.AudioContext||window.webkitAudioContext
+ if(!AC)return null
+ if(!rmAudioCtx){
+  try{rmAudioCtx=new AC()}catch{return null}
+ }
+ if(rmAudioCtx.state==='suspended'){
+  try{rmAudioCtx.resume()}catch{}
+ }
+ return rmAudioCtx
+}
+
+function rmAudioStop(){
+ rmAudioNextTime=0
+ rmHostMutedLive=false
+ if(rmAudioCtx){
+  try{rmAudioCtx.close()}catch{}
+  rmAudioCtx=null
+ }
+ rmSyncAudioUI()
+}
+
+function rmAudioPlayPCM(buf,sampleRate,channels){
+ if(!rmStreamCfg.audio_enabled||!buf||!buf.byteLength)return
+ const ctx=rmAudioUnlock()
+ if(!ctx)return
+ const ch=Math.max(1,channels||2)
+ const sr=Math.max(8000,sampleRate||24000)
+ const frames=Math.floor(buf.byteLength/(ch*2))
+ if(frames<=0)return
+ const view=new DataView(buf)
+ const audioBuf=ctx.createBuffer(ch,frames,sr)
+ for(let c=0;c<ch;c++){
+  const out=audioBuf.getChannelData(c)
+  for(let i=0;i<frames;i++){
+   out[i]=view.getInt16((i*ch+c)*2,true)/32768
+  }
+ }
+ const now=ctx.currentTime
+ if(rmAudioNextTime<now||rmAudioNextTime-now>0.24){
+  rmAudioNextTime=now+0.055
+ }
+ const src=ctx.createBufferSource()
+ src.buffer=audioBuf
+ src.connect(ctx.destination)
+ src.start(rmAudioNextTime)
+ rmAudioNextTime+=audioBuf.duration
+}
+
+function rmToggleAudio(){
+ rmStreamCfg.audio_enabled=!rmStreamCfg.audio_enabled
+ if(rmStreamCfg.audio_enabled){
+  rmAudioUnlock()
+ }else{
+  rmAudioStop()
+ }
+ rmSaveStreamCfg()
+ rmSyncAudioUI()
+ rmSend({type:'config',audio_enabled:!!rmStreamCfg.audio_enabled,mute_host:!!rmStreamCfg.mute_host})
+}
+
+function rmToggleMuteHost(){
+ rmStreamCfg.mute_host=!rmStreamCfg.mute_host
+ rmSaveStreamCfg()
+ rmSyncAudioUI()
+ rmSend({type:'config',audio_enabled:!!rmStreamCfg.audio_enabled,mute_host:!!rmStreamCfg.mute_host})
+}
+
+function rmSelectPreset(name){
+ if(rmPresets[name]){
+  const p=rmPresets[name]
+  rmStreamCfg=Object.assign({},rmStreamCfg,{preset:name,max_width:p.max_width,quality:p.quality,fps:p.fps,max_bitrate_kbps:p.max_bitrate_kbps})
+ }else{
+  rmStreamCfg.preset='custom'
+ }
+ rmSaveStreamCfg()
+ rmSyncStreamUI()
+ rmApplyConfig()
+}
+
+function rmOnSliderInput(){
+ rmStreamCfg.preset='custom'
+ rmStreamCfg.fps=parseInt(mobile('rmFpsRange').value,10)||24
+ rmStreamCfg.max_bitrate_kbps=parseInt(mobile('rmBitrateRange').value,10)||0
+ rmSyncStreamUI()
+}
+function rmOnSliderCommit(){
+ rmOnSliderInput()
+ rmSaveStreamCfg()
+ rmApplyConfig()
+}
+function rmQuickFps(v){
+ rmStreamCfg.preset='custom'
+ rmStreamCfg.fps=v
+ rmSaveStreamCfg()
+ rmSyncStreamUI()
+ rmApplyConfig()
+}
+function rmQuickBitrate(kbps){
+ rmStreamCfg.preset='custom'
+ rmStreamCfg.max_bitrate_kbps=kbps
+ rmSaveStreamCfg()
+ rmSyncStreamUI()
+ rmApplyConfig()
+}
+function rmSelectWidth(w){
+ rmStreamCfg.preset='custom'
+ rmStreamCfg.max_width=w
+ rmStreamCfg.quality=w>=1920?82:w>=1280?70:56
+ rmSaveStreamCfg()
+ rmSyncStreamUI()
+ rmApplyConfig()
+}
+
 function rmApplyConfig(){
- const p=rmPresets[mobile('rmQuality')?.value]||rmPresets.smooth
  const disp=parseInt(mobile('rmDisplay')?.value??'0',10)
- rmSend({type:'config',display_id:Number.isNaN(disp)?0:disp,max_width:p.max_width,quality:p.quality,fps:p.fps,draw_cursor:true})
+ rmSend({
+  type:'config',
+  display_id:Number.isNaN(disp)?0:disp,
+  max_width:rmStreamCfg.max_width||1280,
+  quality:rmStreamCfg.quality||70,
+  fps:rmStreamCfg.fps||24,
+  max_bitrate_kbps:rmStreamCfg.max_bitrate_kbps||0,
+  audio_enabled:!!rmStreamCfg.audio_enabled,
+  mute_host:!!rmStreamCfg.mute_host,
+  draw_cursor:true
+ })
 }
 
 function rmPopulateDisplays(displays){
@@ -348,7 +929,7 @@ function rmPopulateDisplays(displays){
  if(displays.length>1){
   const a=document.createElement('option')
   a.value='-1'
-  a.textContent='全屏'
+  a.textContent='全部屏幕'
   sel.append(a)
  }
  if([...sel.options].some(o=>o.value===prev))sel.value=prev
@@ -366,10 +947,26 @@ function rmUpdateCursorEl(){
  }
 }
 
+function rmShowTapRing(clientX,clientY,isRight){
+ const el=mobile('rmTapRing')
+ if(!el)return
+ clearTimeout(rmTapRingTimer)
+ el.className='rm-tap-ring'+(isRight?' right':'')
+ el.style.left=clientX+'px'
+ el.style.top=clientY+'px'
+ el.classList.remove('hidden')
+ requestAnimationFrame(()=>el.classList.add('show'))
+ rmTapRingTimer=setTimeout(()=>{el.classList.remove('show');el.classList.add('hidden')},240)
+}
+
 function rmUpdateTransform(){
  const wrap=mobile('rmCanvasWrap'),btn=mobile('rmZoomResetBtn')
  if(wrap)wrap.style.transform=`translate3d(${rmPanX}px,${rmPanY}px,0) scale(${rmZoom})`
- if(btn)btn.classList.toggle('hidden',rmZoom<=1.03&&Math.abs(rmPanX)<4&&Math.abs(rmPanY)<4)
+ if(btn){
+  const zoomed=rmZoom>1.05||Math.abs(rmPanX)>8||Math.abs(rmPanY)>8
+  btn.classList.toggle('hidden',!zoomed)
+  if(zoomed)btn.textContent=rmZoom.toFixed(1)+'× 复位'
+ }
 }
 
 function rmResetZoom(){
@@ -458,6 +1055,8 @@ function rmStartStream(){
  rmStreamToken++
  rmStreamLive=false
  rmPendingMeta=null
+ rmPendingAudioMeta=null
+ rmPendingBinKind=''
  rmDrawQueue=[]
  rmNeedKeyframe=true
  rmSetStatus('','连接画面...')
@@ -474,16 +1073,42 @@ function rmStartStream(){
    if(msg.type==='screens')rmPopulateDisplays(msg.displays)
    else if(msg.type==='frame_meta'){
     rmPendingMeta=msg
+    rmPendingBinKind=msg.unchanged?'':'frame'
     const fpsTxt=msg.unchanged?'静止':`${(msg.fps||0).toFixed(0)} FPS`
-    const kbTxt=!msg.unchanged&&msg.bytes?` · ${Math.max(1,Math.round(msg.bytes/1024))}KB`:''
-    mobile('rmStats').textContent=`${fpsTxt} · ${msg.rtt_ms??'--'}ms${kbTxt}`
+    const mbpsTxt=msg.bitrate_kbps?` · ${(msg.bitrate_kbps/1000).toFixed(1)} Mbps`:''
+    const statsEl=mobile('rmStats')
+    if(statsEl)statsEl.textContent=`${fpsTxt} · ${msg.rtt_ms??'--'}ms${mbpsTxt}`
+   }else if(msg.type==='audio_meta'){
+    rmHostMutedLive=!!msg.host_muted
+    rmSyncAudioUI()
+    if(!msg.silent&&msg.bytes>0){
+     rmPendingAudioMeta=msg
+     rmPendingBinKind='audio'
+    }else{
+     rmPendingAudioMeta=null
+     rmPendingBinKind=''
+    }
+   }else if(msg.type==='audio_state'){
+    rmHostMutedLive=!!msg.host_muted
+    rmSyncAudioUI()
+   }else if(msg.type==='audio_error'){
+    showAlert('warn','电脑声音不可用',msg.message||'',3200)
    }else if(msg.type==='error'){
     rmStreamLive=false
     rmReleaseDragLock()
-    rmSetStatus('err',msg.code==='paused'?'对方暂停':'无法看屏')
-    rmShowOverlay(msg.code==='paused'?'对方已暂停桌面操控':'无法获取远程画面',msg.message||'')
+    rmSetStatus('err',msg.code==='paused'?'对方已暂停':'无法看屏')
+    const title=msg.code==='paused'?'对方已暂停画面操控（连接仍保持）':'无法获取远程画面'
+    const desc=msg.code==='paused'?'电脑端可点「恢复桌面」继续，你也可以直接切换到「远程文件」继续传文件。':(msg.message||'')
+    rmShowOverlay(title,desc)
    }
   }else if(ev.data instanceof Blob){
+   const kind=rmPendingBinKind
+   rmPendingBinKind=''
+   if(kind==='audio'){
+    const am=rmPendingAudioMeta;rmPendingAudioMeta=null
+    ev.data.arrayBuffer().then(ab=>rmAudioPlayPCM(ab,am?.sample_rate,am?.channels)).catch(()=>{})
+    return
+   }
    const m=rmPendingMeta;rmPendingMeta=null
    rmEnqueueFrame(ev.data,m)
   }
@@ -493,15 +1118,18 @@ function rmStartStream(){
   rmStreamToken++
   rmWS=null;rmStreamLive=false;rmDrawQueue=[]
   rmReleaseDragLock()
+  rmAudioStop()
   rmSetStatus('','已停止')
  }
 }
 
 function rmStopStream(){
  rmReleaseDragLock()
+ rmReleaseHardwareInputs()
+ rmAudioStop()
  rmStreamToken++
  const ws=rmWS
- rmWS=null;rmStreamLive=false;rmPendingMeta=null;rmDrawQueue=[];rmNeedKeyframe=false
+ rmWS=null;rmStreamLive=false;rmPendingMeta=null;rmPendingAudioMeta=null;rmPendingBinKind='';rmDrawQueue=[];rmNeedKeyframe=false
  if(ws){try{ws.close()}catch{}}
  rmUpdateCursorEl()
 }
@@ -517,25 +1145,44 @@ function rmRetryStream(){
  rmStartStream()
 }
 
-function rmRefresh(){rmRetryStream()}
+function rmRefresh(){rmRetryStream();rmCloseDrawer()}
+
+function rmSyncControlUI(){
+ const tm=mobile('rmTouchModeBtn')
+ if(tm){
+  tm.classList.toggle('active',rmTouchMode==='trackpad')
+  const k=tm.querySelector('.rm-tile-k'),sub=mobile('rmTouchModeSub')
+  if(k)k.textContent=rmTouchMode==='trackpad'?'触控板':'直触'
+  if(sub)sub.textContent=rmTouchMode==='trackpad'?'滑动移光标':'点哪点哪'
+ }
+ const tip=mobile('rmGestureTip')
+ if(tip){
+  tip.textContent=rmTouchMode==='trackpad'
+   ?'触控板：单指移光标 · 轻点左键 · 轻点按住拖动 · 双指轻点右键 · 双指滑动滚轮 · 捏合缩放'
+   :'直触：轻点左键 · 长按右键 · 单指拖动拖拽 · 双指滑动滚轮 · 捏合缩放'
+ }
+ const cb=mobile('rmCtrlBtn')
+ if(cb){
+  cb.classList.toggle('active',rmControlMode)
+  const k=cb.querySelector('.rm-tile-k'),sub=cb.querySelector('small')
+  if(k)k.textContent=rmControlMode?'控制中':'仅查看'
+  if(sub)sub.textContent=rmControlMode?'键鼠可用':'锁定输入'
+ }
+ const db=mobile('rmDragBtn')
+ if(db)db.classList.toggle('active',rmDragLocked)
+}
 
 function rmToggleTouchMode(){
  rmReleaseDragLock()
  rmTouchMode=rmTouchMode==='trackpad'?'direct':'trackpad'
- const btn=mobile('rmTouchModeBtn')
- btn.textContent=rmTouchMode==='trackpad'?'触控板':'直触'
- btn.classList.toggle('active',rmTouchMode==='trackpad')
+ rmSyncControlUI()
  rmUpdateCursorEl()
- showAlert('ok',rmTouchMode==='trackpad'?'已切换：触控板模式':'已切换：直接触屏模式',
-  rmTouchMode==='trackpad'?'单指滑动移光标、轻点左键、双指轻点右键':'点击画面直接触发左键、长按触发右键',2500)
 }
 
 function rmToggleControl(){
  rmControlMode=!rmControlMode
- if(!rmControlMode)rmReleaseDragLock()
- const btn=mobile('rmCtrlBtn')
- btn.textContent=rmControlMode?'控制':'仅查看'
- btn.classList.toggle('active',rmControlMode)
+ if(!rmControlMode){rmReleaseDragLock();rmReleaseHardwareInputs()}
+ rmSyncControlUI()
  if(rmStreamLive)rmSetStatus('ok',rmControlMode?'操控中':'仅查看')
  rmUpdateCursorEl()
 }
@@ -545,7 +1192,7 @@ function rmReleaseDragLock(){
  rmDragLocked=false
  const cv=mobile('rmCanvas')
  rmSend({type:'mouse',op:'up',button:'left',x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
- mobile('rmDragBtn')?.classList.remove('active')
+ rmSyncControlUI()
  rmUpdateCursorEl()
 }
 
@@ -554,48 +1201,128 @@ function rmToggleDragLock(){
  const cv=mobile('rmCanvas')
  if(rmDragLocked){rmReleaseDragLock();return}
  rmDragLocked=true
- mobile('rmDragBtn').classList.add('active')
+ rmSyncControlUI()
  rmSend({type:'mouse',op:'down',button:'left',x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
  rmUpdateCursorEl()
+ rmCloseDrawer()
 }
 
-function rmRightClick(){
+function rmRightClick(closeAfter){
  if(!rmControlMode||!rmStreamLive)return
  const cv=mobile('rmCanvas')
  rmSend({type:'mouse',op:'click',button:'right',clicks:1,x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
+ if(closeAfter)rmCloseDrawer()
 }
-
-function rmToggleShortcuts(){mobile('rmShortcutsBar').classList.toggle('hidden')}
 
 function rmSendShortcut(combo){
  if(!rmControlMode||!rmStreamLive)return
  rmSend({type:'key',op:'press',key:combo})
- mobile('rmShortcutsBar').classList.add('hidden')
+ rmCloseDrawer()
 }
 
 function rmOpenKeyboard(){
  if(!rmControlMode||!rmStreamLive)return
+ rmCloseDrawer()
  const inp=mobile('rmKeyInput')
  inp.value=''
- inp.focus()
+ setTimeout(()=>inp.focus(),60)
 }
 
-function rmSetFullscreen(on){
- rmFullscreen=!!on
- mobile('rmStage').classList.toggle('fullscreen',rmFullscreen)
- mobile('rmFsBtn').textContent=rmFullscreen?'退出':'横屏'
- try{AndroidBridge.setLandscapeFullscreen&&AndroidBridge.setLandscapeFullscreen(rmFullscreen)}catch{}
- rmResetZoom()
+// Draggable edge-snapping UU-style floating ball
+function rmLoadFabPos(){
+ try{
+  const p=JSON.parse(localStorage.getItem(RM_FAB_KEY)||'null')
+  if(p&&typeof p.ratioY==='number')return {side:p.side==='left'?'left':'right',ratioY:Math.max(0.08,Math.min(0.86,p.ratioY))}
+ }catch{}
+ return {side:'right',ratioY:0.22}
 }
-function rmToggleFullscreen(){rmSetFullscreen(!rmFullscreen)}
-window.exitMobileRemoteFullscreen=()=>{if(rmFullscreen)rmSetFullscreen(false)}
+function rmSaveFabPos(side,ratioY){
+ try{localStorage.setItem(RM_FAB_KEY,JSON.stringify({side,ratioY}))}catch{}
+}
+function rmWakeFab(){
+ clearTimeout(rmFabIdleTimer)
+ mobile('rmFab')?.classList.remove('idle')
+}
+function rmScheduleFabIdle(){
+ clearTimeout(rmFabIdleTimer)
+ if(rmDrawerOpen)return
+ rmFabIdleTimer=setTimeout(()=>{if(!rmDrawerOpen)mobile('rmFab')?.classList.add('idle')},3500)
+}
+function rmPlaceFab(){
+ const fab=mobile('rmFab')
+ if(!fab)return
+ const pos=rmLoadFabPos()
+ const vw=window.innerWidth,vh=window.innerHeight
+ const margin=10,size=44
+ const left=pos.side==='left'?margin:Math.max(margin,vw-size-margin)
+ const top=Math.max(12,Math.min(vh-size-12,Math.round(vh*pos.ratioY)))
+ fab.style.left=left+'px'
+ fab.style.top=top+'px'
+ fab.classList.toggle('dock-left',pos.side==='left')
+ fab.classList.toggle('dock-right',pos.side!=='left')
+ rmWakeFab()
+ rmScheduleFabIdle()
+}
 
-// Touch gestures: Trackpad + Direct Touch + Two-Finger Pinch Zoom / Pan / Scroll
+;(function initFloatingBall(){
+ const fab=mobile('rmFab')
+ if(!fab)return
+ let dragging=false,moved=false,sx=0,sy=0,ox=0,oy=0,lastTouchAt=0
+ fab.addEventListener('touchstart',e=>{
+  if(e.touches.length!==1)return
+  lastTouchAt=performance.now()
+  rmWakeFab()
+  const t=e.touches[0],r=fab.getBoundingClientRect()
+  dragging=true;moved=false
+  sx=t.clientX;sy=t.clientY;ox=r.left;oy=r.top
+  fab.classList.add('dragging')
+ },{passive:true})
+ fab.addEventListener('touchmove',e=>{
+  if(!dragging||e.touches.length!==1)return
+  const t=e.touches[0],dx=t.clientX-sx,dy=t.clientY-sy
+  if(Math.hypot(dx,dy)>10)moved=true
+  if(!moved)return
+  e.preventDefault()
+  const vw=window.innerWidth,vh=window.innerHeight,size=44
+  const nx=Math.max(4,Math.min(vw-size-4,ox+dx))
+  const ny=Math.max(8,Math.min(vh-size-8,oy+dy))
+  fab.style.left=nx+'px'
+  fab.style.top=ny+'px'
+ },{passive:false})
+ fab.addEventListener('touchend',e=>{
+  if(!dragging)return
+  lastTouchAt=performance.now()
+  dragging=false
+  fab.classList.remove('dragging')
+  if(!moved){
+   e.preventDefault()
+   rmOpenDrawer()
+   return
+  }
+  const r=fab.getBoundingClientRect(),vw=window.innerWidth,vh=window.innerHeight,size=44,margin=10
+  const side=(r.left+size/2)<vw/2?'left':'right'
+  const left=side==='left'?margin:Math.max(margin,vw-size-margin)
+  const ratioY=Math.max(0.06,Math.min(0.88,r.top/Math.max(1,vh)))
+  fab.style.left=left+'px'
+  fab.classList.toggle('dock-left',side==='left')
+  fab.classList.toggle('dock-right',side!=='left')
+  rmSaveFabPos(side,ratioY)
+  rmScheduleFabIdle()
+ },{passive:false})
+ fab.addEventListener('click',e=>{
+  // Only handle hardware mouse / non-touch clicks; touch tap is handled cleanly in touchend.
+  if(performance.now()-lastTouchAt<500)return
+  if(!rmDrawerOpen)rmOpenDrawer()
+ })
+ window.addEventListener('resize',()=>{if(rmDesktopOpen)rmPlaceFab()})
+})()
+
+// UU-style Touch Gestures: Velocity-Accelerated Trackpad + Tap-then-Drag + Direct Touch + Two-Finger Scroll/Pinch
 ;(function initMobileTouch(){
  const vp=mobile('rmViewport'),cv=mobile('rmCanvas'),inp=mobile('rmKeyInput')
  if(!vp||!cv)return
- let mode='' // 'one' | 'two' | 'direct_drag'
- let t0X=0,t0Y=0,lastX=0,lastY=0,tStart=0,moved=false
+ let mode='' // 'one' | 'two' | 'direct_drag' | 'tap_drag'
+ let t0X=0,t0Y=0,lastX=0,lastY=0,lastMoveT=0,tStart=0,moved=false
  let lastTapTime=0,lastMoveSend=0
  let longTimer=null
  let pinchDist0=0,zoom0=1,panX0=0,panY0=0,midX0=0,midY0=0,twoScrollAcc=0,twoIsZoom=false
@@ -608,9 +1335,14 @@ window.exitMobileRemoteFullscreen=()=>{if(rmFullscreen)rmSetFullscreen(false)}
    y:Math.max(0,Math.min(cv.height-1,Math.round((cy-r.top)/r.height*(cv.height-1))))
   }
  }
+ const cursorClientPos=()=>{
+  const r=cv.getBoundingClientRect()
+  if(!r.width||!r.height||!cv.width||!cv.height)return null
+  return {x:r.left+rmCurX/Math.max(1,cv.width-1)*r.width,y:r.top+rmCurY/Math.max(1,cv.height-1)*r.height}
+ }
  const sendMove=(x,y,force)=>{
   const now=performance.now()
-  if(!force&&now-lastMoveSend<25)return
+  if(!force&&now-lastMoveSend<20)return
   lastMoveSend=now
   rmSend({type:'mouse',op:'move',x:Math.round(x),y:Math.round(y),ref_w:cv.width,ref_h:cv.height})
  }
@@ -619,8 +1351,8 @@ window.exitMobileRemoteFullscreen=()=>{if(rmFullscreen)rmSetFullscreen(false)}
   if(!rmStreamLive)return
   clearTimeout(longTimer);longTimer=null
   if(e.touches.length===1){
-   const t=e.touches[0]
-   mode='one';t0X=lastX=t.clientX;t0Y=lastY=t.clientY;tStart=performance.now();moved=false
+   const t=e.touches[0],now=performance.now()
+   mode='one';t0X=lastX=t.clientX;t0Y=lastY=t.clientY;tStart=lastMoveT=now;moved=false
    if(rmTouchMode==='direct'&&rmControlMode){
     const p=toImg(t.clientX,t.clientY)
     if(p){
@@ -629,13 +1361,16 @@ window.exitMobileRemoteFullscreen=()=>{if(rmFullscreen)rmSetFullscreen(false)}
       if(mode==='one'&&!moved&&rmControlMode){
        moved=true
        rmSend({type:'mouse',op:'click',button:'right',clicks:1,x:p.x,y:p.y,ref_w:cv.width,ref_h:cv.height})
-       showAlert('ok','已发送右键','',1200)
+       rmShowTapRing(t0X,t0Y,true)
       }
-     },480)
+     },420)
     }
    }
   }else if(e.touches.length===2){
    const a=e.touches[0],b=e.touches[1]
+   if(mode==='tap_drag'||mode==='direct_drag'){
+    rmSend({type:'mouse',op:'up',button:'left',x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
+   }
    mode='two';tStart=performance.now();moved=false;twoIsZoom=false;twoScrollAcc=0
    pinchDist0=Math.hypot(b.clientX-a.clientX,b.clientY-a.clientY)
    midX0=(a.clientX+b.clientX)/2;midY0=(a.clientY+b.clientY)/2
@@ -646,18 +1381,29 @@ window.exitMobileRemoteFullscreen=()=>{if(rmFullscreen)rmSetFullscreen(false)}
  vp.addEventListener('touchmove',e=>{
   if(!rmStreamLive)return
   e.preventDefault()
-  if(e.touches.length===1&&(mode==='one'||mode==='direct_drag')){
-   const t=e.touches[0]
+  if(e.touches.length===1&&(mode==='one'||mode==='direct_drag'||mode==='tap_drag')){
+   const t=e.touches[0],now=performance.now()
    const dx=t.clientX-lastX,dy=t.clientY-lastY
-   lastX=t.clientX;lastY=t.clientY
-   if(Math.hypot(t.clientX-t0X,t.clientY-t0Y)>8){
+   const dt=Math.max(4,now-lastMoveT)
+   lastX=t.clientX;lastY=t.clientY;lastMoveT=now
+   if(Math.hypot(t.clientX-t0X,t.clientY-t0Y)>7){
     moved=true;clearTimeout(longTimer);longTimer=null
    }
    if(!rmControlMode)return
    if(rmTouchMode==='trackpad'){
-    const scale=1.35/Math.max(1,rmZoom)
-    rmCurX=Math.max(0,Math.min(cv.width-1,rmCurX+dx*scale*(cv.width/Math.max(1,cv.getBoundingClientRect().width))))
-    rmCurY=Math.max(0,Math.min(cv.height-1,rmCurY+dy*scale*(cv.height/Math.max(1,cv.getBoundingClientRect().height))))
+    // Tap-then-drag: second quick touch followed by movement grabs & drags left button smoothly.
+    if(mode==='one'&&moved&&!rmDragLocked&&lastTapTime&&(tStart-lastTapTime)<260){
+     mode='tap_drag'
+     lastTapTime=0
+     rmSend({type:'mouse',op:'down',button:'left',x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
+     mobile('rmCursor')?.classList.add('dragging')
+    }
+    const speed=Math.hypot(dx,dy)/dt // px per ms
+    const accel=1+Math.min(1.3,speed*0.95)
+    const rect=cv.getBoundingClientRect()
+    const scale=(1.15*accel)/Math.max(1,rmZoom)
+    rmCurX=Math.max(0,Math.min(cv.width-1,rmCurX+dx*scale*(cv.width/Math.max(1,rect.width))))
+    rmCurY=Math.max(0,Math.min(cv.height-1,rmCurY+dy*scale*(cv.height/Math.max(1,rect.height))))
     rmUpdateCursorEl()
     sendMove(rmCurX,rmCurY,false)
    }else if(moved){
@@ -679,14 +1425,14 @@ window.exitMobileRemoteFullscreen=()=>{if(rmFullscreen)rmSetFullscreen(false)}
    if(Math.hypot(midX-midX0,midY-midY0)>8||Math.abs(dist-pinchDist0)>8)moved=true
    if(twoIsZoom){
     rmZoom=Math.max(1,Math.min(4,zoom0*(dist/Math.max(10,pinchDist0))))
-    if(rmZoom<=1.02){rmZoom=1;rmPanX=0;rmPanY=0}
+    if(rmZoom<=1.03){rmZoom=1;rmPanX=0;rmPanY=0}
     else{rmPanX=panX0+(midX-midX0);rmPanY=panY0+(midY-midY0)}
     rmUpdateTransform()
    }else if(rmControlMode){
     const step=midY-midY0-twoScrollAcc
-    if(Math.abs(step)>=24){
-     const notches=Math.trunc(step/24)
-     twoScrollAcc+=notches*24
+    if(Math.abs(step)>=22){
+     const notches=Math.trunc(step/22)
+     twoScrollAcc+=notches*22
      rmSend({type:'mouse',op:'scroll',dx:0,dy:notches,x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
     }
    }
@@ -697,8 +1443,9 @@ window.exitMobileRemoteFullscreen=()=>{if(rmFullscreen)rmSetFullscreen(false)}
   clearTimeout(longTimer);longTimer=null
   if(!rmStreamLive)return
   const dt=performance.now()-tStart
-  if(mode==='direct_drag'&&e.touches.length===0){
+  if((mode==='direct_drag'||mode==='tap_drag')&&e.touches.length===0){
    rmSend({type:'mouse',op:'up',button:'left',x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
+   mobile('rmCursor')?.classList.toggle('dragging',rmDragLocked)
    mode=''
    return
   }
@@ -708,12 +1455,16 @@ window.exitMobileRemoteFullscreen=()=>{if(rmFullscreen)rmSetFullscreen(false)}
    if(p){
     rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
     const now=performance.now()
-    const clicks=(now-lastTapTime<320)?2:1
+    const clicks=(now-lastTapTime<310)?2:1
     lastTapTime=clicks===2?0:now
     rmSend({type:'mouse',op:'click',button:'left',clicks,x:p.x,y:p.y,ref_w:cv.width,ref_h:cv.height})
+    const vis=rmTouchMode==='direct'?{x:t0X,y:t0Y}:cursorClientPos()
+    if(vis)rmShowTapRing(vis.x,vis.y,false)
    }
   }else if(mode==='two'&&!moved&&dt<260&&rmControlMode&&e.touches.length===0){
    rmSend({type:'mouse',op:'click',button:'right',clicks:1,x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
+   const vis=cursorClientPos()
+   if(vis)rmShowTapRing(vis.x,vis.y,true)
   }
   if(e.touches.length===0)mode=''
  })
@@ -734,6 +1485,93 @@ window.exitMobileRemoteFullscreen=()=>{if(rmFullscreen)rmSetFullscreen(false)}
    if(txt&&rmControlMode&&rmStreamLive)rmSend({type:'key',op:'type',text:txt})
   })
  }
+
+ // Tablet external mouse, stylus (pen), and physical Bluetooth/magnetic keyboard support
+ const rmCodeMap={
+  Backspace:'backspace',Tab:'tab',Enter:'enter',NumpadEnter:'enter',Escape:'esc',Space:'space',
+  PageUp:'pageup',PageDown:'pagedown',End:'end',Home:'home',
+  ArrowLeft:'left',ArrowUp:'up',ArrowRight:'right',ArrowDown:'down',
+  Insert:'insert',Delete:'delete',
+  ShiftLeft:'shift',ShiftRight:'shift',ControlLeft:'ctrl',ControlRight:'ctrl',
+  AltLeft:'alt',AltRight:'alt',MetaLeft:'win',MetaRight:'win',
+  CapsLock:'capslock',PrintScreen:'printscreen',
+  Semicolon:';',Equal:'=',Comma:',',Minus:'-',Period:'.',Slash:'/',Backquote:'`',
+  BracketLeft:'[',Backslash:'\\',BracketRight:']',Quote:"'"
+ }
+ const mapHWKey=e=>{
+  const c=e.code||''
+  if(rmCodeMap[c])return rmCodeMap[c]
+  if(/^Key[A-Z]$/.test(c))return c.slice(3).toLowerCase()
+  if(/^Digit[0-9]$/.test(c))return c.slice(5)
+  if(/^F([1-9]|1[0-2])$/.test(c))return c.toLowerCase()
+  const k=(e.key||'').toLowerCase()
+  if(k.length===1&&((k>='a'&&k<='z')||(k>='0'&&k<='9')))return k
+  return ''
+ }
+ const btnName=b=>b===0?'left':b===1?'middle':b===2?'right':''
+ const heldBtns=new Set(),heldKeys=new Set()
+ window.rmReleaseHardwareInputs=()=>{
+  for(const b of [...heldBtns]){heldBtns.delete(b);rmSend({type:'mouse',op:'up',button:b})}
+  for(const k of [...heldKeys]){heldKeys.delete(k);rmSend({type:'key',op:'up',key:k})}
+ }
+ vp.addEventListener('contextmenu',e=>{if(rmDesktopOpen)e.preventDefault()})
+ vp.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='touch'||!rmDesktopOpen||!rmStreamLive||!rmControlMode||rmDrawerOpen)return
+  const p=toImg(e.clientX,e.clientY),btn=btnName(e.button)
+  if(!p||!btn)return
+  e.preventDefault()
+  rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
+  heldBtns.add(btn)
+  try{vp.setPointerCapture(e.pointerId)}catch{}
+  rmSend({type:'mouse',op:'down',button:btn,x:p.x,y:p.y,ref_w:cv.width,ref_h:cv.height})
+ })
+ vp.addEventListener('pointermove',e=>{
+  if(e.pointerType==='touch'||!rmDesktopOpen||!rmStreamLive||!rmControlMode||rmDrawerOpen)return
+  const p=toImg(e.clientX,e.clientY)
+  if(!p)return
+  rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
+  sendMove(p.x,p.y,false)
+ })
+ vp.addEventListener('pointerup',e=>{
+  if(e.pointerType==='touch')return
+  try{vp.releasePointerCapture(e.pointerId)}catch{}
+  const btn=btnName(e.button)
+  if(!btn||!heldBtns.has(btn))return
+  heldBtns.delete(btn)
+  if(!rmDesktopOpen||!rmStreamLive||!rmControlMode)return
+  const p=toImg(e.clientX,e.clientY)
+  rmSend({type:'mouse',op:'up',button:btn,x:p?p.x:Math.round(rmCurX),y:p?p.y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
+ })
+ vp.addEventListener('pointercancel',e=>{if(e.pointerType!=='touch')rmReleaseHardwareInputs()})
+ vp.addEventListener('wheel',e=>{
+  if(!rmDesktopOpen||!rmStreamLive||!rmControlMode||rmDrawerOpen)return
+  e.preventDefault()
+  const p=toImg(e.clientX,e.clientY)||{x:Math.round(rmCurX),y:Math.round(rmCurY)}
+  const toNotch=v=>v===0?0:Math.sign(v)*Math.max(1,Math.min(6,Math.round(Math.abs(v)/100)))
+  const dy=-toNotch(e.deltaY),dx=toNotch(e.deltaX)
+  if(dx||dy)rmSend({type:'mouse',op:'scroll',dx,dy,x:p.x,y:p.y,ref_w:cv.width,ref_h:cv.height})
+ },{passive:false})
+ document.addEventListener('keydown',e=>{
+  if(!rmDesktopOpen||rmDrawerOpen||!rmStreamLive||!rmControlMode)return
+  const ae=document.activeElement
+  if(ae&&(ae===inp||ae.tagName==='INPUT'||ae.tagName==='TEXTAREA'||ae.tagName==='SELECT'))return
+  if(e.isComposing||e.key==='Process'||e.keyCode===229)return
+  const key=mapHWKey(e)
+  if(!key)return
+  e.preventDefault()
+  heldKeys.add(key)
+  rmSend({type:'key',op:'down',key})
+ })
+ document.addEventListener('keyup',e=>{
+  if(!rmDesktopOpen||!rmStreamLive||!rmControlMode)return
+  const key=mapHWKey(e)
+  if(!key||!heldKeys.has(key))return
+  e.preventDefault()
+  heldKeys.delete(key)
+  rmSend({type:'key',op:'up',key})
+ })
+ window.addEventListener('blur',rmReleaseHardwareInputs)
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)rmReleaseHardwareInputs()})
 })()
 
 // ---- Mobile Remote File Browser & Transfers ----
@@ -762,7 +1600,7 @@ function rmRenderFiles(){
   listEl.innerHTML='<div class="tx-empty">当前目录为空</div>'
   return
  }
- listEl.innerHTML=sorted.map((e,i)=>{
+ listEl.innerHTML=sorted.map(e=>{
   const idx=rmEntries.indexOf(e)
   if(e.is_dir){
    return `<div class="line rm-file-row"><i data-icon="files">${glyph('files')}</i><div class="grow" onclick="rmOpenEntry(${idx})"><b>${esc(e.name)}</b><small>文件夹</small></div><div class="rm-file-acts"><button class="mini-act" style="color:#b91c1c" onclick="rmDeleteEntry(${idx})">删除</button></div></div>`
@@ -821,6 +1659,7 @@ async function rmHandleUploadFiles(fileList){
    fd.append('remote_dir',rmCurDir)
    fd.append('file',f,f.name)
    await rmAPI('/api/fs/upload',{method:'POST',body:fd})
+   rmUploadedPaths.add(rmNormPathKey(rmJoinPath(rmCurDir,f.name)))
    showAlert('ok','开始上传',f.name,2200)
   }catch(err){
    showAlert('err','上传失败',`${f.name}: ${err.message}`,4000)
@@ -839,16 +1678,91 @@ async function rmCreateFolder(){
  }catch(err){showAlert('err','创建失败',err.message,3500)}
 }
 
-async function rmDeleteEntry(idx){
+function rmNormPathKey(p){
+ return String(p||'').replace(/\\/g,'/').replace(/\/+$/,'').toLowerCase()
+}
+
+function rmCopyDelExpectedName(){
+ const name=mobile('rmDelExpectedName')?.textContent||''
+ if(!name)return
+ try{AndroidBridge.copyText(name,'已复制名称，可直接粘贴')}catch{}
+ mobile('rmDelConfirmInput')?.focus()
+}
+
+function rmDeleteEntry(idx){
  const e=rmEntries[idx]
  if(!e)return
- const ok=await appConfirm('确认删除？',`将在目标设备上删除 ${e.is_dir?'文件夹':'文件'}：${e.name}`)
- if(!ok)return
+ if(rmReadOnly||!rmConnected){
+  showAlert('warn','当前连接不可写','',2400)
+  return
+ }
+ const p=rmJoinPath(rmCurDir,e.name)
+ const isWin=rmTargetOS==='windows'
+ const rec=!!e.is_dir
+ const isUploaded=!rec&&rmUploadedPaths.has(rmNormPathKey(p))
+ rmPendingDel={path:p,recursive:rec,baseName:e.name,isWin,isUploaded}
+ mobile('rmDelTitle').textContent=rec?'确认删除文件夹':(isUploaded?'直接删除本机上传文件':'确认删除文件')
+ mobile('rmDelTypeLabel').textContent=rec?'目标文件夹（含全部子内容）：':(isUploaded?'本机上传的远程文件：':'目标文件：')
+ mobile('rmDelPathBox').textContent=p
+ mobile('rmDelPermanent').checked=!isWin||isUploaded
+ mobile('rmDelPermRow').classList.toggle('hidden',!isWin)
+ mobile('rmDelExpectedName').textContent=e.name
+ mobile('rmDelConfirmInput').value=''
+ rmUpdateDelModalUI()
+ mobile('rmDelModal').classList.remove('hidden')
+}
+
+function rmUpdateDelModalUI(){
+ if(!rmPendingDel)return
+ const perm=!rmPendingDel.isWin||mobile('rmDelPermanent').checked
+ const warn=mobile('rmDelWarnBox')
+ const wrap=mobile('rmDelConfirmWrap')
+ const input=mobile('rmDelConfirmInput')
+ const btn=mobile('rmBtnDelSubmit')
+ if(perm){
+  warn.className='rm-del-warn danger'
+  warn.textContent=rmPendingDel.isUploaded
+   ?'该文件由本机上传：将直接从目标机永久删除，不进入回收站。'
+   :(rmPendingDel.isWin
+    ?'警告：将永久删除，跳过 Windows 回收站，删除后无法常规恢复。'
+    :'警告：目标系统不是 Windows，将永久删除，不会进入回收站，无法撤销。')
+  btn.textContent=rmPendingDel.isUploaded?'确认直接删除':'确认永久删除'
+ }else{
+  warn.className='rm-del-warn safe'
+  warn.textContent=rmPendingDel.recursive
+   ?'默认将整个文件夹移入目标机 Windows 回收站（可从回收站恢复）。'
+   :'默认移入目标机 Windows 回收站（可从回收站恢复）。'
+  btn.textContent='确认移入回收站'
+ }
+ const needType=rmPendingDel.recursive||(perm&&!rmPendingDel.isUploaded)
+ wrap.classList.toggle('hidden',!needType)
+ const matched=!needType||input.value.trim()===rmPendingDel.baseName
+ btn.disabled=!matched
+}
+
+function rmCloseDelModal(){
+ rmPendingDel=null
+ mobile('rmDelModal')?.classList.add('hidden')
+}
+
+async function rmConfirmDelete(){
+ if(!rmPendingDel||rmReadOnly||!rmConnected)return
+ const perm=!rmPendingDel.isWin||mobile('rmDelPermanent').checked
+ const needType=rmPendingDel.recursive||(perm&&!rmPendingDel.isUploaded)
+ if(needType&&mobile('rmDelConfirmInput').value.trim()!==rmPendingDel.baseName)return
+ const target=rmPendingDel
+ const btn=mobile('rmBtnDelSubmit')
+ btn.disabled=true
+ btn.textContent='处理中...'
  try{
-  await rmAPI('/api/fs/delete',{method:'POST',json:{path:rmJoinPath(rmCurDir,e.name),recursive:!!e.is_dir}})
-  showAlert('ok','已删除',e.name,2200)
+  const res=await rmAPI('/api/fs/delete',{method:'POST',json:{path:target.path,recursive:target.recursive,permanent:perm}})
+  rmCloseDelModal()
+  showAlert('ok',res.trashed?'已移入目标机回收站':'已永久删除',target.baseName,2400)
   rmLoadDir(rmCurDir)
- }catch(err){showAlert('err','删除失败',err.message,3500)}
+ }catch(err){
+  showAlert('err','删除失败',err.message,3500)
+  rmUpdateDelModalUI()
+ }
 }
 
 async function rmCancelTransfer(id){
@@ -872,8 +1786,11 @@ function rmRenderTransfers(list){
     showAlert('ok','已下载到手机',t.local_path,3500)
    }else{
     showAlert('ok','上传完成',t.name,2600)
-    if(rmSubTab==='files')rmLoadDir(rmCurDir)
+    if(!rmDesktopOpen)rmLoadDir(rmCurDir)
    }
+  }else if(t.status==='error'&&!rmNotifiedDone.has(t.id)){
+   rmNotifiedDone.add(t.id)
+   showAlert('err',(t.dir==='download'?'下载失败':'上传失败'),`${t.name}: ${t.error||'未知错误'}`,4200)
   }
   const pct=t.size?Math.min(100,Math.floor(t.bytes*100/t.size)):(t.status==='done'?100:0)
   const dirTxt=t.dir==='download'?'下载':'上传'
@@ -891,14 +1808,27 @@ async function rmPollStatus(){
  try{
   const st=await rmAPI('/api/status')
   if(!st.connected){
-   rmStopStream()
-   if(rmFullscreen)rmSetFullscreen(false)
+   rmExitDesktop()
    rmStopStatusPoll()
    rmConnected=false
    mobile('rmConnected').classList.add('hidden')
-   mobile('rmPairCard').classList.remove('hidden')
+   mobile('rmPairSection').classList.remove('hidden')
+   rmRenderRecent()
    showAlert('warn','远程连接已断开','',3000)
    return
+  }
+  if(st.sys_info){
+   const info=st.sys_info
+   if(info.trusted&&!rmTrustedSession&&rmCurrentHostMeta){
+    rmTrustedSession=true
+    rmSaveTrustedHost(rmCurrentHostMeta)
+   }
+   rmAllowDesktop=info.allow_desktop!==false
+   rmDesktopViewOnly=!!info.desktop_view_only
+   rmReadOnly=!!info.read_only
+   rmFilesOnly=info.files_only!==false
+   rmElevated=!!info.elevated
+   rmSyncSessionPermUI()
   }
   rmRenderTransfers(st.transfers)
  }catch{}
@@ -911,3 +1841,7 @@ function rmStartStatusPoll(){
 function rmStopStatusPoll(){
  if(rmStatusTimer){clearInterval(rmStatusTimer);rmStatusTimer=null}
 }
+
+rmRenderTrustedHosts()
+rmRenderRecent()
+rmSyncStreamUI()

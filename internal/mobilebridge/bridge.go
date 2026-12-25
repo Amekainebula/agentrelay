@@ -30,6 +30,9 @@ type Config struct {
 	DefaultServerKey   string `json:"server_key,omitempty"`
 	DefaultTLSPin      string `json:"tls_pin,omitempty"`
 	DefaultDownloadDir string `json:"default_dir,omitempty"`
+	TempDir            string `json:"temp_dir,omitempty"`
+	IdentitySeed       string `json:"identity_seed,omitempty"`
+	ClientName         string `json:"client_name,omitempty"`
 }
 
 // TransferTask tracks one remote upload or download initiated from the mobile controller.
@@ -91,6 +94,9 @@ func (b *Bridge) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/status", b.wrap(b.handleStatus))
 	mux.HandleFunc("/api/connect", b.wrap(b.handleConnect))
+	mux.HandleFunc("/api/connect-trusted", b.wrap(b.handleConnectTrusted))
+	mux.HandleFunc("/api/connect-bind", b.wrap(b.handleConnectBind))
+	mux.HandleFunc("/api/elevate", b.wrap(b.handleElevate))
 	mux.HandleFunc("/api/disconnect", b.wrap(b.handleDisconnect))
 	mux.HandleFunc("/api/desktop/ws", b.wrap(b.handleDesktopWS))
 	mux.HandleFunc("/api/fs/ls", b.wrap(b.handleListDir))
@@ -207,10 +213,17 @@ func (b *Bridge) handleStatus(w http.ResponseWriter, r *http.Request) {
 	b.mu.Unlock()
 
 	connected := b.ctrl.Connected()
+	keyID := ""
+	if strings.TrimSpace(b.cfg.IdentitySeed) != "" {
+		if _, _, kid, err := protocol.IdentityFromSeedHex(b.cfg.IdentitySeed); err == nil {
+			keyID = kid
+		}
+	}
 	out := map[string]any{
 		"connected":       connected,
 		"waiting_confirm": waiting,
 		"transfers":       tx,
+		"identity_key_id": keyID,
 	}
 	if connected {
 		out["target"] = b.ctrl.Target()
@@ -219,51 +232,17 @@ func (b *Bridge) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (b *Bridge) handleConnect(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	var body struct {
-		Server    string `json:"server"`
-		ID        string `json:"id"`
-		Code      string `json:"code"`
-		ServerKey string `json:"server_key"`
-		TLSPin    string `json:"tls_pin"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	srv := strings.TrimSpace(body.Server)
-	if srv == "" {
-		srv = strings.TrimSpace(b.cfg.DefaultServer)
-	}
-	if srv == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请先在设置页填写中继服务器地址"})
-		return
-	}
-	key := strings.TrimSpace(body.ServerKey)
-	pin := strings.TrimSpace(body.TLSPin)
-	if netutil.SameRelay(srv, b.cfg.DefaultServer) {
-		if key == "" {
-			key = b.cfg.DefaultServerKey
-		}
-		if pin == "" {
-			pin = b.cfg.DefaultTLSPin
-		}
-	}
-
+func (b *Bridge) finishConnect(w http.ResponseWriter, r *http.Request, profile controller.Profile) {
 	b.desktopStream.Cancel()
 	b.cancelAllTransfers()
 
-	profile := controller.Profile{
-		Server:     srv,
-		ServerKey:  key,
-		TLSPin:     pin,
-		DeviceID:   strings.TrimSpace(body.ID),
-		AccessCode: strings.TrimSpace(body.Code),
+	if profile.IdentitySeed == "" {
+		profile.IdentitySeed = strings.TrimSpace(b.cfg.IdentitySeed)
 	}
+	if profile.ClientName == "" {
+		profile.ClientName = strings.TrimSpace(b.cfg.ClientName)
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	await := func(wait bool) {
@@ -291,6 +270,172 @@ func (b *Bridge) handleConnect(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"target":   target,
 		"sys_info": info,
+		"server":   profile.Server,
+		"tls_pin":  profile.TLSPin,
+	})
+}
+
+func (b *Bridge) resolveRelay(srv, key, pin string) (string, string, string, error) {
+	srv = strings.TrimSpace(srv)
+	if srv == "" {
+		srv = strings.TrimSpace(b.cfg.DefaultServer)
+	}
+	if srv == "" {
+		return "", "", "", fmt.Errorf("请先在设置页填写中继服务器地址")
+	}
+	key = strings.TrimSpace(key)
+	pin = strings.TrimSpace(pin)
+	if netutil.SameRelay(srv, b.cfg.DefaultServer) {
+		if key == "" {
+			key = b.cfg.DefaultServerKey
+		}
+		if pin == "" {
+			pin = b.cfg.DefaultTLSPin
+		}
+	}
+	return srv, key, pin, nil
+}
+
+func (b *Bridge) handleConnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		Server    string `json:"server"`
+		ID        string `json:"id"`
+		Code      string `json:"code"`
+		ServerKey string `json:"server_key"`
+		TLSPin    string `json:"tls_pin"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	srv, key, pin, err := b.resolveRelay(body.Server, body.ServerKey, body.TLSPin)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	b.finishConnect(w, r, controller.Profile{
+		Server:     srv,
+		ServerKey:  key,
+		TLSPin:     pin,
+		DeviceID:   strings.TrimSpace(body.ID),
+		AccessCode: strings.TrimSpace(body.Code),
+	})
+}
+
+func (b *Bridge) handleConnectTrusted(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		Server    string `json:"server"`
+		ID        string `json:"id"`
+		ServerKey string `json:"server_key"`
+		TLSPin    string `json:"tls_pin"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	srv, key, pin, err := b.resolveRelay(body.Server, body.ServerKey, body.TLSPin)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	b.finishConnect(w, r, controller.Profile{
+		Server:    srv,
+		ServerKey: key,
+		TLSPin:    pin,
+		DeviceID:  strings.TrimSpace(body.ID),
+		AuthMode:  protocol.AuthModeTrusted,
+	})
+}
+
+func (b *Bridge) handleConnectBind(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		Invite    string `json:"invite"`
+		Server    string `json:"server"`
+		ServerKey string `json:"server_key"`
+		TLSPin    string `json:"tls_pin"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	inv, err := protocol.DecodeBindInvite(body.Invite)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	srvRaw := strings.TrimSpace(body.Server)
+	if srvRaw == "" {
+		srvRaw = inv.Server
+	}
+	pinRaw := strings.TrimSpace(body.TLSPin)
+	if pinRaw == "" {
+		pinRaw = inv.TLSPin
+	}
+	srv, key, pin, err := b.resolveRelay(srvRaw, body.ServerKey, pinRaw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	b.finishConnect(w, r, controller.Profile{
+		Server:    srv,
+		ServerKey: key,
+		TLSPin:    pin,
+		DeviceID:  inv.DeviceID,
+		AuthMode:  protocol.AuthModeBind,
+		BindToken: inv.Token,
+	})
+}
+
+func (b *Bridge) handleElevate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !b.ctrl.Connected() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "尚未连接到目标设备"})
+		return
+	}
+	var req protocol.ElevateReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 38*time.Second)
+	defer cancel()
+	resp, err := b.ctrl.RequestElevation(ctx, req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if resp.Approved {
+		infoCtx, icancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer icancel()
+		if info, ierr := b.ctrl.SysInfo(infoCtx); ierr == nil {
+			b.mu.Lock()
+			b.sysInfo = info
+			b.mu.Unlock()
+		}
+	}
+	b.mu.Lock()
+	curInfo := b.sysInfo
+	b.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"approved":    resp.Approved,
+		"permissions": resp.Permissions,
+		"message":     resp.Message,
+		"sys_info":    curInfo,
 	})
 }
 
@@ -349,6 +494,7 @@ func (b *Bridge) handleDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Path      string `json:"path"`
 		Recursive bool   `json:"recursive"`
+		Permanent bool   `json:"permanent"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || strings.TrimSpace(body.Path) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少目标路径"})
@@ -356,7 +502,11 @@ func (b *Bridge) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	resp, err := b.ctrl.Delete(ctx, strings.TrimSpace(body.Path), body.Recursive)
+	resp, err := b.ctrl.DeleteWithOptions(ctx, protocol.DeleteReq{
+		Path:      strings.TrimSpace(body.Path),
+		Recursive: body.Recursive,
+		Permanent: body.Permanent,
+	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -498,7 +648,7 @@ func (b *Bridge) handleUpload(w http.ResponseWriter, r *http.Request) {
 			if fileName == "" || fileName == "." {
 				fileName = fmt.Sprintf("upload-%d.bin", time.Now().Unix())
 			}
-			tf, terr := os.CreateTemp("", "agentrelay-mobile-up-*")
+			tf, terr := b.createTempUploadFile()
 			if terr != nil {
 				_ = part.Close()
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": terr.Error()})
@@ -643,6 +793,33 @@ func (b *Bridge) finishTransfer(entry *activeTransfer, finalSize int64, err erro
 		entry.task.Error = err.Error()
 	}
 	b.mu.Unlock()
+}
+
+func (b *Bridge) createTempUploadFile() (*os.File, error) {
+	candidates := []string{
+		strings.TrimSpace(b.cfg.TempDir),
+		os.TempDir(),
+		".",
+	}
+	var lastErr error
+	for _, dir := range candidates {
+		if dir == "" {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			lastErr = err
+			continue
+		}
+		f, err := os.CreateTemp(dir, "agentrelay-mobile-up-*")
+		if err == nil {
+			return f, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("无法创建上传临时文件")
+	}
+	return nil, lastErr
 }
 
 func (b *Bridge) cancelAllTransfers() {

@@ -55,13 +55,23 @@ func TestDesktopInputQueueCoalescingAndOrder(t *testing.T) {
 
 func TestNormalizeDesktopStreamConfig(t *testing.T) {
 	cfg := normalizeDesktopStreamConfig(desktopStreamConfig{
-		DisplayID: -5,
-		MaxWidth:  100,
-		Quality:   10,
-		FPS:       99,
+		DisplayID:      -5,
+		MaxWidth:       100,
+		Quality:        10,
+		FPS:            99,
+		MaxBitrateKbps: 100,
 	})
-	if cfg.DisplayID != 0 || cfg.MaxWidth != 480 || cfg.Quality != 35 || cfg.FPS != 30 {
+	if cfg.DisplayID != 0 || cfg.MaxWidth != 480 || cfg.Quality != 35 || cfg.FPS != 60 || cfg.MaxBitrateKbps != 300 {
 		t.Fatalf("unexpected clamped config: %+v", cfg)
+	}
+	hi := normalizeDesktopStreamConfig(desktopStreamConfig{
+		MaxWidth:       4096,
+		Quality:        99,
+		FPS:            60,
+		MaxBitrateKbps: 99999,
+	})
+	if hi.MaxWidth != 2560 || hi.Quality != 92 || hi.FPS != 60 || hi.MaxBitrateKbps != 20000 {
+		t.Fatalf("unexpected upper clamped config: %+v", hi)
 	}
 }
 
