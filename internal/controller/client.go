@@ -508,6 +508,13 @@ func (c *Client) DesktopBatch(ctx context.Context, req protocol.DesktopBatchReq)
 	return resp, data, nil
 }
 
+// ReleaseDesktop notifies the target agent that the controller stopped viewing/controlling the desktop,
+// allowing the target to hide its active desktop-control HUD immediately without dropping the session.
+func (c *Client) ReleaseDesktop(ctx context.Context) error {
+	var resp map[string]any
+	return c.Call(ctx, protocol.ActionDesktopRelease, map[string]any{}, &resp)
+}
+
 // UITree returns visible windows and accessible UI Automation elements of the target window.
 func (c *Client) UITree(ctx context.Context, req protocol.UITreeReq) (protocol.UITreeResp, error) {
 	var resp protocol.UITreeResp

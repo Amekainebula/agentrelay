@@ -1031,6 +1031,16 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			}
 		}
 
+	case protocol.ActionDesktopRelease:
+		c.mu.Lock()
+		c.lastCapture = nil
+		c.mu.Unlock()
+		if c.overlay != nil {
+			c.overlay.Hide()
+		}
+		c.logf("SCREEN RELEASE 控制端已停止远程桌面画面")
+		res = map[string]any{"ok": true}
+
 	case protocol.ActionUITree:
 		if err = c.checkDesktopAllowed(); err != nil {
 			break

@@ -342,6 +342,7 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 	}
 	const pipelineDepth = 2
 	inflight := make(chan chan frameJobResult, pipelineDepth)
+	var inflightRPCs sync.WaitGroup
 	var consecutiveUnchanged atomic.Int32
 	var streamErrBackoff atomic.Bool
 
@@ -530,7 +531,9 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 			case inflight <- resCh:
 			}
 
+			inflightRPCs.Add(1)
 			go func(r protocol.ScreenCaptureReq, g uint64, out chan<- frameJobResult) {
+				defer inflightRPCs.Done()
 				start := time.Now()
 				cctx, ccancel := context.WithTimeout(ctx, 10*time.Second)
 				resp, data, cerr := a.ctrlClient.CaptureScreen(cctx, r)
@@ -658,4 +661,17 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	inQueue.close()
 	wg.Wait()
+	inflightRPCs.Wait()
+
+	// Notify the target agent immediately so its glowing border and HUD hide when we stop viewing.
+	if a.ctrlClient.Connected() {
+		a.mu.Lock()
+		isLatest := a.desktopStreamID == myID
+		a.mu.Unlock()
+		if isLatest {
+			rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = a.ctrlClient.ReleaseDesktop(rctx)
+			rcancel()
+		}
+	}
 }

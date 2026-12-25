@@ -177,8 +177,9 @@ const (
 	ActionScreenCapture  = "screen_capture"
 	ActionMouseInput    = "mouse_input"
 	ActionKeyboardInput = "keyboard_input"
-	ActionDesktopBatch  = "desktop_batch"
-	ActionUITree        = "ui_tree"
+	ActionDesktopBatch   = "desktop_batch"
+	ActionDesktopRelease = "desktop_release"
+	ActionUITree         = "ui_tree"
 )
 
 // SysInfoResp describes the target machine environment.
