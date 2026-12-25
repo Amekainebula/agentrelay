@@ -1390,23 +1390,35 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool)
 		reg = &r
 	}
 	capRes, err := desktop.CaptureScreen(desktop.CaptureOptions{
-		DisplayID:  req.DisplayID,
-		Region:     reg,
-		MaxWidth:   req.MaxWidth,
-		Format:     req.Format,
-		Quality:    req.Quality,
-		DrawCursor: drawCursor,
-		PrevHash:   req.PrevHash,
-		Stream:     req.Stream,
+		DisplayID:     req.DisplayID,
+		Region:        reg,
+		MaxWidth:      req.MaxWidth,
+		Format:        req.Format,
+		Quality:       req.Quality,
+		DrawCursor:    drawCursor,
+		PrevHash:      req.PrevHash,
+		Stream:        req.Stream,
+		TileMode:      req.TileMode,
+		ForceKeyframe: req.ForceKeyframe,
 	})
 	if err != nil {
 		return protocol.ScreenCaptureResp{}, nil, err
 	}
 	cp := capRes
 	cp.Data = nil
+	cp.Tiles = nil
 	c.mu.Lock()
 	c.lastCapture = &cp
 	c.mu.Unlock()
+	var protoTiles []protocol.TilePatch
+	if len(capRes.Tiles) > 0 {
+		protoTiles = make([]protocol.TilePatch, len(capRes.Tiles))
+		for i, t := range capRes.Tiles {
+			protoTiles[i] = protocol.TilePatch{
+				X: t.X, Y: t.Y, W: t.W, H: t.H, Offset: t.Offset, Length: t.Length,
+			}
+		}
+	}
 	out := protocol.ScreenCaptureResp{
 		MimeType:      capRes.MimeType,
 		DisplayID:     capRes.DisplayID,
@@ -1422,6 +1434,10 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool)
 		Bytes:         len(capRes.Data),
 		FrameHash:     capRes.FrameHash,
 		Unchanged:     capRes.Unchanged,
+		FrameID:       capRes.FrameID,
+		BaseFrameID:   capRes.BaseFrameID,
+		Incremental:   capRes.Incremental,
+		Tiles:         protoTiles,
 	}
 	if capRes.Unchanged {
 		return out, nil, nil

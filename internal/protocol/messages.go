@@ -562,37 +562,53 @@ type ScreenListResp struct {
 	CursorY     int           `json:"cursor_y"`
 }
 
+// TilePatch locates one encoded dirty-region JPEG inside an incremental frame's binary buffer.
+type TilePatch struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	W      int `json:"w"`
+	H      int `json:"h"`
+	Offset int `json:"offset"`
+	Length int `json:"length"`
+}
+
 // ScreenCaptureReq requests a screenshot from the target machine.
 type ScreenCaptureReq struct {
-	DisplayID  int         `json:"display_id,omitempty"` // 0 = primary, >0 = secondary, -1 = all monitors
-	Region     *ScreenRect `json:"region,omitempty"`     // optional crop region in virtual screen pixels
-	MaxWidth   int         `json:"max_width,omitempty"`  // default 1280, max 2560
-	Format     string      `json:"format,omitempty"`     // "jpeg" (default) or "png"
-	Quality    int         `json:"quality,omitempty"`    // 30..95 (default 80)
-	DrawCursor *bool       `json:"draw_cursor,omitempty"`
-	Binary     bool        `json:"binary,omitempty"`
-	PrevHash   string      `json:"prev_hash,omitempty"` // optional previous frame hash to skip encoding unchanged frames
-	Stream     bool        `json:"stream,omitempty"`    // interactive remote desktop streaming mode
+	DisplayID     int         `json:"display_id,omitempty"` // 0 = primary, >0 = secondary, -1 = all monitors
+	Region        *ScreenRect `json:"region,omitempty"`     // optional crop region in virtual screen pixels
+	MaxWidth      int         `json:"max_width,omitempty"`  // default 1280, max 2560
+	Format        string      `json:"format,omitempty"`     // "jpeg" (default) or "png"
+	Quality       int         `json:"quality,omitempty"`    // 30..95 (default 80)
+	DrawCursor    *bool       `json:"draw_cursor,omitempty"`
+	Binary        bool        `json:"binary,omitempty"`
+	PrevHash      string      `json:"prev_hash,omitempty"`      // optional previous frame hash to skip encoding unchanged frames
+	Stream        bool        `json:"stream,omitempty"`         // interactive remote desktop streaming mode
+	TileMode      bool        `json:"tile_mode,omitempty"`      // opt into dirty-tile incremental JPEG updates
+	ForceKeyframe bool        `json:"force_keyframe,omitempty"` // force a full keyframe and reset tile baseline
 }
 
 // ScreenCaptureResp returns screenshot metadata (and base64 payload when binary frames are unavailable).
 type ScreenCaptureResp struct {
-	MimeType      string     `json:"mime_type"`
-	DisplayID     int        `json:"display_id"`
-	CaptureRect   ScreenRect `json:"capture_rect"`
-	ImageWidth    int        `json:"image_width"`
-	ImageHeight   int        `json:"image_height"`
-	DPIScale      float64    `json:"dpi_scale"`
-	CursorX       int        `json:"cursor_x"`
-	CursorY       int        `json:"cursor_y"`
-	CursorInImage bool       `json:"cursor_in_image"`
-	CursorImageX  int        `json:"cursor_image_x"`
-	CursorImageY  int        `json:"cursor_image_y"`
-	Bytes         int        `json:"bytes"`
-	Binary        bool       `json:"binary,omitempty"`
-	DataBase64    string     `json:"data_base64,omitempty"`
-	FrameHash     string     `json:"frame_hash,omitempty"`
-	Unchanged     bool       `json:"unchanged,omitempty"`
+	MimeType      string      `json:"mime_type"`
+	DisplayID     int         `json:"display_id"`
+	CaptureRect   ScreenRect  `json:"capture_rect"`
+	ImageWidth    int         `json:"image_width"`
+	ImageHeight   int         `json:"image_height"`
+	DPIScale      float64     `json:"dpi_scale"`
+	CursorX       int         `json:"cursor_x"`
+	CursorY       int         `json:"cursor_y"`
+	CursorInImage bool        `json:"cursor_in_image"`
+	CursorImageX  int         `json:"cursor_image_x"`
+	CursorImageY  int         `json:"cursor_image_y"`
+	Bytes         int         `json:"bytes"`
+	Binary        bool        `json:"binary,omitempty"`
+	DataBase64    string      `json:"data_base64,omitempty"`
+	FrameHash     string      `json:"frame_hash,omitempty"`
+	Unchanged     bool        `json:"unchanged,omitempty"`
+	FrameID       uint64      `json:"frame_id,omitempty"`
+	BaseFrameID   uint64      `json:"base_frame_id,omitempty"`
+	Incremental   bool        `json:"incremental,omitempty"`
+	Tiles         []TilePatch `json:"tiles,omitempty"`
 }
 
 // MouseInputReq requests a mouse action on the target desktop.

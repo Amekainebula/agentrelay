@@ -60,33 +60,39 @@ type ScreenInfo struct {
 
 // CaptureOptions configures a screenshot request.
 type CaptureOptions struct {
-	DisplayID  int    // 0 = primary, >0 = secondary, -1 = full virtual desktop
-	Region     *Rect  // optional virtual-screen crop region
-	MaxWidth   int    // max output image width (default 1280, clamped 320..2560)
-	Format     string // "jpeg" (default) or "png"
-	Quality    int    // JPEG quality 30..95 (default 80)
-	DrawCursor bool   // overlay a visible cursor indicator in the screenshot
-	MaxBytes   int    // upper bound for encoded image bytes (default 1.4 MiB)
-	PrevHash   string // skip encoding when frame hash matches PrevHash
-	Stream     bool   // interactive streaming mode (tighter throttle)
+	DisplayID     int    // 0 = primary, >0 = secondary, -1 = full virtual desktop
+	Region        *Rect  // optional virtual-screen crop region
+	MaxWidth      int    // max output image width (default 1280, clamped 320..2560)
+	Format        string // "jpeg" (default) or "png"
+	Quality       int    // JPEG quality 30..95 (default 80)
+	DrawCursor    bool   // overlay a visible cursor indicator in the screenshot
+	MaxBytes      int    // upper bound for encoded image bytes (default 1.4 MiB)
+	PrevHash      string // skip encoding when frame hash matches PrevHash
+	Stream        bool   // interactive streaming mode (tighter throttle)
+	TileMode      bool   // emit dirty-tile incremental JPEG updates when baseline matches
+	ForceKeyframe bool   // reset tile baseline and emit a full keyframe
 }
 
 // CaptureResult holds an encoded screenshot and exact coordinate metadata.
 type CaptureResult struct {
-	Data          []byte  `json:"-"`
-	MimeType      string  `json:"mime_type"`
-	DisplayID     int     `json:"display_id"`
-	CaptureRect   Rect    `json:"capture_rect"`
-	ImageWidth    int     `json:"image_width"`
-	ImageHeight   int     `json:"image_height"`
-	DPIScale      float64 `json:"dpi_scale"`
-	CursorX       int     `json:"cursor_x"`
-	CursorY       int     `json:"cursor_y"`
-	CursorInImage bool    `json:"cursor_in_image"`
-	CursorImageX  int     `json:"cursor_image_x"`
-	CursorImageY  int     `json:"cursor_image_y"`
-	FrameHash     string  `json:"frame_hash,omitempty"`
-	Unchanged     bool    `json:"unchanged,omitempty"`
+	Data          []byte      `json:"-"`
+	MimeType      string      `json:"mime_type"`
+	DisplayID     int         `json:"display_id"`
+	CaptureRect   Rect        `json:"capture_rect"`
+	ImageWidth    int         `json:"image_width"`
+	ImageHeight   int         `json:"image_height"`
+	DPIScale      float64     `json:"dpi_scale"`
+	CursorX       int         `json:"cursor_x"`
+	CursorY       int         `json:"cursor_y"`
+	CursorInImage bool        `json:"cursor_in_image"`
+	CursorImageX  int         `json:"cursor_image_x"`
+	CursorImageY  int         `json:"cursor_image_y"`
+	FrameHash     string      `json:"frame_hash,omitempty"`
+	Unchanged     bool        `json:"unchanged,omitempty"`
+	FrameID       uint64      `json:"frame_id,omitempty"`
+	BaseFrameID   uint64      `json:"base_frame_id,omitempty"`
+	Incremental   bool        `json:"incremental,omitempty"`
+	Tiles         []TilePatch `json:"tiles,omitempty"`
 }
 
 // MouseOptions describes a mouse action request.

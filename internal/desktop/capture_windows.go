@@ -103,7 +103,10 @@ var (
 	captureMu          sync.Mutex
 	lastCaptureAt      time.Time
 	minCaptureInterval = 80 * time.Millisecond
-	minStreamInterval  = 40 * time.Millisecond
+	minStreamInterval  = 25 * time.Millisecond
+	reusableBGRA       []byte
+	reusableRGBA       *image.RGBA
+	tileBase           TileBaseline
 	enumMu             sync.Mutex
 	enumResult         []Display
 )
@@ -277,26 +280,118 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 		dpiScale = info.Displays[displayID].DPIScale
 	}
 
-	rawImg, err := grabRectRGBA(rect)
+	bgra, err := grabRectBGRA(rect)
 	if err != nil {
 		return CaptureResult{}, err
 	}
 
-	outImg := rawImg
+	outW, outH := rect.Width, rect.Height
 	if rect.Width > opts.MaxWidth {
-		newH := int(math.Round(float64(rect.Height) * float64(opts.MaxWidth) / float64(rect.Width)))
-		if newH < 1 {
-			newH = 1
+		outW = opts.MaxWidth
+		outH = int(math.Round(float64(rect.Height) * float64(opts.MaxWidth) / float64(rect.Width)))
+		if outH < 1 {
+			outH = 1
 		}
-		outImg = scaleRGBA(rawImg, opts.MaxWidth, newH)
 	}
-
-	outW := outImg.Bounds().Dx()
-	outH := outImg.Bounds().Dy()
+	reusableRGBA = ScaleBGRAToRGBA(bgra, rect.Width, rect.Height, outW, outH, reusableRGBA)
+	outImg := reusableRGBA
 
 	curImgX, curImgY, curIn := ScreenToImage(info.CursorX, info.CursorY, rect, outW, outH)
 	if curIn && opts.DrawCursor {
 		drawCursorMarker(outImg, curImgX, curImgY)
+	}
+
+	// Dirty-tile incremental path for interactive JPEG streaming.
+	if opts.TileMode && opts.Format == "jpeg" {
+		tileKey := fmt.Sprintf("%d:%d,%d,%d,%d:%dx%d:q%d:c%t", displayID, rect.Left, rect.Top, rect.Width, rect.Height, outW, outH, opts.Quality, opts.DrawCursor)
+		cols, rows, hashes := ComputeTileHashes(outImg, DefaultTileSize)
+		sameBase := !opts.ForceKeyframe && tileBase.FrameID > 0 && tileBase.Key == tileKey && tileBase.Cols == cols && tileBase.Rows == rows && len(tileBase.Hashes) == len(hashes)
+		if sameBase {
+			rects, _ := DiffTileRects(outW, outH, DefaultTileSize, cols, rows, tileBase.Hashes, hashes)
+			if len(rects) == 0 {
+				return CaptureResult{
+					MimeType:      "image/jpeg",
+					DisplayID:     displayID,
+					CaptureRect:   rect,
+					ImageWidth:    outW,
+					ImageHeight:   outH,
+					DPIScale:      dpiScale,
+					CursorX:       info.CursorX,
+					CursorY:       info.CursorY,
+					CursorInImage: curIn,
+					CursorImageX:  curImgX,
+					CursorImageY:  curImgY,
+					FrameID:       tileBase.FrameID,
+					BaseFrameID:   tileBase.FrameID,
+					Unchanged:     true,
+				}, nil
+			}
+			tileBytes, patches, ok, terr := EncodeDirtyTiles(outImg, rects, opts.Quality, opts.MaxBytes)
+			if terr != nil {
+				return CaptureResult{}, terr
+			}
+			if ok {
+				baseID := tileBase.FrameID
+				tileBase.FrameID++
+				tileBase.Hashes = hashes
+				return CaptureResult{
+					Data:          tileBytes,
+					MimeType:      "image/jpeg",
+					DisplayID:     displayID,
+					CaptureRect:   rect,
+					ImageWidth:    outW,
+					ImageHeight:   outH,
+					DPIScale:      dpiScale,
+					CursorX:       info.CursorX,
+					CursorY:       info.CursorY,
+					CursorInImage: curIn,
+					CursorImageX:  curImgX,
+					CursorImageY:  curImgY,
+					FrameID:       tileBase.FrameID,
+					BaseFrameID:   baseID,
+					Incremental:   true,
+					Tiles:         patches,
+				}, nil
+			}
+		}
+
+		// Emit a full JPEG keyframe and establish the new tile baseline.
+		data, mime, finalW, finalH, err := encodeBounded(outImg, "jpeg", opts.Quality, opts.MaxBytes)
+		if err != nil {
+			return CaptureResult{}, err
+		}
+		if curIn && (finalW != outW || finalH != outH) {
+			curImgX, curImgY, _ = ScreenToImage(info.CursorX, info.CursorY, rect, finalW, finalH)
+		}
+		tileBase.FrameID++
+		if finalW == outW && finalH == outH {
+			tileBase.Key = tileKey
+			tileBase.Width = outW
+			tileBase.Height = outH
+			tileBase.TileSz = DefaultTileSize
+			tileBase.Cols = cols
+			tileBase.Rows = rows
+			tileBase.Hashes = hashes
+		} else {
+			// encodeBounded downscaled to fit MaxBytes; force next frame to establish fresh baseline.
+			tileBase.Key = ""
+			tileBase.Hashes = nil
+		}
+		return CaptureResult{
+			Data:          data,
+			MimeType:      mime,
+			DisplayID:     displayID,
+			CaptureRect:   rect,
+			ImageWidth:    finalW,
+			ImageHeight:   finalH,
+			DPIScale:      dpiScale,
+			CursorX:       info.CursorX,
+			CursorY:       info.CursorY,
+			CursorInImage: curIn,
+			CursorImageX:  curImgX,
+			CursorImageY:  curImgY,
+			FrameID:       tileBase.FrameID,
+		}, nil
 	}
 
 	frameHash := hashFrame(outImg, rect, displayID, curIn, curImgX, curImgY, opts.DrawCursor)
@@ -369,7 +464,7 @@ func hashFrame(img *image.RGBA, rect Rect, displayID int, curIn bool, curX, curY
 	return strconv.FormatUint(h.Sum64(), 16)
 }
 
-func grabRectRGBA(r Rect) (*image.RGBA, error) {
+func grabRectBGRA(r Rect) ([]byte, error) {
 	hdcScreen, _, _ := procGetDC.Call(0)
 	if hdcScreen == 0 {
 		return nil, errors.New("GetDC(0) 失败")
@@ -408,7 +503,11 @@ func grabRectRGBA(r Rect) (*image.RGBA, error) {
 	bi.BmiHeader.BiBitCount = 32
 	bi.BmiHeader.BiCompression = biRGB
 
-	buf := make([]byte, r.Width*r.Height*4)
+	need := r.Width * r.Height * 4
+	if cap(reusableBGRA) < need {
+		reusableBGRA = make([]byte, need)
+	}
+	buf := reusableBGRA[:need]
 	lines, _, err := procGetDIBits.Call(
 		hdcMem, hbm, 0, uintptr(r.Height),
 		uintptr(unsafe.Pointer(&buf[0])),
@@ -418,17 +517,7 @@ func grabRectRGBA(r Rect) (*image.RGBA, error) {
 	if lines == 0 {
 		return nil, fmt.Errorf("GetDIBits 读取像素失败: %v", err)
 	}
-
-	// Convert BGRA -> RGBA in place with opaque alpha.
-	for i := 0; i < len(buf); i += 4 {
-		buf[i], buf[i+2] = buf[i+2], buf[i]
-		buf[i+3] = 255
-	}
-	return &image.RGBA{
-		Pix:    buf,
-		Stride: r.Width * 4,
-		Rect:   image.Rect(0, 0, r.Width, r.Height),
-	}, nil
+	return buf, nil
 }
 
 func scaleRGBA(src *image.RGBA, dstW, dstH int) *image.RGBA {

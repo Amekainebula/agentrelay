@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -43,8 +44,8 @@ func defaultDesktopStreamConfig() desktopStreamConfig {
 	return desktopStreamConfig{
 		DisplayID:  0,
 		MaxWidth:   1280,
-		Quality:    72,
-		FPS:        15,
+		Quality:    70,
+		FPS:        24,
 		DrawCursor: true,
 	}
 }
@@ -62,8 +63,8 @@ func normalizeDesktopStreamConfig(cfg desktopStreamConfig) desktopStreamConfig {
 	}
 	if cfg.FPS < 1 {
 		cfg.FPS = 1
-	} else if cfg.FPS > 24 {
-		cfg.FPS = 24
+	} else if cfg.FPS > 30 {
+		cfg.FPS = 30
 	}
 	if cfg.DisplayID < -1 {
 		cfg.DisplayID = 0
@@ -256,7 +257,8 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 
 	var cfgMu sync.Mutex
 	cfg := defaultDesktopStreamConfig()
-	forceResetHash := true
+	var cfgGen uint64 = 1
+	needKeyframe := true
 	resetErrNotice := false
 	wakeCh := make(chan struct{}, 1)
 	signalWake := func() {
@@ -330,15 +332,143 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Frame streaming goroutine: adaptive rate with unchanged-frame skipping.
+	// Pipelined dirty-tile streaming: up to 2 in-flight capture RPCs delivered in strict FIFO order.
+	type frameJobResult struct {
+		gen     uint64
+		resp    protocol.ScreenCaptureResp
+		data    []byte
+		elapsed time.Duration
+		err     error
+	}
+	const pipelineDepth = 2
+	inflight := make(chan chan frameJobResult, pipelineDepth)
+	var consecutiveUnchanged atomic.Int32
+	var streamErrBackoff atomic.Bool
+
+	// Delivery goroutine: consumes completed frames in dispatch order and writes to local WS.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ready := fetchScreens()
-		var prevHash string
-		var idleBackoff time.Duration
 		var lastErrSent string
+		var lastSentFrameID uint64
+		var lastDeliveredGen uint64
 		var frameTimes []time.Time
+
+		for ch := range inflight {
+			var res frameJobResult
+			select {
+			case <-ctx.Done():
+				return
+			case res = <-ch:
+			}
+			if ctx.Err() != nil {
+				return
+			}
+
+			cfgMu.Lock()
+			curGen := cfgGen
+			if resetErrNotice {
+				lastErrSent = ""
+				resetErrNotice = false
+			}
+			cfgMu.Unlock()
+
+			if res.gen < curGen {
+				// Discard stale frame from an earlier display/quality configuration.
+				continue
+			}
+
+			if res.err != nil {
+				streamErrBackoff.Store(true)
+				code := classifyDesktopError(res.err)
+				if res.err.Error() != lastErrSent {
+					lastErrSent = res.err.Error()
+					sendError(code, res.err.Error())
+				}
+				if code == "disconnected" {
+					cancel()
+					return
+				}
+				cfgMu.Lock()
+				needKeyframe = true
+				cfgMu.Unlock()
+				continue
+			}
+
+			streamErrBackoff.Store(false)
+			lastErrSent = ""
+
+			// Guard against misaligned incremental patches (e.g. after transient error/reset).
+			if res.resp.Incremental && (res.gen != lastDeliveredGen || res.resp.BaseFrameID == 0 || res.resp.BaseFrameID != lastSentFrameID) {
+				cfgMu.Lock()
+				needKeyframe = true
+				cfgMu.Unlock()
+				signalWake()
+				continue
+			}
+
+			lastDeliveredGen = res.gen
+			if res.resp.FrameID != 0 {
+				lastSentFrameID = res.resp.FrameID
+			}
+			if res.resp.CaptureRect.Width > 0 && res.resp.CaptureRect.Height > 0 {
+				lastRectMu.Lock()
+				r := res.resp.CaptureRect
+				lastCaptureRect = &r
+				lastRectMu.Unlock()
+			}
+
+			now := time.Now()
+			if !res.resp.Unchanged {
+				consecutiveUnchanged.Store(0)
+				frameTimes = append(frameTimes, now)
+			} else {
+				consecutiveUnchanged.Add(1)
+			}
+			cutoff := now.Add(-2 * time.Second)
+			keep := 0
+			for keep < len(frameTimes) && frameTimes[keep].Before(cutoff) {
+				keep++
+			}
+			if keep > 0 {
+				frameTimes = frameTimes[keep:]
+			}
+			fps := float64(len(frameTimes)) / 2.0
+
+			meta := map[string]any{
+				"type":         "frame_meta",
+				"display_id":   res.resp.DisplayID,
+				"capture_rect": res.resp.CaptureRect,
+				"image_width":  res.resp.ImageWidth,
+				"image_height": res.resp.ImageHeight,
+				"dpi_scale":    res.resp.DPIScale,
+				"bytes":        len(res.data),
+				"rtt_ms":       res.elapsed.Milliseconds(),
+				"fps":          fps,
+				"unchanged":    res.resp.Unchanged,
+				"incremental":  res.resp.Incremental,
+				"tiles":        res.resp.Tiles,
+			}
+			if res.resp.Unchanged {
+				if err := sendJSON(meta); err != nil {
+					cancel()
+					return
+				}
+			} else {
+				if err := sendFrame(meta, res.data); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	// Dispatcher goroutine: schedules capture RPCs with 2-deep pipeline when active and gentle backoff when idle.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(inflight)
+		ready := fetchScreens()
 
 		waitNext := func(d time.Duration) bool {
 			if d <= 0 {
@@ -362,118 +492,68 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !ready {
-				if !waitNext(1200 * time.Millisecond) {
+				if !waitNext(1000 * time.Millisecond) {
 					return
 				}
 				ready = fetchScreens()
 				continue
 			}
+			if streamErrBackoff.Load() {
+				if !waitNext(900 * time.Millisecond) {
+					return
+				}
+			}
 
 			cfgMu.Lock()
 			cur := cfg
-			if forceResetHash {
-				prevHash = ""
-				forceResetHash = false
-			}
-			if resetErrNotice {
-				lastErrSent = ""
-				resetErrNotice = false
-			}
+			gen := cfgGen
+			forceKF := needKeyframe
+			needKeyframe = false
 			cfgMu.Unlock()
 
 			dc := cur.DrawCursor
 			req := protocol.ScreenCaptureReq{
-				DisplayID:  cur.DisplayID,
-				MaxWidth:   cur.MaxWidth,
-				Format:     "jpeg",
-				Quality:    cur.Quality,
-				DrawCursor: &dc,
-				PrevHash:   prevHash,
-				Stream:     true,
+				DisplayID:     cur.DisplayID,
+				MaxWidth:      cur.MaxWidth,
+				Format:        "jpeg",
+				Quality:       cur.Quality,
+				DrawCursor:    &dc,
+				Stream:        true,
+				TileMode:      true,
+				ForceKeyframe: forceKF,
 			}
 
-			start := time.Now()
-			cctx, ccancel := context.WithTimeout(ctx, 10*time.Second)
-			resp, data, cerr := a.ctrlClient.CaptureScreen(cctx, req)
-			ccancel()
-			elapsed := time.Since(start)
-
-			if cerr != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				code := classifyDesktopError(cerr)
-				if cerr.Error() != lastErrSent {
-					lastErrSent = cerr.Error()
-					sendError(code, cerr.Error())
-				}
-				if code == "disconnected" {
-					return
-				}
-				if !waitNext(1000 * time.Millisecond) {
-					return
-				}
-				continue
+			resCh := make(chan frameJobResult, 1)
+			select {
+			case <-ctx.Done():
+				return
+			case inflight <- resCh:
 			}
 
-			lastErrSent = ""
-			if resp.FrameHash != "" {
-				prevHash = resp.FrameHash
-			}
-			if resp.CaptureRect.Width > 0 && resp.CaptureRect.Height > 0 {
-				lastRectMu.Lock()
-				r := resp.CaptureRect
-				lastCaptureRect = &r
-				lastRectMu.Unlock()
-			}
-
-			now := time.Now()
-			if !resp.Unchanged {
-				frameTimes = append(frameTimes, now)
-				idleBackoff = 0
-			} else {
-				if idleBackoff < 180*time.Millisecond {
-					idleBackoff += 40 * time.Millisecond
+			go func(r protocol.ScreenCaptureReq, g uint64, out chan<- frameJobResult) {
+				start := time.Now()
+				cctx, ccancel := context.WithTimeout(ctx, 10*time.Second)
+				resp, data, cerr := a.ctrlClient.CaptureScreen(cctx, r)
+				ccancel()
+				out <- frameJobResult{
+					gen:     g,
+					resp:    resp,
+					data:    data,
+					elapsed: time.Since(start),
+					err:     cerr,
 				}
-			}
-			cutoff := now.Add(-2 * time.Second)
-			keep := 0
-			for keep < len(frameTimes) && frameTimes[keep].Before(cutoff) {
-				keep++
-			}
-			if keep > 0 {
-				frameTimes = frameTimes[keep:]
-			}
-			fps := float64(len(frameTimes)) / 2.0
-
-			meta := map[string]any{
-				"type":         "frame_meta",
-				"display_id":   resp.DisplayID,
-				"capture_rect": resp.CaptureRect,
-				"image_width":  resp.ImageWidth,
-				"image_height": resp.ImageHeight,
-				"dpi_scale":    resp.DPIScale,
-				"bytes":        len(data),
-				"rtt_ms":       elapsed.Milliseconds(),
-				"fps":          fps,
-				"unchanged":    resp.Unchanged,
-			}
-			if resp.Unchanged {
-				if err := sendJSON(meta); err != nil {
-					return
-				}
-			} else {
-				if err := sendFrame(meta, data); err != nil {
-					return
-				}
-			}
+			}(req, gen, resCh)
 
 			targetGap := time.Second / time.Duration(cur.FPS)
-			sleepDur := targetGap - elapsed
-			if resp.Unchanged && idleBackoff > sleepDur {
-				sleepDur = idleBackoff
+			idle := consecutiveUnchanged.Load()
+			if idle > 0 {
+				// Screen is static: back off gently so idle bandwidth stays near zero.
+				idleGap := time.Duration(min(int(idle)*45+60, 180)) * time.Millisecond
+				if idleGap > targetGap {
+					targetGap = idleGap
+				}
 			}
-			if !waitNext(sleepDur) {
+			if !waitNext(targetGap) {
 				return
 			}
 		}
@@ -509,24 +589,32 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 				cfg.DrawCursor = *msg.DrawCursor
 			}
 			cfg = normalizeDesktopStreamConfig(cfg)
-			forceResetHash = true
+			cfgGen++
+			needKeyframe = true
 			cfgMu.Unlock()
+			consecutiveUnchanged.Store(0)
 			signalWake()
 
 		case "force_frame":
 			cfgMu.Lock()
-			forceResetHash = true
+			cfgGen++
+			needKeyframe = true
 			resetErrNotice = true
 			cfgMu.Unlock()
+			consecutiveUnchanged.Store(0)
+			streamErrBackoff.Store(false)
 			signalWake()
 
 		case "refresh_screens":
 			go func() {
 				if fetchScreens() {
 					cfgMu.Lock()
-					forceResetHash = true
+					cfgGen++
+					needKeyframe = true
 					resetErrNotice = true
 					cfgMu.Unlock()
+					consecutiveUnchanged.Store(0)
+					streamErrBackoff.Store(false)
 					signalWake()
 				}
 			}()

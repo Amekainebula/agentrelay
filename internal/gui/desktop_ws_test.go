@@ -48,7 +48,7 @@ func TestNormalizeDesktopStreamConfig(t *testing.T) {
 		Quality:   10,
 		FPS:       99,
 	})
-	if cfg.DisplayID != 0 || cfg.MaxWidth != 640 || cfg.Quality != 35 || cfg.FPS != 24 {
+	if cfg.DisplayID != 0 || cfg.MaxWidth != 640 || cfg.Quality != 35 || cfg.FPS != 30 {
 		t.Fatalf("unexpected clamped config: %+v", cfg)
 	}
 }

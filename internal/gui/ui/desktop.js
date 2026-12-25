@@ -818,9 +818,9 @@ window.addEventListener('scroll', e => { if (activeSelect && !selectMenuEl.conta
 
 // ---- Human Remote Desktop (Sunlogin-style interactive viewport) ----
 const rdPresets = {
-  smooth:   { max_width: 960,  quality: 55, fps: 12 },
-  balanced: { max_width: 1280, quality: 72, fps: 15 },
-  hd:       { max_width: 1920, quality: 84, fps: 20 }
+  smooth:   { max_width: 960,  quality: 55, fps: 20 },
+  balanced: { max_width: 1280, quality: 70, fps: 24 },
+  hd:       { max_width: 1920, quality: 82, fps: 30 }
 }
 const rdCodeMap = {
   Backspace:'backspace', Tab:'tab', Enter:'enter', NumpadEnter:'enter',
@@ -849,7 +849,7 @@ let rdControlMode = true
 let rdScaleMode = 'fit' // 'fit' | 'actual'
 let rdPendingMeta = null
 let rdDecoding = false
-let rdQueuedBlob = null
+let rdDrawQueue = []
 let rdLastMoveAt = 0
 let rdLastMoveX = -1
 let rdLastMoveY = -1
@@ -974,56 +974,87 @@ function rdPopulateDisplays(displays){
   syncThemedSelect(sel)
 }
 
-function rdDrawBlob(blob){
-  if (rdDecoding) {
-    rdQueuedBlob = blob
-    return
+function rdDecodeBlobToBitmap(blob){
+  if (typeof createImageBitmap === 'function') {
+    return createImageBitmap(blob)
   }
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob)
+    const img = new Image()
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img) }
+    img.onerror = err => { URL.revokeObjectURL(url); reject(err) }
+    img.src = url
+  })
+}
+
+function rdEnqueueFrame(blob, meta){
+  // A full keyframe supersedes any queued older frames; incremental tile patches must stay ordered.
+  if (!meta || !meta.incremental) {
+    rdDrawQueue = [{ blob, meta }]
+  } else {
+    rdDrawQueue.push({ blob, meta })
+    if (rdDrawQueue.length > 6) {
+      // Excessive backlog: drop queued patches and ask backend for a fresh keyframe.
+      rdDrawQueue = []
+      rdSend({ type: 'force_frame' })
+      return
+    }
+  }
+  if (!rdDecoding) rdDrainDrawQueue()
+}
+
+function rdDrainDrawQueue(){
+  if (rdDecoding || !rdDrawQueue.length) return
+  const next = rdDrawQueue.shift()
   rdDecoding = true
   const canvas = ui('rdCanvas')
   if (!canvas) { rdDecoding = false; return }
   const ctx = canvas.getContext('2d')
   const finish = () => {
     rdDecoding = false
-    if (rdQueuedBlob) {
-      const next = rdQueuedBlob
-      rdQueuedBlob = null
-      rdDrawBlob(next)
-    }
+    if (rdDrawQueue.length) rdDrainDrawQueue()
   }
-  if (typeof createImageBitmap === 'function') {
-    createImageBitmap(blob).then(bmp => {
-      if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
-        canvas.width = bmp.width
-        canvas.height = bmp.height
-      }
-      ctx.drawImage(bmp, 0, 0)
-      bmp.close()
-      rdConnected = true
-      rdHideOverlay()
-      rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
-      rdSyncControlsUI()
-      finish()
-    }).catch(() => finish())
-  } else {
-    const url = URL.createObjectURL(blob)
-    const img = new Image()
-    img.onload = () => {
-      if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
-        canvas.width = img.naturalWidth
-        canvas.height = img.naturalHeight
-      }
-      ctx.drawImage(img, 0, 0)
-      URL.revokeObjectURL(url)
-      rdConnected = true
-      rdHideOverlay()
-      rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
-      rdSyncControlsUI()
-      finish()
-    }
-    img.onerror = () => { URL.revokeObjectURL(url); finish() }
-    img.src = url
+  const markReady = () => {
+    rdConnected = true
+    rdHideOverlay()
+    rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
+    rdSyncControlsUI()
   }
+  const { blob, meta } = next
+  if (meta && meta.incremental && Array.isArray(meta.tiles) && meta.tiles.length) {
+    const tiles = meta.tiles
+    Promise.all(tiles.map(t => rdDecodeBlobToBitmap(blob.slice(t.offset, t.offset + t.length, 'image/jpeg'))))
+      .then(bmps => {
+        if (meta.image_width && meta.image_height && (canvas.width !== meta.image_width || canvas.height !== meta.image_height)) {
+          canvas.width = meta.image_width
+          canvas.height = meta.image_height
+        }
+        for (let i = 0; i < bmps.length; i++) {
+          ctx.drawImage(bmps[i], tiles[i].x, tiles[i].y)
+          if (typeof bmps[i].close === 'function') bmps[i].close()
+        }
+        markReady()
+        finish()
+      })
+      .catch(() => {
+        rdSend({ type: 'force_frame' })
+        finish()
+      })
+    return
+  }
+
+  rdDecodeBlobToBitmap(blob).then(bmp => {
+    const w = bmp.width || bmp.naturalWidth
+    const h = bmp.height || bmp.naturalHeight
+    if (w && h && (canvas.width !== w || canvas.height !== h)) {
+      canvas.width = w
+      canvas.height = h
+    }
+    ctx.drawImage(bmp, 0, 0)
+    if (typeof bmp.close === 'function') bmp.close()
+    markReady()
+    finish()
+  }).catch(() => finish())
 }
 
 function rdStartStream(manual){
@@ -1065,8 +1096,9 @@ function rdStartStream(manual){
         const stats = ui('rdStats')
         if (stats) {
           const fpsTxt = msg.unchanged ? '静止' : `${(msg.fps || 0).toFixed(1)} FPS`
+          const kbTxt = !msg.unchanged && msg.bytes ? ` · ${Math.max(1, Math.round(msg.bytes / 1024))} KB` : ''
           const resTxt = msg.image_width && msg.image_height ? ` · ${msg.image_width}×${msg.image_height}` : ''
-          stats.textContent = `${fpsTxt} · ${msg.rtt_ms ?? '--'} ms${resTxt}`
+          stats.textContent = `${fpsTxt} · ${msg.rtt_ms ?? '--'} ms${kbTxt}${resTxt}`
         }
         if (msg.unchanged && rdConnected) {
           rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
@@ -1094,7 +1126,9 @@ function rdStartStream(manual){
         rdSyncControlsUI()
       }
     } else if (ev.data instanceof Blob) {
-      rdDrawBlob(ev.data)
+      const meta = rdPendingMeta
+      rdPendingMeta = null
+      rdEnqueueFrame(ev.data, meta)
     }
   }
 
@@ -1123,7 +1157,7 @@ function rdStopStream(manual){
   rdWS = null
   rdConnected = false
   rdPendingMeta = null
-  rdQueuedBlob = null
+  rdDrawQueue = []
   if (ws) {
     try { ws.close() } catch {}
   }
