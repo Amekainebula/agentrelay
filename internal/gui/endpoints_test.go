@@ -58,6 +58,7 @@ func TestAllButtonEndpoints(t *testing.T) {
 		{"GET", "/api/state", nil, 200},
 		{"POST", "/api/agent/refresh", nil, 409},
 		{"POST", "/api/agent/kick", nil, 409},
+		{"POST", "/api/agent/desktop/resume", nil, 409},
 		{"POST", "/api/agent/logs/clear", nil, 200},
 		{"POST", "/api/agent/confirm", map[string]any{"allow": false}, 200},
 		{"POST", "/api/ctrl/notice/clear", nil, 200},

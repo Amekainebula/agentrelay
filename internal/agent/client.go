@@ -116,9 +116,11 @@ type Client struct {
 	cancels        map[string]context.CancelFunc
 	confirmCh      chan bool
 	waitingYes     bool
-	overlay        *desktop.Overlay
-	lastCapture    *desktop.CaptureResult
-	desktopPaused  bool
+	overlay           *desktop.Overlay
+	lastCapture       *desktop.CaptureResult
+	desktopPaused     bool
+	desktopSeq        uint64
+	desktopReleaseSeq uint64
 
 	quitCh    chan struct{}
 	once      sync.Once
@@ -495,6 +497,27 @@ func (c *Client) runOnce(ctx context.Context) error {
 	}
 	c.notify()
 
+	// Process screen captures and desktop releases in strict FIFO arrival order so
+	// pipelined dirty-tile captures never race for FrameIDs and desktop_release
+	// strictly follows all prior captures.
+	type orderedDesktopJob struct {
+		msg protocol.Envelope
+		seq uint64
+	}
+	desktopCh := make(chan orderedDesktopJob, 16)
+	var desktopWG sync.WaitGroup
+	desktopWG.Add(1)
+	go func() {
+		defer desktopWG.Done()
+		for job := range desktopCh {
+			c.handleReq(ctx, conn, job.msg, job.seq)
+		}
+	}()
+	defer func() {
+		close(desktopCh)
+		desktopWG.Wait()
+	}()
+
 	for {
 		var msg protocol.Envelope
 		if err := conn.ReadEnvelope(&msg); err != nil {
@@ -523,10 +546,12 @@ func (c *Client) runOnce(ctx context.Context) error {
 
 		case protocol.TypeUnpaired:
 			c.overlay.Hide()
+			desktop.ReleaseCaptureBuffers()
 			c.mu.Lock()
 			c.paired = ""
 			c.lastCapture = nil
 			c.desktopPaused = false
+			c.desktopReleaseSeq = c.desktopSeq
 			c.clearProgressLocked()
 			c.mu.Unlock()
 			c.cancelAll()
@@ -558,7 +583,19 @@ func (c *Client) runOnce(ctx context.Context) error {
 			c.cancelReq(msg.ID)
 
 		case protocol.TypeReq:
-			go c.handleReq(ctx, conn, msg)
+			switch msg.Action {
+			case protocol.ActionScreenCapture:
+				seq := c.nextDesktopSeq()
+				desktopCh <- orderedDesktopJob{msg: msg, seq: seq}
+			case protocol.ActionDesktopRelease:
+				seq := c.markDesktopReleased()
+				desktopCh <- orderedDesktopJob{msg: msg, seq: seq}
+			case protocol.ActionMouseInput, protocol.ActionKeyboardInput, protocol.ActionDesktopBatch, protocol.ActionUITree:
+				seq := c.nextDesktopSeq()
+				go c.handleReq(ctx, conn, msg, seq)
+			default:
+				go c.handleReq(ctx, conn, msg, 0)
+			}
 
 		case protocol.TypeError:
 			c.logf("中继提示: %s", msg.Error)
@@ -606,7 +643,7 @@ func (c *Client) handlePairConfirm(conn *wsutil.Conn, p protocol.PairConfirmPayl
 	})
 }
 
-func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg protocol.Envelope) {
+func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg protocol.Envelope, desktopSeq uint64) {
 	reqCtx, cancel := context.WithCancel(parentCtx)
 	c.mu.Lock()
 	c.cancels[msg.ID] = cancel
@@ -858,13 +895,19 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		if err = c.checkDesktopAllowed(); err != nil {
 			break
 		}
+		if reqCtx.Err() != nil {
+			err = reqCtx.Err()
+			break
+		}
 		var req protocol.ScreenCaptureReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			var out protocol.ScreenCaptureResp
-			out, respBin, err = c.captureScreenResp(req, relayBin)
+			out, respBin, err = c.captureScreenResp(req, relayBin, desktopSeq)
 			if err == nil {
 				res = out
-				c.logf("SCREEN CAPTURE display=%d %dx%d (%d bytes)", out.DisplayID, out.ImageWidth, out.ImageHeight, out.Bytes)
+				if !req.Stream {
+					c.logf("SCREEN CAPTURE display=%d %dx%d (%d bytes)", out.DisplayID, out.ImageWidth, out.ImageHeight, out.Bytes)
+				}
 			}
 		}
 
@@ -872,11 +915,19 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		if err = c.checkDesktopAllowed(); err != nil {
 			break
 		}
+		if reqCtx.Err() != nil {
+			err = reqCtx.Err()
+			break
+		}
 		var req protocol.MouseInputReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			opts := c.buildMouseOpts(req)
 			actionLabel := describeMouseAction(opts)
-			c.showDesktopHUD(actionLabel)
+			if req.Stream && strings.EqualFold(strings.TrimSpace(req.Op), "move") {
+				c.showDesktopHUDSeq(desktopSeq, "键鼠控制")
+			} else {
+				c.showDesktopHUDSeq(desktopSeq, actionLabel)
+			}
 			var mres desktop.MouseResult
 			mres, err = desktop.MouseAction(opts)
 			if err == nil {
@@ -886,7 +937,9 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 					CursorX: mres.CursorX,
 					CursorY: mres.CursorY,
 				}
-				c.logf("INPUT MOUSE %s -> (%d,%d)", actionLabel, mres.CursorX, mres.CursorY)
+				if !req.Stream || !strings.EqualFold(strings.TrimSpace(req.Op), "move") {
+					c.logf("INPUT MOUSE %s -> (%d,%d)", actionLabel, mres.CursorX, mres.CursorY)
+				}
 			}
 		}
 
@@ -894,10 +947,18 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		if err = c.checkDesktopAllowed(); err != nil {
 			break
 		}
+		if reqCtx.Err() != nil {
+			err = reqCtx.Err()
+			break
+		}
 		var req protocol.KeyboardInputReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			label := describeKeyAction(req)
-			c.showDesktopHUD(label)
+			if req.Stream {
+				c.showDesktopHUDSeq(desktopSeq, "键鼠控制")
+			} else {
+				c.showDesktopHUDSeq(desktopSeq, label)
+			}
 			var kres desktop.KeyboardResult
 			kres, err = desktop.KeyboardAction(desktop.KeyboardOptions{
 				Op:        req.Op,
@@ -907,7 +968,9 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			})
 			if err == nil {
 				res = protocol.KeyboardInputResp{Op: kres.Op, Count: kres.Count}
-				c.logf("INPUT KEY %s", label)
+				if !req.Stream {
+					c.logf("INPUT KEY %s", label)
+				}
 			}
 		}
 
@@ -937,7 +1000,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 						break
 					}
 					opts := c.buildMouseOpts(*step.Mouse)
-					c.showDesktopHUD(describeMouseAction(opts))
+					c.showDesktopHUDSeq(desktopSeq, describeMouseAction(opts))
 					var mres desktop.MouseResult
 					mres, err = desktop.MouseAction(opts)
 					if err == nil {
@@ -948,7 +1011,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 						err = fmt.Errorf("第 %d 步缺少 keyboard 参数", i+1)
 						break
 					}
-					c.showDesktopHUD(describeKeyAction(*step.Keyboard))
+					c.showDesktopHUDSeq(desktopSeq, describeKeyAction(*step.Keyboard))
 					_, err = desktop.KeyboardAction(desktop.KeyboardOptions{
 						Op:        step.Keyboard.Op,
 						Text:      step.Keyboard.Text,
@@ -962,7 +1025,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 					} else if ms > 10000 {
 						ms = 10000
 					}
-					c.showDesktopHUD(fmt.Sprintf("等待 %dms", ms))
+					c.showDesktopHUDSeq(desktopSeq, fmt.Sprintf("等待 %dms", ms))
 					deadline := time.Now().Add(time.Duration(ms) * time.Millisecond)
 					for time.Now().Before(deadline) {
 						if err = c.checkDesktopAllowed(); err != nil {
@@ -982,7 +1045,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 						}
 					}
 				case "focus_window":
-					c.showDesktopHUD("切换窗口")
+					c.showDesktopHUDSeq(desktopSeq, "切换窗口")
 					err = desktop.FocusWindow(step.WindowHWND)
 				default:
 					err = fmt.Errorf("第 %d 步类型不支持: %q", i+1, step.Type)
@@ -1002,7 +1065,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 				if req.Screenshot != nil {
 					if err = c.checkDesktopAllowed(); err == nil {
 						var shotMeta protocol.ScreenCaptureResp
-						shotMeta, respBin, err = c.captureScreenResp(*req.Screenshot, relayBin)
+						shotMeta, respBin, err = c.captureScreenResp(*req.Screenshot, relayBin, desktopSeq)
 						if err == nil {
 							out.Screenshot = &shotMeta
 							out.CursorX = shotMeta.CursorX
@@ -1017,13 +1080,27 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			}
 		}
 
+	case protocol.ActionDesktopRelease:
+		desktop.ReleaseCaptureBuffers()
+		c.mu.Lock()
+		c.lastCapture = nil
+		if desktopSeq > c.desktopReleaseSeq {
+			c.desktopReleaseSeq = desktopSeq
+		}
+		c.mu.Unlock()
+		if c.overlay != nil {
+			c.overlay.Hide()
+		}
+		c.logf("SCREEN RELEASE 控制端已停止远程桌面画面")
+		res = map[string]any{"ok": true}
+
 	case protocol.ActionUITree:
 		if err = c.checkDesktopAllowed(); err != nil {
 			break
 		}
 		var req protocol.UITreeReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
-			c.showDesktopHUD("读取窗口控件")
+			c.showDesktopHUDSeq(desktopSeq, "读取窗口控件")
 			c.mu.Lock()
 			ref := c.lastCapture
 			c.mu.Unlock()
@@ -1287,6 +1364,19 @@ func (c *Client) StopDesktopControl() {
 	c.notify()
 }
 
+// ResumeDesktopControl re-enables screen capture and mouse/keyboard control for the current session
+// after a local Esc pause (only callable locally by the host user).
+func (c *Client) ResumeDesktopControl() {
+	c.mu.Lock()
+	wasPaused := c.desktopPaused
+	c.desktopPaused = false
+	c.mu.Unlock()
+	if wasPaused {
+		c.logf("[安全] 本机已恢复远程画面获取与键鼠操控")
+		c.notify()
+	}
+}
+
 func (c *Client) checkDesktopAllowed() error {
 	if !c.cfg.AllowDesktop {
 		return fmt.Errorf("被控端未开启「允许远程桌面与键鼠操控」")
@@ -1347,8 +1437,12 @@ func (c *Client) buildMouseOpts(req protocol.MouseInputReq) desktop.MouseOptions
 	return opts
 }
 
-func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool) (protocol.ScreenCaptureResp, []byte, error) {
-	c.showDesktopHUD("截取画面")
+func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool, desktopSeq uint64) (protocol.ScreenCaptureResp, []byte, error) {
+	if req.Stream {
+		c.showDesktopHUDSeq(desktopSeq, "实时画面")
+	} else {
+		c.showDesktopHUDSeq(desktopSeq, "截取画面")
+	}
 	drawCursor := true
 	if req.DrawCursor != nil {
 		drawCursor = *req.DrawCursor
@@ -1359,21 +1453,35 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool)
 		reg = &r
 	}
 	capRes, err := desktop.CaptureScreen(desktop.CaptureOptions{
-		DisplayID:  req.DisplayID,
-		Region:     reg,
-		MaxWidth:   req.MaxWidth,
-		Format:     req.Format,
-		Quality:    req.Quality,
-		DrawCursor: drawCursor,
+		DisplayID:     req.DisplayID,
+		Region:        reg,
+		MaxWidth:      req.MaxWidth,
+		Format:        req.Format,
+		Quality:       req.Quality,
+		DrawCursor:    drawCursor,
+		PrevHash:      req.PrevHash,
+		Stream:        req.Stream,
+		TileMode:      req.TileMode,
+		ForceKeyframe: req.ForceKeyframe,
 	})
 	if err != nil {
 		return protocol.ScreenCaptureResp{}, nil, err
 	}
 	cp := capRes
 	cp.Data = nil
+	cp.Tiles = nil
 	c.mu.Lock()
 	c.lastCapture = &cp
 	c.mu.Unlock()
+	var protoTiles []protocol.TilePatch
+	if len(capRes.Tiles) > 0 {
+		protoTiles = make([]protocol.TilePatch, len(capRes.Tiles))
+		for i, t := range capRes.Tiles {
+			protoTiles[i] = protocol.TilePatch{
+				X: t.X, Y: t.Y, W: t.W, H: t.H, Offset: t.Offset, Length: t.Length,
+			}
+		}
+	}
 	out := protocol.ScreenCaptureResp{
 		MimeType:      capRes.MimeType,
 		DisplayID:     capRes.DisplayID,
@@ -1387,6 +1495,15 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool)
 		CursorImageX:  capRes.CursorImageX,
 		CursorImageY:  capRes.CursorImageY,
 		Bytes:         len(capRes.Data),
+		FrameHash:     capRes.FrameHash,
+		Unchanged:     capRes.Unchanged,
+		FrameID:       capRes.FrameID,
+		BaseFrameID:   capRes.BaseFrameID,
+		Incremental:   capRes.Incremental,
+		Tiles:         protoTiles,
+	}
+	if capRes.Unchanged {
+		return out, nil, nil
 	}
 	var respBin []byte
 	if req.Binary && relayBin {
@@ -1398,13 +1515,39 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool)
 	return out, respBin, nil
 }
 
+func (c *Client) nextDesktopSeq() uint64 {
+	c.mu.Lock()
+	c.desktopSeq++
+	s := c.desktopSeq
+	c.mu.Unlock()
+	return s
+}
+
+func (c *Client) markDesktopReleased() uint64 {
+	c.mu.Lock()
+	c.desktopSeq++
+	s := c.desktopSeq
+	c.desktopReleaseSeq = s
+	c.mu.Unlock()
+	return s
+}
+
 func (c *Client) showDesktopHUD(action string) {
+	c.showDesktopHUDSeq(0, action)
+}
+
+func (c *Client) showDesktopHUDSeq(seq uint64, action string) {
 	if c.overlay == nil {
 		return
 	}
 	c.mu.Lock()
 	peer := c.paired
+	paused := c.desktopPaused
+	stale := seq != 0 && seq <= c.desktopReleaseSeq
 	c.mu.Unlock()
+	if peer == "" || paused || stale {
+		return
+	}
 	c.overlay.Show(peer, action)
 }
 

@@ -301,8 +301,10 @@ type App struct {
 	waitingConfirm bool
 	history        []controller.MCPEvent
 	ctrlLastHost   string
-	execCancel     context.CancelFunc
-	uploads        []*uploadEntry
+	execCancel          context.CancelFunc
+	desktopStreamCancel context.CancelFunc
+	desktopStreamID     uint64
+	uploads             []*uploadEntry
 	uploadBusy     bool
 	downloads      []*downloadEntry
 	downloadBusy   bool
@@ -453,6 +455,7 @@ func (a *App) Run(ctx context.Context, opts Options) error {
 		}
 	}
 
+	a.cancelDesktopStream()
 	a.stopAgent()
 	a.cancelAllUploads("应用已退出")
 	a.cancelAllDownloads("应用已退出")
@@ -857,6 +860,22 @@ func (a *App) handler() http.Handler {
 		}
 	}))
 
+	mux.HandleFunc("/api/agent/desktop/resume", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		a.mu.Lock()
+		ag := a.agentClient
+		a.mu.Unlock()
+		if ag == nil {
+			writeJSON(w, 409, map[string]string{"error": "被控未启动"})
+			return
+		}
+		ag.ResumeDesktopControl()
+		writeJSON(w, 200, a.buildState())
+	}))
+
 	mux.HandleFunc("/api/agent/logs/clear", api(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		ag := a.agentClient
@@ -1070,6 +1089,7 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/ctrl/disconnect", api(func(w http.ResponseWriter, r *http.Request) {
+		a.cancelDesktopStream()
 		a.mu.Lock()
 		a.ctrlNotice = nil
 		if a.execCancel != nil {
@@ -1158,6 +1178,7 @@ func (a *App) handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, info)
 	}))
+	mux.HandleFunc("/api/ctrl/desktop/ws", api(a.handleDesktopWS))
 
 	mux.HandleFunc("/api/ctrl/exec", api(func(w http.ResponseWriter, r *http.Request) {
 		var req protocol.ExecReq

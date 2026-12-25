@@ -16,6 +16,9 @@ func CaptureScreen(CaptureOptions) (CaptureResult, error) {
 	return CaptureResult{}, errUnsupportedPlatform
 }
 
+// ReleaseCaptureBuffers is a no-op on non-Windows platforms.
+func ReleaseCaptureBuffers() {}
+
 // MouseAction is only supported on Windows.
 func MouseAction(MouseOptions) (MouseResult, error) {
 	return MouseResult{}, errUnsupportedPlatform

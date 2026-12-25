@@ -28,6 +28,28 @@ func TestListScreensAndCapture(t *testing.T) {
 	if len(res.Data) == 0 || res.ImageWidth <= 0 || res.ImageHeight <= 0 {
 		t.Fatalf("invalid screenshot result: bytes=%d size=%dx%d", len(res.Data), res.ImageWidth, res.ImageHeight)
 	}
+	res2, err := CaptureScreen(CaptureOptions{DisplayID: 0, MaxWidth: 640, Format: "jpeg", Quality: 70, DrawCursor: true, PrevHash: "init", Stream: true})
+	if err != nil {
+		t.Fatalf("stream CaptureScreen with PrevHash failed: %v", err)
+	}
+	if res2.FrameHash == "" {
+		t.Fatalf("expected non-empty FrameHash when PrevHash is requested")
+	}
+
+	// Verify dirty-tile streaming mode: keyframe -> subsequent frame (unchanged or small incremental tiles).
+	kf, err := CaptureScreen(CaptureOptions{DisplayID: 0, MaxWidth: 1280, Format: "jpeg", Quality: 70, DrawCursor: true, Stream: true, TileMode: true, ForceKeyframe: true})
+	if err != nil {
+		t.Fatalf("tile keyframe failed: %v", err)
+	}
+	if kf.FrameID == 0 || kf.Incremental || len(kf.Data) == 0 {
+		t.Fatalf("expected full keyframe, got id=%d inc=%v bytes=%d", kf.FrameID, kf.Incremental, len(kf.Data))
+	}
+	f2, err := CaptureScreen(CaptureOptions{DisplayID: 0, MaxWidth: 1280, Format: "jpeg", Quality: 70, DrawCursor: true, Stream: true, TileMode: true})
+	if err != nil {
+		t.Fatalf("tile second frame failed: %v", err)
+	}
+	t.Logf("1280p tile keyframe=%d bytes; next frame unchanged=%v incremental=%v tiles=%d bytes=%d",
+		len(kf.Data), f2.Unchanged, f2.Incremental, len(f2.Tiles), len(f2.Data))
 }
 
 func TestInspectUITree(t *testing.T) {

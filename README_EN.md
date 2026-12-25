@@ -102,6 +102,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 3. Choose controller only (default), temporary assistance with local approval, or unattended hosting. Unattended mode starts hosting when you reopen the app and accepts a valid pairing code without local approval. Pausing disables automatic startup. Command execution is off by default. Access codes stay masked until toggled.
 4. On the **Home** page of the controller machine, enter the device ID and access code (paste buttons support pasting the whole pairing snippet) and click **Connect**, then navigate via the sidebar:
    - **Devices**: View host connection history, transfer history, and live logs.
+   - **Remote Desktop**: Live interactive desktop view & control (multi-monitor switch, Smooth/Balanced/HD presets, Fit/1:1 zoom, fullscreen, View-only/Control toggle, drag & wheel, full keyboard/IME & shortcut bar).
    - **Files**: Browse remote folders, toggle the local pane on demand, edit text files, drag-and-drop uploads, click **Download** to select multiple files/folders, and delete to the Recycle Bin via right-click menu.
    - **Terminal**: Run commands (when permitted by the host) with custom shell, working directory, timeout, collapsible output, and live AI MCP event summaries.
    - **Transfers**: Monitor queues, pause/resume active transfers, retry resumable items, and tune concurrency (1–16 streams).

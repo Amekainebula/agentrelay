@@ -60,29 +60,39 @@ type ScreenInfo struct {
 
 // CaptureOptions configures a screenshot request.
 type CaptureOptions struct {
-	DisplayID  int    // 0 = primary, >0 = secondary, -1 = full virtual desktop
-	Region     *Rect  // optional virtual-screen crop region
-	MaxWidth   int    // max output image width (default 1280, clamped 320..2560)
-	Format     string // "jpeg" (default) or "png"
-	Quality    int    // JPEG quality 30..95 (default 80)
-	DrawCursor bool   // overlay a visible cursor indicator in the screenshot
-	MaxBytes   int    // upper bound for encoded image bytes (default 1.4 MiB)
+	DisplayID     int    // 0 = primary, >0 = secondary, -1 = full virtual desktop
+	Region        *Rect  // optional virtual-screen crop region
+	MaxWidth      int    // max output image width (default 1280, clamped 320..2560)
+	Format        string // "jpeg" (default) or "png"
+	Quality       int    // JPEG quality 30..95 (default 80)
+	DrawCursor    bool   // overlay a visible cursor indicator in the screenshot
+	MaxBytes      int    // upper bound for encoded image bytes (default 1.4 MiB)
+	PrevHash      string // skip encoding when frame hash matches PrevHash
+	Stream        bool   // interactive streaming mode (tighter throttle)
+	TileMode      bool   // emit dirty-tile incremental JPEG updates when baseline matches
+	ForceKeyframe bool   // reset tile baseline and emit a full keyframe
 }
 
 // CaptureResult holds an encoded screenshot and exact coordinate metadata.
 type CaptureResult struct {
-	Data          []byte  `json:"-"`
-	MimeType      string  `json:"mime_type"`
-	DisplayID     int     `json:"display_id"`
-	CaptureRect   Rect    `json:"capture_rect"`
-	ImageWidth    int     `json:"image_width"`
-	ImageHeight   int     `json:"image_height"`
-	DPIScale      float64 `json:"dpi_scale"`
-	CursorX       int     `json:"cursor_x"`
-	CursorY       int     `json:"cursor_y"`
-	CursorInImage bool    `json:"cursor_in_image"`
-	CursorImageX  int     `json:"cursor_image_x"`
-	CursorImageY  int     `json:"cursor_image_y"`
+	Data          []byte      `json:"-"`
+	MimeType      string      `json:"mime_type"`
+	DisplayID     int         `json:"display_id"`
+	CaptureRect   Rect        `json:"capture_rect"`
+	ImageWidth    int         `json:"image_width"`
+	ImageHeight   int         `json:"image_height"`
+	DPIScale      float64     `json:"dpi_scale"`
+	CursorX       int         `json:"cursor_x"`
+	CursorY       int         `json:"cursor_y"`
+	CursorInImage bool        `json:"cursor_in_image"`
+	CursorImageX  int         `json:"cursor_image_x"`
+	CursorImageY  int         `json:"cursor_image_y"`
+	FrameHash     string      `json:"frame_hash,omitempty"`
+	Unchanged     bool        `json:"unchanged,omitempty"`
+	FrameID       uint64      `json:"frame_id,omitempty"`
+	BaseFrameID   uint64      `json:"base_frame_id,omitempty"`
+	Incremental   bool        `json:"incremental,omitempty"`
+	Tiles         []TilePatch `json:"tiles,omitempty"`
 }
 
 // MouseOptions describes a mouse action request.
@@ -289,6 +299,12 @@ var namedVK = map[string]uint16{
 	"insert": VKInsert, "ins": VKInsert,
 	"delete": VKDelete, "del": VKDelete,
 	"win": VKLWin, "meta": VKLWin, "super": VKLWin, "cmd": VKLWin, "windows": VKLWin,
+	"rwin": 0x5C, "apps": 0x5D, "contextmenu": 0x5D,
+	"capslock": 0x14, "caps": 0x14, "pause": 0x13, "printscreen": 0x2C, "prtsc": 0x2C,
+	"numlock": 0x90, "scrolllock": 0x91,
+	"numpad0": 0x60, "numpad1": 0x61, "numpad2": 0x62, "numpad3": 0x63, "numpad4": 0x64,
+	"numpad5": 0x65, "numpad6": 0x66, "numpad7": 0x67, "numpad8": 0x68, "numpad9": 0x69,
+	"numpadmultiply": 0x6A, "numpadadd": 0x6B, "numpadsubtract": 0x6D, "numpaddecimal": 0x6E, "numpaddivide": 0x6F,
 	"f1": VKF1, "f2": VKF1 + 1, "f3": VKF1 + 2, "f4": VKF1 + 3,
 	"f5": VKF1 + 4, "f6": VKF1 + 5, "f7": VKF1 + 6, "f8": VKF1 + 7,
 	"f9": VKF1 + 8, "f10": VKF1 + 9, "f11": VKF1 + 10, "f12": VKF1 + 11,

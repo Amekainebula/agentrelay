@@ -10,6 +10,9 @@ const paths={
  menu:'M3 5h18M3 12h18M3 19h18',
  home:'M2 11 12 3l10 8M5 9v12h5v-7h4v7h5V9',
  devices:'M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM12 18v3m-5 0h10',
+ desktop:'M3 5q0-2 2-2h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2ZM9 21h6m-3-4v4m-2-11 5 2-2.2.8-.8 2.2Z',
+ fullscreen:'M4 9V4h5m11 5V4h-5M4 15v5h5m11-5v5h-5',
+ keyboard:'M3 6h18q1 0 1 1v10q0 1-1 1H3q-1 0-1-1V7q0-1 1-1Zm3 4h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M7 14h10',
  files:'M2 6q0-2 2-2h6l3 3h7q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z',
  exec:'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM6 9l3 3-3 3m6 0h5',
  transfers:'M3 7h17l-4-4m5 14H4l4 4',
@@ -108,7 +111,7 @@ function goView(key){
  shownCode=''
  for(const el of document.querySelectorAll('[data-view]'))el.classList.toggle('active',el.dataset.view===key)
  for(const el of document.querySelectorAll('[data-page]'))el.classList.toggle('hidden',!el.dataset.page.split(' ').includes(key))
- ui('pageName').textContent=({home:'首页',devices:'设备',files:'文件管理',exec:'终端',transfers:'传输',mcp:'AI 接管'})[key]
+ ui('pageName').textContent=({home:'首页',devices:'设备',desktop:'远程桌面',files:'文件管理',exec:'终端',transfers:'传输',mcp:'AI 接管'})[key]
  document.body.dataset.view=key
  document.querySelector('main').scrollTop=0
  syncDesktop()
@@ -118,6 +121,8 @@ function goView(key){
  }
  if(key==='exec')ui('execCmd').focus()
  if(key==='mcp')refreshAISkill()
+ if(key==='desktop')rdOnEnterView()
+ else rdOnLeaveView()
 }
 function syncDesktop(){
  paintTheme(state.theme)
@@ -134,6 +139,7 @@ function syncDesktop(){
  ui('sendFile').disabled=ui('uploadInput').disabled
  syncDownloadButton()
  syncThemedSelects()
+ if(typeof rdSyncConnection==='function')rdSyncConnection()
  ui('localUp').disabled=localStack.length<2
  ui('targetName').title=c.target?.device_id||''
  ui('targetGlyph').innerHTML=glyph(c.target?.os==='android'?'phone':'devices')
@@ -711,6 +717,8 @@ function openThemedSelect(sel){
   if (sel.disabled) return
   if (activeSelect === sel) return closeThemedSelect(true)
   closeThemedSelect(false)
+  const host = document.fullscreenElement || document.body
+  if (selectMenuEl.parentElement !== host) host.appendChild(selectMenuEl)
   const entry = themedSelects.get(sel)
   if (!entry) return
   activeSelect = sel
@@ -807,3 +815,691 @@ document.addEventListener('keydown', e => {
 }, true)
 window.addEventListener('resize', () => closeThemedSelect(false))
 window.addEventListener('scroll', e => { if (activeSelect && !selectMenuEl.contains(e.target)) closeThemedSelect(false) }, true)
+
+// ---- Human Remote Desktop (Sunlogin-style interactive viewport) ----
+const rdPresets = {
+  smooth:   { max_width: 960,  quality: 55, fps: 20 },
+  balanced: { max_width: 1280, quality: 70, fps: 24 },
+  hd:       { max_width: 1920, quality: 82, fps: 30 }
+}
+const rdCodeMap = {
+  Backspace:'backspace', Tab:'tab', Enter:'enter', NumpadEnter:'enter',
+  Escape:'esc', Space:'space',
+  PageUp:'pageup', PageDown:'pagedown', End:'end', Home:'home',
+  ArrowLeft:'left', ArrowUp:'up', ArrowRight:'right', ArrowDown:'down',
+  Insert:'insert', Delete:'delete',
+  ShiftLeft:'shift', ShiftRight:'shift',
+  ControlLeft:'ctrl', ControlRight:'ctrl',
+  AltLeft:'alt', AltRight:'alt',
+  MetaLeft:'win', MetaRight:'win',
+  CapsLock:'capslock', NumLock:'numlock', ScrollLock:'scrolllock',
+  PrintScreen:'printscreen', Pause:'pause', ContextMenu:'apps',
+  Semicolon:';', Equal:'=', Comma:',', Minus:'-', Period:'.', Slash:'/',
+  Backquote:'`', BracketLeft:'[', Backslash:'\\', BracketRight:']', Quote:"'",
+  Numpad0:'numpad0', Numpad1:'numpad1', Numpad2:'numpad2', Numpad3:'numpad3', Numpad4:'numpad4',
+  Numpad5:'numpad5', Numpad6:'numpad6', Numpad7:'numpad7', Numpad8:'numpad8', Numpad9:'numpad9',
+  NumpadMultiply:'numpadmultiply', NumpadAdd:'numpadadd', NumpadSubtract:'numpadsubtract',
+  NumpadDecimal:'numpaddecimal', NumpadDivide:'numpaddivide'
+}
+
+let rdWS = null
+let rdStreamToken = 0
+let rdConnected = false
+let rdManualStopped = false
+let rdControlMode = true
+let rdScaleMode = 'fit' // 'fit' | 'actual'
+let rdPendingMeta = null
+let rdDecoding = false
+let rdDrawQueue = []
+let rdNeedKeyframe = false
+let rdLastMoveAt = 0
+let rdLastMoveX = -1
+let rdLastMoveY = -1
+let rdHeldKeys = new Set()
+let rdHeldButtons = new Set()
+let rdActivePointerId = null
+let rdWasCtrlConnected = false
+
+function rdMapKey(e){
+  const c = e.code || ''
+  if (rdCodeMap[c]) return rdCodeMap[c]
+  if (/^Key[A-Z]$/.test(c)) return c.slice(3).toLowerCase()
+  if (/^Digit[0-9]$/.test(c)) return c.slice(5)
+  if (/^F([1-9]|1[0-2])$/.test(c)) return c.toLowerCase()
+  const k = (e.key || '').toLowerCase()
+  if (k.length === 1 && ((k >= 'a' && k <= 'z') || (k >= '0' && k <= '9'))) return k
+  return ''
+}
+
+function rdIsStreaming(){
+  return !!(rdWS && rdWS.readyState === WebSocket.OPEN)
+}
+
+function rdSend(obj){
+  if (!rdIsStreaming()) return false
+  try { rdWS.send(JSON.stringify(obj)); return true } catch { return false }
+}
+
+function rdSetStatus(kind, text){
+  const dot = ui('rdDot'), lbl = ui('rdStatusText')
+  if (dot) {
+    dot.className = 'dot' + (kind === 'ok' ? ' ok' : kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '')
+  }
+  if (lbl) lbl.textContent = text
+}
+
+function rdShowOverlay(title, desc, opts = {}){
+  const ov = ui('rdOverlay')
+  if (!ov) return
+  ov.classList.remove('hidden')
+  ui('rdOverlayTitle').textContent = title
+  ui('rdOverlayDesc').textContent = desc
+  const pBtn = ui('rdOverlayPrimary')
+  const rBtn = ui('rdOverlayRetry')
+  const rsBtn = ui('rdOverlayResumeSelf')
+  if (pBtn) pBtn.classList.toggle('hidden', opts.hideHome === true)
+  if (rsBtn) rsBtn.classList.toggle('hidden', !opts.showResumeSelf)
+  if (rBtn) {
+    rBtn.classList.toggle('hidden', !opts.showRetry)
+    if (opts.retryLabel) rBtn.textContent = opts.retryLabel
+  }
+}
+
+function rdHideOverlay(){
+  const ov = ui('rdOverlay')
+  if (ov) ov.classList.add('hidden')
+}
+
+function rdSyncControlsUI(){
+  const btn = ui('rdToggleBtn')
+  if (btn) {
+    const active = !!(rdWS && (rdWS.readyState === WebSocket.OPEN || rdWS.readyState === WebSocket.CONNECTING))
+    btn.textContent = active ? '停止' : '开始'
+    btn.className = active ? 'btn btn-sm' : 'btn btn-primary btn-sm'
+    btn.disabled = !state.controller?.connected
+  }
+  const modeBtn = ui('rdModeBtn')
+  const canvas = ui('rdCanvas')
+  if (modeBtn) {
+    modeBtn.textContent = rdControlMode ? '控制中' : '仅查看'
+    modeBtn.classList.toggle('rd-mode-ctrl', rdControlMode)
+    modeBtn.classList.toggle('rd-mode-view', !rdControlMode)
+  }
+  if (canvas) {
+    canvas.classList.toggle('controlling', rdControlMode)
+    canvas.classList.toggle('view-only', !rdControlMode)
+  }
+  const hint = ui('rdHintFoot')
+  if (hint) hint.classList.toggle('hidden', !rdConnected || !rdControlMode)
+}
+
+function rdReleaseHeldInputs(){
+  if (rdHeldButtons.size) {
+    for (const button of [...rdHeldButtons]) {
+      rdSend({ type: 'mouse', op: 'up', button })
+    }
+    rdHeldButtons.clear()
+  }
+  if (rdHeldKeys.size) {
+    for (const key of [...rdHeldKeys]) {
+      rdSend({ type: 'key', op: 'up', key })
+    }
+    rdHeldKeys.clear()
+  }
+}
+
+function rdApplyConfig(){
+  const preset = rdPresets[ui('rdQuality')?.value] || rdPresets.balanced
+  const disp = parseInt(ui('rdDisplay')?.value ?? '0', 10)
+  rdSend({
+    type: 'config',
+    display_id: Number.isNaN(disp) ? 0 : disp,
+    max_width: preset.max_width,
+    quality: preset.quality,
+    fps: preset.fps,
+    draw_cursor: true
+  })
+}
+
+function rdPopulateDisplays(displays){
+  const sel = ui('rdDisplay')
+  if (!sel || !Array.isArray(displays) || !displays.length) return
+  const prev = sel.value
+  sel.replaceChildren()
+  for (const d of displays) {
+    const opt = document.createElement('option')
+    opt.value = String(d.id)
+    const size = d.bounds ? `${d.bounds.width}×${d.bounds.height}` : ''
+    const name = d.primary ? '主屏' : `屏 ${d.id + 1}`
+    opt.textContent = size ? `${name} · ${size}` : name
+    sel.append(opt)
+  }
+  if (displays.length > 1) {
+    const allOpt = document.createElement('option')
+    allOpt.value = '-1'
+    allOpt.textContent = `全部 (${displays.length}屏)`
+    sel.append(allOpt)
+  }
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev
+  syncThemedSelect(sel)
+}
+
+function rdDecodeBlobToBitmap(blob){
+  if (typeof createImageBitmap === 'function') {
+    return createImageBitmap(blob)
+  }
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob)
+    const img = new Image()
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img) }
+    img.onerror = err => { URL.revokeObjectURL(url); reject(err) }
+    img.src = url
+  })
+}
+
+function rdEnqueueFrame(blob, meta){
+  // A full keyframe supersedes any queued older frames and clears keyframe recovery state.
+  if (!meta || !meta.incremental) {
+    rdNeedKeyframe = false
+    rdDrawQueue = [{ blob, meta, token: rdStreamToken }]
+  } else {
+    if (rdNeedKeyframe) return
+    rdDrawQueue.push({ blob, meta, token: rdStreamToken })
+    if (rdDrawQueue.length > 6) {
+      // Excessive backlog: wait for a fresh keyframe rather than patching stale canvas state.
+      rdDrawQueue = []
+      rdNeedKeyframe = true
+      rdSend({ type: 'force_frame' })
+      return
+    }
+  }
+  if (!rdDecoding) rdDrainDrawQueue()
+}
+
+function rdDrainDrawQueue(){
+  if (rdDecoding || !rdDrawQueue.length) return
+  const next = rdDrawQueue.shift()
+  if (next.token !== rdStreamToken) {
+    if (rdDrawQueue.length) rdDrainDrawQueue()
+    return
+  }
+  rdDecoding = true
+  const canvas = ui('rdCanvas')
+  if (!canvas) { rdDecoding = false; return }
+  const ctx = canvas.getContext('2d')
+  const finish = () => {
+    rdDecoding = false
+    if (rdDrawQueue.length) rdDrainDrawQueue()
+  }
+  const markReady = () => {
+    if (next.token !== rdStreamToken || !rdIsStreaming()) return
+    rdConnected = true
+    rdHideOverlay()
+    rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
+    rdSyncControlsUI()
+  }
+  const { blob, meta } = next
+  if (meta && meta.incremental && Array.isArray(meta.tiles) && meta.tiles.length) {
+    // Dimension mismatch on an incremental patch would clear non-dirty pixels; request full keyframe.
+    if (meta.image_width && meta.image_height && (canvas.width !== meta.image_width || canvas.height !== meta.image_height)) {
+      rdDrawQueue = []
+      rdNeedKeyframe = true
+      rdSend({ type: 'force_frame' })
+      finish()
+      return
+    }
+    const tiles = meta.tiles
+    Promise.allSettled(tiles.map(t => rdDecodeBlobToBitmap(blob.slice(t.offset, t.offset + t.length, 'image/jpeg'))))
+      .then(results => {
+        const failed = results.some(r => r.status !== 'fulfilled')
+        if (failed || next.token !== rdStreamToken) {
+          for (const r of results) {
+            if (r.status === 'fulfilled' && r.value && typeof r.value.close === 'function') r.value.close()
+          }
+          if (failed && next.token === rdStreamToken) {
+            rdDrawQueue = []
+            rdNeedKeyframe = true
+            rdSend({ type: 'force_frame' })
+          }
+          finish()
+          return
+        }
+        for (let i = 0; i < results.length; i++) {
+          const bmp = results[i].value
+          ctx.drawImage(bmp, tiles[i].x, tiles[i].y)
+          if (typeof bmp.close === 'function') bmp.close()
+        }
+        markReady()
+        finish()
+      })
+    return
+  }
+
+  rdDecodeBlobToBitmap(blob).then(bmp => {
+    if (next.token !== rdStreamToken) {
+      if (typeof bmp.close === 'function') bmp.close()
+      finish()
+      return
+    }
+    const w = bmp.width || bmp.naturalWidth
+    const h = bmp.height || bmp.naturalHeight
+    if (w && h && (canvas.width !== w || canvas.height !== h)) {
+      canvas.width = w
+      canvas.height = h
+    }
+    ctx.drawImage(bmp, 0, 0)
+    if (typeof bmp.close === 'function') bmp.close()
+    markReady()
+    finish()
+  }).catch(() => finish())
+}
+
+function rdStartStream(manual){
+  if (manual) rdManualStopped = false
+  if (!state.controller?.connected) {
+    rdStopStream(false)
+    rdSetStatus('', '未连接')
+    rdShowOverlay('远程桌面未连接', '请先在首页填写目标设备的识别码与验证码建立连接，并确保目标设备已开启「桌面画面与键鼠操控」。', { hideHome: false, showRetry: false })
+    rdSyncControlsUI()
+    return
+  }
+  if (rdWS && (rdWS.readyState === WebSocket.OPEN || rdWS.readyState === WebSocket.CONNECTING)) return
+
+  rdStreamToken++
+  rdConnected = false
+  rdPendingMeta = null
+  rdDrawQueue = []
+  rdNeedKeyframe = true
+  rdSetStatus('warn', '连接画面中...')
+  rdShowOverlay('正在连接远程桌面…', '正在拉取目标屏幕布局与首帧画面，请稍候。', { hideHome: true, showRetry: false })
+
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const ws = new WebSocket(`${proto}//${location.host}/api/ctrl/desktop/ws?token=${encodeURIComponent(TOKEN)}`)
+  ws.binaryType = 'blob'
+  rdWS = ws
+  rdSyncControlsUI()
+
+  ws.onopen = () => {
+    if (rdWS !== ws) return
+    rdApplyConfig()
+  }
+
+  ws.onmessage = ev => {
+    if (rdWS !== ws) return
+    if (typeof ev.data === 'string') {
+      let msg
+      try { msg = JSON.parse(ev.data) } catch { return }
+      if (msg.type === 'screens') {
+        rdPopulateDisplays(msg.displays)
+      } else if (msg.type === 'frame_meta') {
+        rdPendingMeta = msg
+        const stats = ui('rdStats')
+        if (stats) {
+          const fpsTxt = msg.unchanged ? '静止' : `${(msg.fps || 0).toFixed(1)} FPS`
+          const kbTxt = !msg.unchanged && msg.bytes ? ` · ${Math.max(1, Math.round(msg.bytes / 1024))} KB` : ''
+          const resTxt = msg.image_width && msg.image_height ? ` · ${msg.image_width}×${msg.image_height}` : ''
+          stats.textContent = `${fpsTxt} · ${msg.rtt_ms ?? '--'} ms${kbTxt}${resTxt}`
+        }
+        if (msg.unchanged && rdConnected) {
+          rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
+        }
+      } else if (msg.type === 'error') {
+        rdReleaseHeldInputs()
+        rdConnected = false
+        if (msg.code === 'paused') {
+          rdSetStatus('warn', '对方已暂停')
+          const isSelf = !!(state.agent?.desktop_paused && state.controller?.target?.device_id && state.controller.target.device_id === state.agent.device_id)
+          const tip = isSelf
+            ? '本机刚才触发了物理 Esc 暂停桌面操控（主连接仍保持）。点击下方「恢复本机桌面操控」即可立刻继续。'
+            : '目标机用户按下了 Esc 暂停本次会话的桌面操控（主连接仍保持）。需在目标机点击「恢复桌面」或断开后重新连接。'
+          rdShowOverlay('对方已暂停桌面操控', tip, { hideHome: true, showRetry: true, showResumeSelf: isSelf, retryLabel: '重试' })
+        } else if (msg.code === 'denied') {
+          rdSetStatus('err', '未授权桌面')
+          rdShowOverlay('目标设备未开启桌面操控', msg.message || '请在目标设备的设置中开启「桌面画面与键鼠操控」，且不能处于只读或目录限制模式。', { hideHome: true, showRetry: true, retryLabel: '已开启，重试' })
+        } else if (msg.code === 'disconnected') {
+          rdSetStatus('', '已断开')
+          rdShowOverlay('远程连接已断开', msg.message || '请回到首页重新连接目标设备。', { hideHome: false, showRetry: false })
+        } else {
+          rdSetStatus('err', '画面异常')
+          rdShowOverlay('画面获取失败', msg.message || '无法读取目标桌面画面。', { hideHome: true, showRetry: true, retryLabel: '重试' })
+        }
+        rdSyncControlsUI()
+      }
+    } else if (ev.data instanceof Blob) {
+      const meta = rdPendingMeta
+      rdPendingMeta = null
+      rdEnqueueFrame(ev.data, meta)
+    }
+  }
+
+  ws.onerror = () => {
+    if (rdWS !== ws) return
+    rdSetStatus('err', '连接失败')
+  }
+
+  ws.onclose = () => {
+    if (rdWS !== ws) return
+    rdReleaseHeldInputs()
+    rdStreamToken++
+    rdWS = null
+    rdConnected = false
+    rdDrawQueue = []
+    if (activeSubTab === 'desktop' && state.controller?.connected && !rdManualStopped) {
+      rdSetStatus('', '已停止')
+      rdShowOverlay('远程桌面流已停止', '点击下方按钮重新启动画面传输。', { hideHome: true, showRetry: true, retryLabel: '重新开始' })
+    }
+    rdSyncControlsUI()
+  }
+}
+
+function rdStopStream(manual){
+  if (manual) rdManualStopped = true
+  rdReleaseHeldInputs()
+  rdStreamToken++
+  const ws = rdWS
+  rdWS = null
+  rdConnected = false
+  rdPendingMeta = null
+  rdDrawQueue = []
+  rdNeedKeyframe = false
+  if (ws) {
+    try { ws.close() } catch {}
+  }
+  const stats = ui('rdStats')
+  if (stats) stats.textContent = '-- FPS · -- ms'
+  rdSetStatus('', state.controller?.connected ? '已暂停' : '未连接')
+  if (manual && state.controller?.connected) {
+    rdShowOverlay('已停止远程桌面画面', '已释放画面与键鼠传输，文件管理和终端连接不受影响。', { hideHome: true, showRetry: true, retryLabel: '重新开始' })
+  }
+  rdSyncControlsUI()
+}
+
+function rdToggleStream(){
+  if (rdWS && (rdWS.readyState === WebSocket.OPEN || rdWS.readyState === WebSocket.CONNECTING)) {
+    rdStopStream(true)
+  } else {
+    rdStartStream(true)
+  }
+}
+
+function rdOnEnterView(){
+  rdSyncControlsUI()
+  if (!state.controller?.connected) {
+    rdStartStream(false)
+    return
+  }
+  if (!rdManualStopped) rdStartStream(false)
+}
+
+function rdOnLeaveView(){
+  const menu = ui('rdKeysMenu')
+  if (menu) menu.classList.add('hidden')
+  if (document.fullscreenElement === ui('rdStage')) {
+    document.exitFullscreen?.().catch(() => {})
+  }
+  rdStopStream(false)
+}
+
+function rdSyncConnection(){
+  const nowConn = !!state.controller?.connected
+  const changed = nowConn !== rdWasCtrlConnected
+  rdWasCtrlConnected = nowConn
+  if (activeSubTab !== 'desktop') return
+  if (!nowConn) {
+    rdStopStream(false)
+    rdSetStatus('', '未连接')
+    rdShowOverlay('远程桌面未连接', '请先在首页填写目标设备的识别码与验证码建立连接，并确保目标设备已开启「桌面画面与键鼠操控」。', { hideHome: false, showRetry: false })
+    rdSyncControlsUI()
+  } else if (changed && !rdManualStopped) {
+    rdStartStream(false)
+  } else {
+    rdSyncControlsUI()
+  }
+}
+
+function rdToggleScale(){
+  rdScaleMode = rdScaleMode === 'fit' ? 'actual' : 'fit'
+  const vp = ui('rdViewport')
+  const btn = ui('rdScaleBtn')
+  if (vp) {
+    vp.classList.toggle('fit', rdScaleMode === 'fit')
+    vp.classList.toggle('actual', rdScaleMode === 'actual')
+  }
+  if (btn) btn.textContent = rdScaleMode === 'fit' ? '适应窗口' : '1:1 原尺寸'
+}
+
+function rdToggleControl(){
+  rdControlMode = !rdControlMode
+  if (!rdControlMode) rdReleaseHeldInputs()
+  if (rdConnected) rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
+  rdSyncControlsUI()
+}
+
+function rdRetryStream(){
+  rdManualStopped = false
+  if (!state.controller?.connected) {
+    rdStartStream(true)
+    return
+  }
+  if (rdIsStreaming()) {
+    rdSetStatus('warn', '重试中...')
+    rdSend({ type: 'refresh_screens' })
+    rdSend({ type: 'force_frame' })
+    return
+  }
+  rdStopStream(false)
+  rdStartStream(true)
+}
+
+async function rdResumeLocalAndRetry(){
+  try {
+    render(await api('/api/agent/desktop/resume', { method: 'POST' }))
+    toast('已恢复本机桌面操控')
+    rdRetryStream()
+  } catch (e) {
+    toast(e.message, true)
+  }
+}
+
+function rdRefresh(){
+  if (!rdIsStreaming()) {
+    rdStartStream(true)
+    return
+  }
+  rdSend({ type: 'refresh_screens' })
+  rdSend({ type: 'force_frame' })
+}
+
+function rdToggleKeysMenu(e){
+  e.stopPropagation()
+  const menu = ui('rdKeysMenu')
+  if (menu) menu.classList.toggle('hidden')
+}
+
+function rdSendShortcut(combo){
+  const menu = ui('rdKeysMenu')
+  if (menu) menu.classList.add('hidden')
+  if (!rdControlMode) {
+    toast('当前为「仅查看」模式，请先切换为「控制中」', true)
+    return
+  }
+  if (!rdIsStreaming()) return
+  rdSend({ type: 'key', op: 'press', key: combo })
+  rdFocusInput()
+}
+
+function rdToggleFullscreen(){
+  const stage = ui('rdStage')
+  if (!stage) return
+  if (document.fullscreenElement === stage) {
+    document.exitFullscreen?.().catch(() => {})
+  } else {
+    stage.requestFullscreen?.().catch(() => {})
+  }
+}
+
+function rdFocusInput(){
+  const ime = ui('rdIme')
+  const canvas = ui('rdCanvas')
+  if (ime) {
+    try { ime.focus({ preventScroll: true }) } catch { ime.focus() }
+  }
+  if (canvas) canvas.classList.add('focused')
+}
+
+function rdPointerCoords(e){
+  const canvas = ui('rdCanvas')
+  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
+  const rx = (e.clientX - rect.left) / rect.width
+  const ry = (e.clientY - rect.top) / rect.height
+  const x = Math.max(0, Math.min(canvas.width - 1, Math.round(rx * (canvas.width - 1))))
+  const y = Math.max(0, Math.min(canvas.height - 1, Math.round(ry * (canvas.height - 1))))
+  return { x, y, ref_w: canvas.width, ref_h: canvas.height }
+}
+
+function rdMouseButtonName(btn){
+  if (btn === 0) return 'left'
+  if (btn === 1) return 'middle'
+  if (btn === 2) return 'right'
+  return ''
+}
+
+;(function initRemoteDesktopControls(){
+  const canvas = ui('rdCanvas')
+  const ime = ui('rdIme')
+  if (!canvas || !ime) return
+
+  canvas.addEventListener('contextmenu', e => e.preventDefault())
+  canvas.addEventListener('focus', () => rdFocusInput())
+
+  canvas.addEventListener('pointerdown', e => {
+    e.preventDefault()
+    rdFocusInput()
+    if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
+    const button = rdMouseButtonName(e.button)
+    if (!button) return
+    const pos = rdPointerCoords(e)
+    if (!pos) return
+    rdActivePointerId = e.pointerId
+    try { canvas.setPointerCapture(e.pointerId) } catch {}
+    rdHeldButtons.add(button)
+    rdLastMoveX = pos.x
+    rdLastMoveY = pos.y
+    rdSend({ type: 'mouse', op: 'down', button, ...pos })
+  })
+
+  canvas.addEventListener('pointermove', e => {
+    if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
+    const pos = rdPointerCoords(e)
+    if (!pos) return
+    if (pos.x === rdLastMoveX && pos.y === rdLastMoveY) return
+    const now = performance.now()
+    const minGap = e.buttons ? 20 : 35
+    if (now - rdLastMoveAt < minGap) return
+    rdLastMoveAt = now
+    rdLastMoveX = pos.x
+    rdLastMoveY = pos.y
+    rdSend({ type: 'mouse', op: 'move', ...pos })
+  })
+
+  canvas.addEventListener('pointerup', e => {
+    if (rdActivePointerId !== null && e.pointerId === rdActivePointerId) {
+      try { canvas.releasePointerCapture(e.pointerId) } catch {}
+      rdActivePointerId = null
+    }
+    const button = rdMouseButtonName(e.button)
+    if (!button || !rdHeldButtons.has(button)) return
+    rdHeldButtons.delete(button)
+    if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
+    const pos = rdPointerCoords(e)
+    if (pos) rdSend({ type: 'mouse', op: 'up', button, ...pos })
+    else rdSend({ type: 'mouse', op: 'up', button })
+  })
+
+  canvas.addEventListener('pointercancel', e => {
+    if (rdActivePointerId !== null && e.pointerId === rdActivePointerId) {
+      try { canvas.releasePointerCapture(e.pointerId) } catch {}
+      rdActivePointerId = null
+    }
+    for (const button of [...rdHeldButtons]) {
+      rdHeldButtons.delete(button)
+      if (rdControlMode && rdIsStreaming() && rdConnected) {
+        rdSend({ type: 'mouse', op: 'up', button })
+      }
+    }
+  })
+
+  canvas.addEventListener('wheel', e => {
+    if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
+    e.preventDefault()
+    const pos = rdPointerCoords(e)
+    if (!pos) return
+    const toNotch = v => v === 0 ? 0 : Math.sign(v) * Math.max(1, Math.min(6, Math.round(Math.abs(v) / 100)))
+    const dy = -toNotch(e.deltaY)
+    const dx = toNotch(e.deltaX)
+    if (!dx && !dy) return
+    rdSend({ type: 'mouse', op: 'scroll', dx, dy, ...pos })
+  }, { passive: false })
+
+  ime.addEventListener('focus', () => canvas.classList.add('focused'))
+  ime.addEventListener('blur', () => {
+    canvas.classList.remove('focused')
+    rdReleaseHeldInputs()
+  })
+
+  ime.addEventListener('keydown', e => {
+    if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
+    if (e.isComposing || e.key === 'Process' || e.keyCode === 229) return
+    const key = rdMapKey(e)
+    if (!key) return
+    e.preventDefault()
+    e.stopPropagation()
+    rdHeldKeys.add(key)
+    rdSend({ type: 'key', op: 'down', key })
+  })
+
+  ime.addEventListener('keyup', e => {
+    if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
+    if (e.isComposing || e.key === 'Process' || e.keyCode === 229) return
+    const key = rdMapKey(e)
+    if (!key) return
+    e.preventDefault()
+    e.stopPropagation()
+    rdHeldKeys.delete(key)
+    rdSend({ type: 'key', op: 'up', key })
+  })
+
+  ime.addEventListener('compositionend', e => {
+    ime.value = ''
+    if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
+    if (e.data) rdSend({ type: 'key', op: 'type', text: e.data })
+  })
+
+  ime.addEventListener('input', e => {
+    if (e.isComposing) return
+    const txt = ime.value
+    ime.value = ''
+    // Forward direct non-composing text committed by CJK IMEs (e.g. full-width punctuation "，。？！").
+    if (txt && rdControlMode && rdIsStreaming() && rdConnected) {
+      rdSend({ type: 'key', op: 'type', text: txt })
+    }
+  })
+
+  document.addEventListener('click', e => {
+    const wrap = ui('rdKeysBtn')?.parentElement
+    const menu = ui('rdKeysMenu')
+    if (menu && wrap && !wrap.contains(e.target)) menu.classList.add('hidden')
+  })
+
+  document.addEventListener('fullscreenchange', () => {
+    const fsBtn = ui('rdFsBtn')
+    const inFs = document.fullscreenElement === ui('rdStage')
+    if (fsBtn) fsBtn.innerHTML = glyph('fullscreen') + `<span>${inFs ? '退出全屏' : '全屏'}</span>`
+    closeThemedSelect(false)
+  })
+
+  window.addEventListener('blur', rdReleaseHeldInputs)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) rdReleaseHeldInputs() })
+})()
