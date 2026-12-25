@@ -879,7 +879,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			opts := c.buildMouseOpts(req)
 			actionLabel := describeMouseAction(opts)
 			if req.Stream && strings.EqualFold(strings.TrimSpace(req.Op), "move") {
-				c.showDesktopHUD("远程桌面控制中")
+				c.showDesktopHUD("键鼠控制")
 			} else {
 				c.showDesktopHUD(actionLabel)
 			}
@@ -906,7 +906,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			label := describeKeyAction(req)
 			if req.Stream {
-				c.showDesktopHUD("远程桌面控制中")
+				c.showDesktopHUD("键鼠控制")
 			} else {
 				c.showDesktopHUD(label)
 			}
@@ -1376,7 +1376,7 @@ func (c *Client) buildMouseOpts(req protocol.MouseInputReq) desktop.MouseOptions
 
 func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool) (protocol.ScreenCaptureResp, []byte, error) {
 	if req.Stream {
-		c.showDesktopHUD("远程桌面实时画面")
+		c.showDesktopHUD("实时画面")
 	} else {
 		c.showDesktopHUD("截取画面")
 	}

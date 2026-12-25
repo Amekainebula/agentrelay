@@ -344,7 +344,7 @@ func (o *Overlay) runThread() {
 	borderCls, _ := syscall.UTF16PtrFromString("AgentRelayDesktopBorder")
 	hudCls, _ := syscall.UTF16PtrFromString("AgentRelayDesktopHUD")
 	emptyTitle, _ := syscall.UTF16PtrFromString("")
-	hudTitle, _ := syscall.UTF16PtrFromString("AgentRelay 远程接管提示")
+	hudTitle, _ := syscall.UTF16PtrFromString("AgentRelay 远程桌面提示")
 
 	borderHwnd, _, _ := procCreateWindowExW.Call(
 		wsExLayered|wsExTransparent|wsExTopmost|wsExToolWindow|wsExNoActivate,
@@ -894,18 +894,18 @@ func (o *Overlay) renderHUDLayered(hwnd uintptr) {
 	_, _, _ = procSetBkMode.Call(hdcMem, bkTransparent)
 	_, _, _ = procSetTextColor.Call(hdcMem, rgb(0x14, 0x1D, 0x31))
 
-	label := "AI 远程操控中"
+	label := "桌面正在被远程使用"
 	if strings.TrimSpace(action) != "" {
-		label = "AI 操控 · " + strings.TrimSpace(action)
+		label = "桌面使用中 · " + strings.TrimSpace(action)
 	} else if strings.TrimSpace(peer) != "" {
-		label = "远程操控中 · " + strings.TrimSpace(peer)
+		label = "桌面使用中 · " + strings.TrimSpace(peer)
 	}
 	uLabel, _ := syscall.UTF16FromString(label)
 	textRect := winRect{Left: int32(px0 + 48*s), Top: int32(py0), Right: int32(hx0 - 10*s), Bottom: int32(py1)}
 	_, _, _ = procDrawTextW.Call(hdcMem, uintptr(unsafe.Pointer(&uLabel[0])), uintptr(len(uLabel)-1), uintptr(unsafe.Pointer(&textRect)), dtVCenter|dtSingleLine|dtEndEllip)
 
 	_, _, _ = procSetTextColor.Call(hdcMem, rgb(0xFF, 0xFF, 0xFF))
-	btnText, _ := syscall.UTF16FromString("停止接管")
+	btnText, _ := syscall.UTF16FromString("停止控制")
 	btnRect := winRect{Left: int32(sr.Min.X), Top: int32(sr.Min.Y), Right: int32(sr.Max.X), Bottom: int32(sr.Max.Y)}
 	_, _, _ = procDrawTextW.Call(hdcMem, uintptr(unsafe.Pointer(&btnText[0])), uintptr(len(btnText)-1), uintptr(unsafe.Pointer(&btnRect)), dtCenter|dtVCenter|dtSingleLine)
 
