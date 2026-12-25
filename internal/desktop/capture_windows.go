@@ -4,14 +4,17 @@ package desktop
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
 	"math"
 	"sort"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -100,6 +103,7 @@ var (
 	captureMu          sync.Mutex
 	lastCaptureAt      time.Time
 	minCaptureInterval = 80 * time.Millisecond
+	minStreamInterval  = 40 * time.Millisecond
 	enumMu             sync.Mutex
 	enumResult         []Display
 )
@@ -229,8 +233,12 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 
 	captureMu.Lock()
 	defer captureMu.Unlock()
-	if minCaptureInterval > 0 && !lastCaptureAt.IsZero() {
-		if wait := minCaptureInterval - time.Since(lastCaptureAt); wait > 0 {
+	minGap := minCaptureInterval
+	if opts.Stream {
+		minGap = minStreamInterval
+	}
+	if minGap > 0 && !lastCaptureAt.IsZero() {
+		if wait := minGap - time.Since(lastCaptureAt); wait > 0 {
 			time.Sleep(wait)
 		}
 	}
@@ -291,6 +299,29 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 		drawCursorMarker(outImg, curImgX, curImgY)
 	}
 
+	frameHash := hashFrame(outImg, rect, displayID, curIn, curImgX, curImgY, opts.DrawCursor)
+	if opts.PrevHash != "" && frameHash == opts.PrevHash {
+		mime := "image/jpeg"
+		if opts.Format == "png" {
+			mime = "image/png"
+		}
+		return CaptureResult{
+			MimeType:      mime,
+			DisplayID:     displayID,
+			CaptureRect:   rect,
+			ImageWidth:    outW,
+			ImageHeight:   outH,
+			DPIScale:      dpiScale,
+			CursorX:       info.CursorX,
+			CursorY:       info.CursorY,
+			CursorInImage: curIn,
+			CursorImageX:  curImgX,
+			CursorImageY:  curImgY,
+			FrameHash:     frameHash,
+			Unchanged:     true,
+		}, nil
+	}
+
 	data, mime, finalW, finalH, err := encodeBounded(outImg, opts.Format, opts.Quality, opts.MaxBytes)
 	if err != nil {
 		return CaptureResult{}, err
@@ -314,7 +345,28 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 		CursorInImage: curIn,
 		CursorImageX:  curImgX,
 		CursorImageY:  curImgY,
+		FrameHash:     frameHash,
 	}, nil
+}
+
+func hashFrame(img *image.RGBA, rect Rect, displayID int, curIn bool, curX, curY int, drawCursor bool) string {
+	h := fnv.New64a()
+	var meta [40]byte
+	binary.LittleEndian.PutUint32(meta[0:4], uint32(displayID))
+	binary.LittleEndian.PutUint32(meta[4:8], uint32(rect.Left))
+	binary.LittleEndian.PutUint32(meta[8:12], uint32(rect.Top))
+	binary.LittleEndian.PutUint32(meta[12:16], uint32(rect.Width))
+	binary.LittleEndian.PutUint32(meta[16:20], uint32(rect.Height))
+	binary.LittleEndian.PutUint32(meta[20:24], uint32(img.Bounds().Dx()))
+	binary.LittleEndian.PutUint32(meta[24:28], uint32(img.Bounds().Dy()))
+	if drawCursor && curIn {
+		binary.LittleEndian.PutUint32(meta[28:32], 1)
+		binary.LittleEndian.PutUint32(meta[32:36], uint32(curX))
+		binary.LittleEndian.PutUint32(meta[36:40], uint32(curY))
+	}
+	_, _ = h.Write(meta[:])
+	_, _ = h.Write(img.Pix)
+	return strconv.FormatUint(h.Sum64(), 16)
 }
 
 func grabRectRGBA(r Rect) (*image.RGBA, error) {

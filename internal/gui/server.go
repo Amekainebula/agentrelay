@@ -301,8 +301,10 @@ type App struct {
 	waitingConfirm bool
 	history        []controller.MCPEvent
 	ctrlLastHost   string
-	execCancel     context.CancelFunc
-	uploads        []*uploadEntry
+	execCancel          context.CancelFunc
+	desktopStreamCancel context.CancelFunc
+	desktopStreamID     uint64
+	uploads             []*uploadEntry
 	uploadBusy     bool
 	downloads      []*downloadEntry
 	downloadBusy   bool
@@ -1076,6 +1078,10 @@ func (a *App) handler() http.Handler {
 			a.execCancel()
 			a.execCancel = nil
 		}
+		if a.desktopStreamCancel != nil {
+			a.desktopStreamCancel()
+			a.desktopStreamCancel = nil
+		}
 		cancels := a.cancelAllUploadsLocked("已断开连接")
 		cancels = append(cancels, a.cancelAllDownloadsLocked("已断开连接")...)
 		a.mu.Unlock()
@@ -1158,6 +1164,7 @@ func (a *App) handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, info)
 	}))
+	mux.HandleFunc("/api/ctrl/desktop/ws", api(a.handleDesktopWS))
 
 	mux.HandleFunc("/api/ctrl/exec", api(func(w http.ResponseWriter, r *http.Request) {
 		var req protocol.ExecReq

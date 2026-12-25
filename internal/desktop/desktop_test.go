@@ -102,6 +102,12 @@ func TestParseKeyCombo(t *testing.T) {
 		t.Fatalf("unexpected '+' parse: vk=%#x mods=%#v err=%v", vk, mods, err)
 	}
 
+	for _, name := range []string{"capslock", "numpad5", "printscreen", "apps", "numlock"} {
+		if _, _, err := ParseKeyCombo(name, nil); err != nil {
+			t.Fatalf("ParseKeyCombo(%q) failed: %v", name, err)
+		}
+	}
+
 	if _, _, err := ParseKeyCombo("unknown_key_xyz", nil); err == nil {
 		t.Fatal("expected unknown key to error")
 	}

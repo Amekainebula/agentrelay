@@ -571,6 +571,8 @@ type ScreenCaptureReq struct {
 	Quality    int         `json:"quality,omitempty"`    // 30..95 (default 80)
 	DrawCursor *bool       `json:"draw_cursor,omitempty"`
 	Binary     bool        `json:"binary,omitempty"`
+	PrevHash   string      `json:"prev_hash,omitempty"` // optional previous frame hash to skip encoding unchanged frames
+	Stream     bool        `json:"stream,omitempty"`    // interactive remote desktop streaming mode
 }
 
 // ScreenCaptureResp returns screenshot metadata (and base64 payload when binary frames are unavailable).
@@ -589,6 +591,8 @@ type ScreenCaptureResp struct {
 	Bytes         int        `json:"bytes"`
 	Binary        bool       `json:"binary,omitempty"`
 	DataBase64    string     `json:"data_base64,omitempty"`
+	FrameHash     string     `json:"frame_hash,omitempty"`
+	Unchanged     bool       `json:"unchanged,omitempty"`
 }
 
 // MouseInputReq requests a mouse action on the target desktop.
@@ -608,6 +612,7 @@ type MouseInputReq struct {
 	DisplayID   int         `json:"display_id,omitempty"`
 	CaptureRect *ScreenRect `json:"capture_rect,omitempty"`
 	Steps       int         `json:"steps,omitempty"`
+	Stream      bool        `json:"stream,omitempty"`
 }
 
 // MouseInputResp returns the resulting virtual desktop cursor coordinates.
@@ -624,6 +629,7 @@ type KeyboardInputReq struct {
 	Text      string   `json:"text,omitempty"`
 	Key       string   `json:"key,omitempty"`
 	Modifiers []string `json:"modifiers,omitempty"`
+	Stream    bool     `json:"stream,omitempty"`
 }
 
 // KeyboardInputResp summarizes the executed keyboard action.

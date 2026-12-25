@@ -527,6 +527,7 @@
 <button title="折叠或展开导航" aria-label="折叠或展开导航" onclick="document.body.classList.toggle('compact')"><i data-icon="menu"></i></button>
 <button data-view="home" title="首页" onclick="goView('home')" class="active"><i data-icon="home"></i><span>首页</span></button>
 <button data-view="devices" title="设备" onclick="goView('devices')" class=""><i data-icon="devices"></i><span>设备</span></button>
+<button data-view="desktop" title="远程桌面" onclick="goView('desktop')" class=""><i data-icon="desktop"></i><span>远程桌面</span></button>
 <button data-view="files" title="文件" onclick="goView('files')" class=""><i data-icon="files"></i><span>文件</span></button>
 <button data-view="exec" title="终端" onclick="goView('exec')" class=""><i data-icon="exec"></i><span>终端</span></button>
 <button data-view="transfers" title="传输" onclick="goView('transfers')" class=""><i data-icon="transfers"></i><span>传输</span></button>
@@ -980,6 +981,59 @@
             <div class="term-empty">连接目标机后，在此输入命令运行（会保留本次会话的命令记录）...</div>
           </div>
         </div>
+</section>
+<section class="hidden" data-page="desktop">
+  <div id="rdStage" class="rd-stage">
+    <div id="rdBar" class="rd-bar">
+      <div class="rd-bar-left">
+        <span class="rd-status"><span id="rdDot" class="dot"></span><span id="rdStatusText" class="rd-status-text">未连接</span></span>
+        <span id="rdStats" class="rd-stats">-- FPS · -- ms</span>
+      </div>
+      <div class="rd-bar-controls">
+        <select id="rdDisplay" title="切换显示器" onchange="rdApplyConfig()">
+          <option value="0">主屏幕</option>
+        </select>
+        <select id="rdQuality" title="画质档位" onchange="rdApplyConfig()">
+          <option value="smooth">流畅</option>
+          <option value="balanced" selected>均衡</option>
+          <option value="hd">高清</option>
+        </select>
+        <button id="rdScaleBtn" class="btn btn-sm" title="切换缩放模式" onclick="rdToggleScale()">适应窗口</button>
+        <button id="rdModeBtn" class="btn btn-sm rd-mode-ctrl" title="切换控制或仅查看模式" onclick="rdToggleControl()">控制中</button>
+        <div class="rd-keys-wrap">
+          <button id="rdKeysBtn" class="btn btn-sm" title="发送常用组合键" onclick="rdToggleKeysMenu(event)"><i data-icon="keyboard"></i><span>快捷键</span></button>
+          <div id="rdKeysMenu" class="rd-keys-menu hidden">
+            <button onclick="rdSendShortcut('win')"><span>开始菜单</span><kbd>Win</kbd></button>
+            <button onclick="rdSendShortcut('alt+tab')"><span>切换窗口</span><kbd>Alt+Tab</kbd></button>
+            <button onclick="rdSendShortcut('ctrl+shift+esc')"><span>任务管理器</span><kbd>Ctrl+Shift+Esc</kbd></button>
+            <button onclick="rdSendShortcut('win+d')"><span>显示桌面</span><kbd>Win+D</kbd></button>
+            <button onclick="rdSendShortcut('ctrl+c')"><span>复制</span><kbd>Ctrl+C</kbd></button>
+            <button onclick="rdSendShortcut('ctrl+v')"><span>粘贴</span><kbd>Ctrl+V</kbd></button>
+            <button onclick="rdSendShortcut('esc')"><span>取消 / Esc</span><kbd>Esc</kbd></button>
+            <button onclick="rdSendShortcut('win+l')"><span>锁定屏幕</span><kbd>Win+L</kbd></button>
+          </div>
+        </div>
+        <button class="btn btn-sm" title="刷新画面与显示器列表" onclick="rdRefresh()"><i data-icon="refresh"></i><span>刷新</span></button>
+      </div>
+      <div class="rd-bar-right">
+        <button id="rdFsBtn" class="btn btn-sm" title="全屏显示" onclick="rdToggleFullscreen()"><i data-icon="fullscreen"></i><span>全屏</span></button>
+        <button id="rdToggleBtn" class="btn btn-primary btn-sm" onclick="rdToggleStream()">开始</button>
+      </div>
+    </div>
+    <div id="rdViewport" class="rd-viewport fit">
+      <canvas id="rdCanvas" class="rd-canvas controlling" tabindex="0"></canvas>
+      <textarea id="rdIme" class="rd-ime" aria-label="远程桌面键盘输入" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+      <div id="rdHintFoot" class="rd-hint-foot hidden">点击画面以捕获键盘 · 支持中文输入法 · 对方按 Esc 可随时暂停操控</div>
+      <div id="rdOverlay" class="rd-overlay">
+        <h3 id="rdOverlayTitle">远程桌面未连接</h3>
+        <p id="rdOverlayDesc">请先在首页填写目标设备的识别码与验证码建立连接，并确保目标设备已开启「桌面画面与键鼠操控」。</p>
+        <div class="rd-overlay-actions">
+          <button id="rdOverlayPrimary" class="btn btn-primary btn-sm" onclick="goView('home')">前往首页连接</button>
+          <button id="rdOverlayRetry" class="btn btn-sm hidden" onclick="rdStartStream(true)">重试连接画面</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </section>
 <section class="hidden" data-page="mcp">
         <div id="subMCP">

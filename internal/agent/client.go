@@ -864,7 +864,9 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			out, respBin, err = c.captureScreenResp(req, relayBin)
 			if err == nil {
 				res = out
-				c.logf("SCREEN CAPTURE display=%d %dx%d (%d bytes)", out.DisplayID, out.ImageWidth, out.ImageHeight, out.Bytes)
+				if !req.Stream {
+					c.logf("SCREEN CAPTURE display=%d %dx%d (%d bytes)", out.DisplayID, out.ImageWidth, out.ImageHeight, out.Bytes)
+				}
 			}
 		}
 
@@ -876,7 +878,11 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			opts := c.buildMouseOpts(req)
 			actionLabel := describeMouseAction(opts)
-			c.showDesktopHUD(actionLabel)
+			if req.Stream && strings.EqualFold(strings.TrimSpace(req.Op), "move") {
+				c.showDesktopHUD("远程桌面控制中")
+			} else {
+				c.showDesktopHUD(actionLabel)
+			}
 			var mres desktop.MouseResult
 			mres, err = desktop.MouseAction(opts)
 			if err == nil {
@@ -886,7 +892,9 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 					CursorX: mres.CursorX,
 					CursorY: mres.CursorY,
 				}
-				c.logf("INPUT MOUSE %s -> (%d,%d)", actionLabel, mres.CursorX, mres.CursorY)
+				if !req.Stream || !strings.EqualFold(strings.TrimSpace(req.Op), "move") {
+					c.logf("INPUT MOUSE %s -> (%d,%d)", actionLabel, mres.CursorX, mres.CursorY)
+				}
 			}
 		}
 
@@ -897,7 +905,11 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		var req protocol.KeyboardInputReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			label := describeKeyAction(req)
-			c.showDesktopHUD(label)
+			if req.Stream {
+				c.showDesktopHUD("远程桌面控制中")
+			} else {
+				c.showDesktopHUD(label)
+			}
 			var kres desktop.KeyboardResult
 			kres, err = desktop.KeyboardAction(desktop.KeyboardOptions{
 				Op:        req.Op,
@@ -907,7 +919,9 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			})
 			if err == nil {
 				res = protocol.KeyboardInputResp{Op: kres.Op, Count: kres.Count}
-				c.logf("INPUT KEY %s", label)
+				if !req.Stream {
+					c.logf("INPUT KEY %s", label)
+				}
 			}
 		}
 
@@ -1348,7 +1362,11 @@ func (c *Client) buildMouseOpts(req protocol.MouseInputReq) desktop.MouseOptions
 }
 
 func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool) (protocol.ScreenCaptureResp, []byte, error) {
-	c.showDesktopHUD("截取画面")
+	if req.Stream {
+		c.showDesktopHUD("远程桌面实时画面")
+	} else {
+		c.showDesktopHUD("截取画面")
+	}
 	drawCursor := true
 	if req.DrawCursor != nil {
 		drawCursor = *req.DrawCursor
@@ -1365,6 +1383,8 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool)
 		Format:     req.Format,
 		Quality:    req.Quality,
 		DrawCursor: drawCursor,
+		PrevHash:   req.PrevHash,
+		Stream:     req.Stream,
 	})
 	if err != nil {
 		return protocol.ScreenCaptureResp{}, nil, err
@@ -1387,6 +1407,11 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool)
 		CursorImageX:  capRes.CursorImageX,
 		CursorImageY:  capRes.CursorImageY,
 		Bytes:         len(capRes.Data),
+		FrameHash:     capRes.FrameHash,
+		Unchanged:     capRes.Unchanged,
+	}
+	if capRes.Unchanged {
+		return out, nil, nil
 	}
 	var respBin []byte
 	if req.Binary && relayBin {
