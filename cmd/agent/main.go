@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"agentrelay/internal/agent"
+	"agentrelay/internal/mobilebridge"
 	"agentrelay/internal/netutil"
 )
 
@@ -57,7 +58,36 @@ func main() {
 	cfgPath := flag.String("config", "", "path to agent.json (defaults to ./agent.json next to exe)")
 	machine := flag.Bool("status-json", false, "emit structured agent state to stdout")
 	secretInput := flag.Bool("credentials-stdin", false, "read first JSON line from stdin for credentials")
+	ctrlBridge := flag.Bool("ctrl-bridge", false, "run loopback HTTP/WS remote controller bridge (for Android WebView)")
 	flag.Parse()
+	if *ctrlBridge {
+		var cfg mobilebridge.Config
+		if *secretInput {
+			var line []byte
+			for len(line) < 65536 {
+				var b [1]byte
+				if _, err := io.ReadFull(os.Stdin, b[:]); err != nil {
+					os.Exit(2)
+				}
+				if b[0] == '\n' {
+					break
+				}
+				line = append(line, b[0])
+			}
+			_ = json.Unmarshal(line, &cfg)
+		}
+		if cfg.DefaultServer == "" {
+			cfg.DefaultServer = *server
+		}
+		b := mobilebridge.New(cfg)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := b.Run(ctx, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "ctrl-bridge error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *secretInput {
 		var input fileConfig
 		var line []byte

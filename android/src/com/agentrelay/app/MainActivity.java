@@ -7,11 +7,16 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.view.View;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Toast;
@@ -20,8 +25,12 @@ import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private static final int REQ_PICK_DIR = 2001;
+    private static final int REQ_PICK_FILES = 2002;
     private WebView webView;
     private String pendingPickTarget = "";
+    private ValueCallback<Uri[]> filePathCallback;
+    private final RemoteBridgeManager remoteBridge = new RemoteBridgeManager();
+    private boolean landscapeFullscreen = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -33,7 +42,27 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
-        webView.setWebChromeClient(new android.webkit.WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                }
+                filePathCallback = callback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    startActivityForResult(Intent.createChooser(intent, "选择要上传的文件"), REQ_PICK_FILES);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    Toast.makeText(MainActivity.this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+            }
+        });
         applyTheme(getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getString("theme", "system"));
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         setContentView(webView);
@@ -43,6 +72,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_FILES) {
+            if (filePathCallback != null) {
+                Uri[] uris = null;
+                if (resultCode == RESULT_OK && data != null) {
+                    if (data.getClipData() != null) {
+                        ClipData clip = data.getClipData();
+                        uris = new Uri[clip.getItemCount()];
+                        for (int i = 0; i < clip.getItemCount(); i++) {
+                            uris[i] = clip.getItemAt(i).getUri();
+                        }
+                    } else if (data.getData() != null) {
+                        uris = new Uri[]{ data.getData() };
+                    }
+                }
+                filePathCallback.onReceiveValue(uris);
+                filePathCallback = null;
+            }
+            return;
+        }
         if (requestCode == REQ_PICK_DIR && resultCode == RESULT_OK && data != null) {
             Uri tree = data.getData();
             String resolved = treeUriToPath(tree);
@@ -75,7 +123,21 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onBackPressed() {
+        if (landscapeFullscreen && webView != null) {
+            webView.post(() -> webView.evaluateJavascript("window.exitMobileRemoteFullscreen && window.exitMobileRemoteFullscreen()", null));
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
     protected void onDestroy() {
+        remoteBridge.stop();
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
         if (webView != null) {
             webView.destroy();
         }
@@ -152,7 +214,9 @@ public class MainActivity extends Activity {
                 ed.putBoolean("read_only", o.optBoolean("read_only", false));
                 ed.putBoolean("require_confirm", o.optBoolean("require_confirm", false));
                 ed.putBoolean("root_mode", o.optBoolean("root_mode", false));
-                return ed.commit();
+                boolean ok = ed.commit();
+                if (ok) remoteBridge.stop();
+                return ok;
             } catch (Exception ignored) { return false; }
         }
 
@@ -243,6 +307,64 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, label, Toast.LENGTH_SHORT).show();
                 }
             });
+        }
+
+        @JavascriptInterface
+        public String ensureRemoteBridge() {
+            return remoteBridge.ensureStarted(MainActivity.this).toString();
+        }
+
+        @JavascriptInterface
+        public void stopRemoteBridge() {
+            remoteBridge.stop();
+        }
+
+        @JavascriptInterface
+        public void setLandscapeFullscreen(final boolean enabled) {
+            landscapeFullscreen = enabled;
+            runOnUiThread(() -> {
+                if (enabled) {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                    getWindow().getDecorView().setSystemUiVisibility(
+                            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+                } else {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    applyTheme(getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getString("theme", "system"));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String readClipboard() {
+            final String[] res = {""};
+            final Object lock = new Object();
+            runOnUiThread(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                        CharSequence txt = cm.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this);
+                        if (txt != null) res[0] = txt.toString();
+                    }
+                } catch (Exception ignored) {}
+                synchronized (lock) { lock.notifyAll(); }
+            });
+            synchronized (lock) {
+                try { lock.wait(800); } catch (InterruptedException ignored) {}
+            }
+            return res[0];
+        }
+
+        @JavascriptInterface
+        public void scanMediaFile(String path) {
+            if (path == null || path.trim().isEmpty()) return;
+            try {
+                MediaScannerConnection.scanFile(MainActivity.this, new String[]{ path.trim() }, null, null);
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface

@@ -171,7 +171,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 
 ### Android（ARM64）
 
-- **桌面应用模式（推荐）**：直接下载 Release 中的 `AgentRelay-android-arm64.apk` 安装，提供全新底部导航界面、浅色/深色主题、默认遮挡验证码、底部弹窗连接确认、传输暂停/继续、默认 `/sdcard/Download/` 文件传输目录、已传输记录与可选 Root 模式。
+- **桌面应用模式（推荐）**：直接下载 Release 中的 `AgentRelay-android-arm64.apk` 安装，提供底部导航界面、浅色/深色主题、默认遮挡验证码、底部弹窗连接确认、默认 `/sdcard/Download/` 文件传输目录、已传输记录、可选 Root 模式，以及**「远控」页控制其他设备屏幕（触控板/直触切换、双指缩放、横屏全屏、输入法与快捷键）和远程文件浏览/下载/上传**。
 - **命令行模式（Termux / `/data/local/tmp`）**：
 ```bash
 chmod +x agentrelay-agent-linux-arm64

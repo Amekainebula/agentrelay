@@ -301,10 +301,9 @@ type App struct {
 	waitingConfirm bool
 	history        []controller.MCPEvent
 	ctrlLastHost   string
-	execCancel          context.CancelFunc
-	desktopStreamCancel context.CancelFunc
-	desktopStreamID     uint64
-	uploads             []*uploadEntry
+	execCancel    context.CancelFunc
+	desktopStream *controller.DesktopStreamManager
+	uploads       []*uploadEntry
 	uploadBusy     bool
 	downloads      []*downloadEntry
 	downloadBusy   bool
@@ -340,8 +339,9 @@ func New(opts Options) *App {
 		exePath:    exe,
 		settings:   settings,
 		history:    controller.LoadMCPEvents(40),
-		ctrlClient: controller.New(),
-		sseClients: make(map[chan struct{}]struct{}),
+		ctrlClient:    controller.New(),
+		desktopStream: controller.NewDesktopStreamManager(false),
+		sseClients:    make(map[chan struct{}]struct{}),
 		shutdownCh: make(chan struct{}),
 		noAutoExit: opts.NoAutoExit,
 	}

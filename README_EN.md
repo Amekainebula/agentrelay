@@ -176,7 +176,7 @@ Pass `write` options before the path, with exactly one of `--content` and `--std
 
 ### Android (ARM64)
 
-- **App (recommended)**: Install `AgentRelay-android-arm64.apk` from Releases for the redesigned bottom-tab GUI, Light/Dark/System themes, masked pairing code, bottom-sheet incoming connection approval, transfer pause/resume, customizable transfer directory (default `/sdcard/Download/`), deleted-file status tracking, and optional Root mode.
+- **App (recommended)**: Install `AgentRelay-android-arm64.apk` from Releases for the bottom-tab GUI, Light/Dark/System themes, masked pairing code, bottom-sheet incoming connection approval, customizable transfer directory (default `/sdcard/Download/`), optional Root mode, plus the **Remote** tab to control another device's desktop (switchable Trackpad / Direct Touch, pinch-zoom, landscape fullscreen, IME & shortcuts) and browse/download/upload remote files.
 - **CLI (Termux / `/data/local/tmp`)**:
   ```bash
   chmod +x agentrelay-agent-linux-arm64

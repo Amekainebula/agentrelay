@@ -101,3 +101,40 @@ nav .active i{background:var(--tint)}
 
 #errHint{color:#b91c1c;overflow-wrap:anywhere}
 [data-theme=dark] #errHint{color:#ff9e98}
+
+/* Mobile Remote Desktop & Remote File Manager */
+.rm-top-card{display:flex;flex-direction:column;gap:10px;padding:12px}
+.rm-subtabs{padding:3px;border-radius:9px;background:var(--bg);border:1px solid var(--border)}
+.rm-subtabs button{flex:1;padding:7px 8px;border-radius:7px;font-size:13.5px;font-weight:600;color:var(--muted)}
+.rm-subtabs button.active{background:#1559ed;color:#fff}
+.rm-stage{display:flex;flex-direction:column;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#0b0f17;color:#eef3fd;user-select:none;-webkit-user-select:none}
+.rm-stage.fullscreen{position:fixed;inset:0;z-index:220;border:none;border-radius:0;background:#05070b}
+.rm-bar,.rm-dock{display:flex;align-items:center;gap:6px;padding:7px 8px;background:#141b27;overflow-x:auto;scrollbar-width:none;flex:none}
+.rm-bar{border-bottom:1px solid rgba(148,163,184,.2)}
+.rm-dock{border-top:1px solid rgba(148,163,184,.2);padding-bottom:calc(7px + env(safe-area-inset-bottom))}
+.rm-bar::-webkit-scrollbar,.rm-dock::-webkit-scrollbar,.rm-shortcuts::-webkit-scrollbar{display:none}
+.rm-pill{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;padding:3px 7px;border-radius:999px;background:#1e293b;color:#e2e8f0;white-space:nowrap}
+.rm-stats{font-size:11.5px;color:#94a3b8;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rm-sel{background:#1e293b;color:#eef3fd;border:1px solid rgba(148,163,184,.28);border-radius:7px;padding:4px 7px;font-size:12px;flex:none}
+.rm-btn{background:#1e293b;color:#e2e8f0;border:1px solid rgba(148,163,184,.28);border-radius:7px;padding:5px 9px;font-size:12px;font-weight:600;white-space:nowrap;flex:none;min-height:30px}
+.rm-btn.active{background:#1d4ed8;border-color:#3b82f6;color:#fff}
+.rm-btn.primary{background:#1559ed;border-color:#1559ed;color:#fff}
+.rm-viewport{position:relative;width:100%;height:clamp(260px,50vh,460px);overflow:hidden;background:#070a10;touch-action:none;display:flex;align-items:center;justify-content:center}
+.rm-stage.fullscreen .rm-viewport{flex:1;height:auto;min-height:0}
+.rm-canvas-wrap{position:relative;transform-origin:center center;will-change:transform;display:flex;align-items:center;justify-content:center;max-width:100%;max-height:100%}
+.rm-canvas{display:block;max-width:100%;max-height:100%;width:auto;height:auto;background:#000}
+.rm-cursor{position:absolute;width:18px;height:18px;border-radius:50%;border:2px solid #fff;background:rgba(21,89,237,.78);box-shadow:0 0 0 1.5px #1559ed,0 2px 6px rgba(0,0,0,.5);transform:translate(-50%,-50%);pointer-events:none;z-index:4}
+.rm-cursor.dragging{background:#ef4444;box-shadow:0 0 0 2px #fca5a5,0 2px 8px rgba(0,0,0,.6)}
+.rm-overlay{position:absolute;inset:0;z-index:8;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:20px;text-align:center;background:rgba(11,15,23,.88);color:#f1f5f9}
+.rm-overlay small{color:#9fb0c8;max-width:300px}
+.rm-ov-acts{display:flex;gap:8px;margin-top:4px}
+.rm-shortcuts{display:flex;gap:6px;padding:6px 8px;background:#0f172a;border-top:1px solid rgba(148,163,184,.2);overflow-x:auto}
+.rm-shortcuts button{background:#1e293b;color:#e2e8f0;border:1px solid rgba(148,163,184,.25);border-radius:6px;padding:5px 9px;font-size:12px;font-weight:600;white-space:nowrap;flex:none}
+.rm-key-input{position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0}
+.rm-path{font-family:var(--mono);font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rm-file-row{min-height:54px;padding:8px 0;gap:10px}
+.rm-file-row+.rm-file-row{border-top:1px solid var(--border)}
+.rm-file-acts{display:flex;gap:6px;flex:none}
+.rm-tx-card{padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.rm-tx-item{display:flex;flex-direction:column;gap:4px}
+.rm-tx-item progress{width:100%;height:8px;accent-color:var(--accent)}
