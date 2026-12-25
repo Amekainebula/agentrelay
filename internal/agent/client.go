@@ -860,53 +860,11 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 		var req protocol.ScreenCaptureReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
-			c.showDesktopHUD("截取画面")
-			drawCursor := true
-			if req.DrawCursor != nil {
-				drawCursor = *req.DrawCursor
-			}
-			var reg *desktop.Rect
-			if req.Region != nil {
-				r := desktop.Rect{Left: req.Region.Left, Top: req.Region.Top, Width: req.Region.Width, Height: req.Region.Height}
-				reg = &r
-			}
-			var capRes desktop.CaptureResult
-			capRes, err = desktop.CaptureScreen(desktop.CaptureOptions{
-				DisplayID:  req.DisplayID,
-				Region:     reg,
-				MaxWidth:   req.MaxWidth,
-				Format:     req.Format,
-				Quality:    req.Quality,
-				DrawCursor: drawCursor,
-			})
+			var out protocol.ScreenCaptureResp
+			out, respBin, err = c.captureScreenResp(req, relayBin)
 			if err == nil {
-				cp := capRes
-				cp.Data = nil
-				c.mu.Lock()
-				c.lastCapture = &cp
-				c.mu.Unlock()
-				out := protocol.ScreenCaptureResp{
-					MimeType:      capRes.MimeType,
-					DisplayID:     capRes.DisplayID,
-					CaptureRect:   protocol.ScreenRect{Left: capRes.CaptureRect.Left, Top: capRes.CaptureRect.Top, Width: capRes.CaptureRect.Width, Height: capRes.CaptureRect.Height},
-					ImageWidth:    capRes.ImageWidth,
-					ImageHeight:   capRes.ImageHeight,
-					DPIScale:      capRes.DPIScale,
-					CursorX:       capRes.CursorX,
-					CursorY:       capRes.CursorY,
-					CursorInImage: capRes.CursorInImage,
-					CursorImageX:  capRes.CursorImageX,
-					CursorImageY:  capRes.CursorImageY,
-					Bytes:         len(capRes.Data),
-				}
-				if req.Binary && relayBin {
-					out.Binary = true
-					respBin = capRes.Data
-				} else {
-					out.DataBase64 = base64.StdEncoding.EncodeToString(capRes.Data)
-				}
 				res = out
-				c.logf("SCREEN CAPTURE display=%d %dx%d (%d bytes)", capRes.DisplayID, capRes.ImageWidth, capRes.ImageHeight, len(capRes.Data))
+				c.logf("SCREEN CAPTURE display=%d %dx%d (%d bytes)", out.DisplayID, out.ImageWidth, out.ImageHeight, out.Bytes)
 			}
 		}
 
@@ -916,47 +874,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 		var req protocol.MouseInputReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
-			opts := desktop.MouseOptions{
-				Op:         req.Op,
-				ToX:        req.ToX,
-				ToY:        req.ToY,
-				Button:     req.Button,
-				Clicks:     req.Clicks,
-				DeltaX:     req.DeltaX,
-				DeltaY:     req.DeltaY,
-				CoordSpace: req.CoordSpace,
-				RefWidth:   req.RefWidth,
-				RefHeight:  req.RefHeight,
-				DisplayID:  req.DisplayID,
-				Steps:      req.Steps,
-			}
-			if req.X != nil && req.Y != nil {
-				opts.X = *req.X
-				opts.Y = *req.Y
-				opts.HasPos = true
-			}
-			if req.CaptureRect != nil {
-				r := desktop.Rect{Left: req.CaptureRect.Left, Top: req.CaptureRect.Top, Width: req.CaptureRect.Width, Height: req.CaptureRect.Height}
-				opts.CaptureRect = &r
-			}
-			space := strings.ToLower(strings.TrimSpace(opts.CoordSpace))
-			if space == "" || space == "image" {
-				c.mu.Lock()
-				lc := c.lastCapture
-				c.mu.Unlock()
-				if lc != nil {
-					if opts.RefWidth <= 0 {
-						opts.RefWidth = lc.ImageWidth
-					}
-					if opts.RefHeight <= 0 {
-						opts.RefHeight = lc.ImageHeight
-					}
-					if opts.CaptureRect == nil {
-						r := lc.CaptureRect
-						opts.CaptureRect = &r
-					}
-				}
-			}
+			opts := c.buildMouseOpts(req)
 			actionLabel := describeMouseAction(opts)
 			c.showDesktopHUD(actionLabel)
 			var mres desktop.MouseResult
@@ -1401,6 +1319,8 @@ func (c *Client) buildMouseOpts(req protocol.MouseInputReq) desktop.MouseOptions
 		opts.X = *req.X
 		opts.Y = *req.Y
 		opts.HasPos = true
+	} else if req.X != nil || req.Y != nil {
+		opts.PartialPos = true
 	}
 	if req.CaptureRect != nil {
 		r := desktop.Rect{Left: req.CaptureRect.Left, Top: req.CaptureRect.Top, Width: req.CaptureRect.Width, Height: req.CaptureRect.Height}

@@ -91,6 +91,7 @@ type MouseOptions struct {
 	X           int
 	Y           int
 	HasPos      bool
+	PartialPos  bool   // true when only one of X or Y was supplied
 	ToX         int
 	ToY         int
 	Button      string // "left", "right", "middle"
@@ -153,6 +154,22 @@ func NormalizeCaptureOptions(opts CaptureOptions) CaptureOptions {
 	return opts
 }
 
+// ScreenToImage converts a screen pixel coordinate inside rect into image coordinates [0, imgW-1] x [0, imgH-1].
+func ScreenToImage(sx, sy int, rect Rect, imgW, imgH int) (int, int, bool) {
+	if imgW <= 0 || imgH <= 0 || !rect.Contains(sx, sy) {
+		return 0, 0, false
+	}
+	ix := 0
+	if rect.Width > 1 && imgW > 1 {
+		ix = int(math.Round(float64(sx-rect.Left) * float64(imgW-1) / float64(rect.Width-1)))
+	}
+	iy := 0
+	if rect.Height > 1 && imgH > 1 {
+		iy = int(math.Round(float64(sy-rect.Top) * float64(imgH-1) / float64(rect.Height-1)))
+	}
+	return ix, iy, true
+}
+
 // MapPoint translates a coordinate from image, normalized (0..1000), or raw screen space
 // into virtual desktop physical pixel coordinates clamped inside targetRect.
 func MapPoint(x, y int, space string, refW, refH int, targetRect Rect) (int, int, error) {
@@ -167,8 +184,21 @@ func MapPoint(x, y int, space string, refW, refH int, targetRect Rect) (int, int
 		if x < 0 || x > refW || y < 0 || y > refH {
 			return 0, 0, fmt.Errorf("坐标 (%d, %d) 超出图像范围 (%d x %d)", x, y, refW, refH)
 		}
-		fx := float64(x) / float64(refW)
-		fy := float64(y) / float64(refH)
+		// Match ScreenToImage's [0, refW-1] -> [0, targetRect.Width-1] linear scale.
+		px, py := x, y
+		if px == refW && refW > 0 {
+			px = refW - 1
+		}
+		if py == refH && refH > 0 {
+			py = refH - 1
+		}
+		fx, fy := 0.0, 0.0
+		if refW > 1 {
+			fx = float64(px) / float64(refW-1)
+		}
+		if refH > 1 {
+			fy = float64(py) / float64(refH-1)
+		}
 		sx := targetRect.Left + int(math.Round(fx*float64(targetRect.Width-1)))
 		sy := targetRect.Top + int(math.Round(fy*float64(targetRect.Height-1)))
 		cx, cy := targetRect.Clamp(sx, sy)
@@ -262,7 +292,7 @@ var namedVK = map[string]uint16{
 	"f1": VKF1, "f2": VKF1 + 1, "f3": VKF1 + 2, "f4": VKF1 + 3,
 	"f5": VKF1 + 4, "f6": VKF1 + 5, "f7": VKF1 + 6, "f8": VKF1 + 7,
 	"f9": VKF1 + 8, "f10": VKF1 + 9, "f11": VKF1 + 10, "f12": VKF1 + 11,
-	";": 0xBA, "=": 0xBB, ",": 0xBC, "-": 0xBD, ".": 0xBE, "/": 0xBF, "`": 0xC0,
+	";": 0xBA, "=": 0xBB, "plus": 0xBB, ",": 0xBC, "-": 0xBD, "minus": 0xBD, ".": 0xBE, "/": 0xBF, "`": 0xC0,
 	"[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE,
 }
 
@@ -319,15 +349,24 @@ func ParseKeyCombo(key string, modifiers []string) (uint16, []uint16, error) {
 	if raw == "" {
 		return 0, nil, errors.New("缺少按键名称")
 	}
-	// Handle literal "+" key vs combo syntax "ctrl+c"
+	// Handle literal "+" key ("+" or combo ending in "++" like "ctrl++") vs separator syntax "ctrl+c".
 	var parts []string
 	if raw == "+" {
-		parts = []string{"="} // "+" without shift maps cleanly if user wrote "+"
+		parts = []string{"="}
 	} else {
-		for _, p := range strings.Split(raw, "+") {
-			p = strings.TrimSpace(p)
-			if p != "" {
-				parts = append(parts, p)
+		split := strings.Split(raw, "+")
+		if len(split) >= 2 && strings.TrimSpace(split[len(split)-1]) == "" && strings.TrimSpace(split[len(split)-2]) == "" {
+			for _, p := range split[:len(split)-2] {
+				if p = strings.TrimSpace(p); p != "" {
+					parts = append(parts, p)
+				}
+			}
+			parts = append(parts, "=")
+		} else {
+			for _, p := range split {
+				if p = strings.TrimSpace(p); p != "" {
+					parts = append(parts, p)
+				}
 			}
 		}
 	}

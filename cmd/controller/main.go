@@ -55,6 +55,14 @@ func main() {
 		cmdPull(args)
 	case "shell":
 		cmdShell(args)
+	case "screens":
+		cmdScreens(args)
+	case "screenshot":
+		cmdScreenshot(args)
+	case "mouse":
+		cmdMouse(args)
+	case "key":
+		cmdKey(args)
 	case "mcp":
 		cmdMCP(args)
 	case "skill":
@@ -399,6 +407,125 @@ func cmdShell(args []string) {
 	}
 }
 
+func cmdScreens(args []string) {
+	fs := flag.NewFlagSet("screens", flag.ExitOnError)
+	ov := addConnFlags(fs)
+	_ = fs.Parse(args)
+	c, cancel := connectOnce(ov, 15*time.Second)
+	defer cancel()
+	defer c.Close()
+	resp, err := c.ListScreens(context.Background())
+	if err != nil {
+		fatalf("%v", err)
+	}
+	printJSON(resp)
+}
+
+func cmdScreenshot(args []string) {
+	fs := flag.NewFlagSet("screenshot", flag.ExitOnError)
+	ov := addConnFlags(fs)
+	display := fs.Int("display", 0, "display index (0 = primary, -1 = all)")
+	maxW := fs.Int("max-width", 1280, "max width in pixels")
+	format := fs.String("format", "jpeg", "jpeg or png")
+	quality := fs.Int("quality", 80, "JPEG quality 30..95")
+	outFile := fs.String("out", "screenshot.jpg", "output image file path")
+	drawCursor := fs.Bool("cursor", true, "draw cursor marker")
+	_ = fs.Parse(args)
+	c, cancel := connectOnce(ov, 25*time.Second)
+	defer cancel()
+	defer c.Close()
+	dc := *drawCursor
+	resp, data, err := c.CaptureScreen(context.Background(), protocol.ScreenCaptureReq{
+		DisplayID:  *display,
+		MaxWidth:   *maxW,
+		Format:     *format,
+		Quality:    *quality,
+		DrawCursor: &dc,
+	})
+	if err != nil {
+		fatalf("%v", err)
+	}
+	if err := os.WriteFile(*outFile, data, 0o644); err != nil {
+		fatalf("write %s: %v", *outFile, err)
+	}
+	printJSON(resp)
+}
+
+func cmdMouse(args []string) {
+	fs := flag.NewFlagSet("mouse", flag.ExitOnError)
+	ov := addConnFlags(fs)
+	op := fs.String("op", "click", "move | click | down | up | drag | scroll")
+	x := fs.Int("x", 0, "x coordinate")
+	y := fs.Int("y", 0, "y coordinate")
+	toX := fs.Int("to-x", 0, "drag destination x")
+	toY := fs.Int("to-y", 0, "drag destination y")
+	btn := fs.String("button", "left", "left | right | middle")
+	clicks := fs.Int("clicks", 1, "click count 1..3")
+	dx := fs.Int("dx", 0, "horizontal scroll delta")
+	dy := fs.Int("dy", 0, "vertical scroll delta")
+	space := fs.String("space", "screen", "image | normalized | screen")
+	refW := fs.Int("ref-w", 0, "reference image width")
+	refH := fs.Int("ref-h", 0, "reference image height")
+	_ = fs.Parse(args)
+	hasX, hasY := false, false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "x" {
+			hasX = true
+		} else if f.Name == "y" {
+			hasY = true
+		}
+	})
+	c, cancel := connectOnce(ov, 15*time.Second)
+	defer cancel()
+	defer c.Close()
+	req := protocol.MouseInputReq{
+		Op:         *op,
+		ToX:        *toX,
+		ToY:        *toY,
+		Button:     *btn,
+		Clicks:     *clicks,
+		DeltaX:     *dx,
+		DeltaY:     *dy,
+		CoordSpace: *space,
+		RefWidth:   *refW,
+		RefHeight:  *refH,
+	}
+	if hasX {
+		px := *x
+		req.X = &px
+	}
+	if hasY {
+		py := *y
+		req.Y = &py
+	}
+	resp, err := c.MouseInput(context.Background(), req)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	printJSON(resp)
+}
+
+func cmdKey(args []string) {
+	fs := flag.NewFlagSet("key", flag.ExitOnError)
+	ov := addConnFlags(fs)
+	op := fs.String("op", "", "type | press | down | up")
+	text := fs.String("text", "", "text to type")
+	key := fs.String("key", "", "key or shortcut combo (e.g. enter, ctrl+c)")
+	_ = fs.Parse(args)
+	c, cancel := connectOnce(ov, 15*time.Second)
+	defer cancel()
+	defer c.Close()
+	resp, err := c.KeyboardInput(context.Background(), protocol.KeyboardInputReq{
+		Op:   *op,
+		Text: *text,
+		Key:  *key,
+	})
+	if err != nil {
+		fatalf("%v", err)
+	}
+	printJSON(resp)
+}
+
 func cmdMCP(args []string) {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	ov := addConnFlags(fs)
@@ -436,6 +563,10 @@ func printUsage() {
   agentrelay push   <local_path> <remote_path>
   agentrelay pull   <remote_path> <local_path>
   agentrelay shell
+  agentrelay screens
+  agentrelay screenshot [--display 0] [--max-width 1280] [--out screenshot.jpg]
+  agentrelay mouse  -op click|move|drag|scroll [-x X -y Y] [-space screen|image|normalized]
+  agentrelay key    -op type|press|down|up (-text TEXT | -key COMBO)
   agentrelay mcp    [--server wss://...] [--id ...] [--code ...] [--tls-pin SHA256]
   agentrelay skill  install|print|status|path [--dir DIR] [--force]
 `)

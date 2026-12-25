@@ -128,9 +128,15 @@ func MouseAction(opts MouseOptions) (MouseResult, error) {
 		return MouseResult{}, err
 	}
 
+	if opts.PartialPos {
+		return MouseResult{}, errors.New("鼠标坐标必须同时提供 x 和 y")
+	}
+	if (op == "move" || op == "drag") && !opts.HasPos {
+		return MouseResult{}, fmt.Errorf("%s 操作需要提供 x 和 y 坐标", op)
+	}
+
 	mappedX, mappedY := info.CursorX, info.CursorY
-	needPos := op != "scroll" || opts.HasPos
-	if needPos {
+	if opts.HasPos {
 		mappedX, mappedY, err = MapPoint(opts.X, opts.Y, opts.CoordSpace, opts.RefWidth, opts.RefHeight, targetRect)
 		if err != nil {
 			return MouseResult{}, err
@@ -159,10 +165,12 @@ func MouseAction(opts MouseOptions) (MouseResult, error) {
 		} else if clicks > 3 {
 			clicks = 3
 		}
-		if err := moveTo(mappedX, mappedY); err != nil {
-			return MouseResult{}, err
+		if opts.HasPos {
+			if err := moveTo(mappedX, mappedY); err != nil {
+				return MouseResult{}, err
+			}
+			time.Sleep(15 * time.Millisecond)
 		}
-		time.Sleep(15 * time.Millisecond)
 		for i := 0; i < clicks; i++ {
 			if err := sendInputs(makeMouseInput(0, 0, 0, downF), makeMouseInput(0, 0, 0, upF)); err != nil {
 				return MouseResult{}, err
@@ -177,8 +185,10 @@ func MouseAction(opts MouseOptions) (MouseResult, error) {
 		if err != nil {
 			return MouseResult{}, err
 		}
-		if err := moveTo(mappedX, mappedY); err != nil {
-			return MouseResult{}, err
+		if opts.HasPos {
+			if err := moveTo(mappedX, mappedY); err != nil {
+				return MouseResult{}, err
+			}
 		}
 		if err := sendInputs(makeMouseInput(0, 0, 0, downF)); err != nil {
 			return MouseResult{}, err
@@ -189,8 +199,10 @@ func MouseAction(opts MouseOptions) (MouseResult, error) {
 		if err != nil {
 			return MouseResult{}, err
 		}
-		if err := moveTo(mappedX, mappedY); err != nil {
-			return MouseResult{}, err
+		if opts.HasPos {
+			if err := moveTo(mappedX, mappedY); err != nil {
+				return MouseResult{}, err
+			}
 		}
 		if err := sendInputs(makeMouseInput(0, 0, 0, upF)); err != nil {
 			return MouseResult{}, err
@@ -367,21 +379,36 @@ func KeyboardAction(opts KeyboardOptions) (KeyboardResult, error) {
 		return KeyboardResult{Op: "press", Count: 1}, nil
 
 	case "down", "up":
-		vk, _, err := ParseKeyCombo(opts.Key, nil)
+		vk, mods, err := ParseKeyCombo(opts.Key, opts.Modifiers)
 		if err != nil {
 			return KeyboardResult{}, err
 		}
-		var fl uint32
-		if isExtendedVK(vk) {
-			fl |= keyEventExtendedKey
+		var evs []winInput
+		makeEv := func(code uint16, up bool) winInput {
+			var fl uint32
+			if isExtendedVK(code) {
+				fl |= keyEventExtendedKey
+			}
+			if up {
+				fl |= keyEventKeyUp
+			}
+			return makeKeyInput(code, 0, fl)
 		}
-		if op == "up" {
-			fl |= keyEventKeyUp
+		if op == "down" {
+			for _, m := range mods {
+				evs = append(evs, makeEv(m, false))
+			}
+			evs = append(evs, makeEv(vk, false))
+		} else {
+			evs = append(evs, makeEv(vk, true))
+			for i := len(mods) - 1; i >= 0; i-- {
+				evs = append(evs, makeEv(mods[i], true))
+			}
 		}
-		if err := sendInputs(makeKeyInput(vk, 0, fl)); err != nil {
+		if err := sendInputs(evs...); err != nil {
 			return KeyboardResult{}, err
 		}
-		return KeyboardResult{Op: op, Count: 1}, nil
+		return KeyboardResult{Op: op, Count: len(evs)}, nil
 
 	default:
 		return KeyboardResult{}, fmt.Errorf("不支持的键盘操作: %q（可选 type / press / down / up）", opts.Op)

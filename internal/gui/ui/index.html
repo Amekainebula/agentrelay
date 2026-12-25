@@ -239,6 +239,7 @@
     .log-time { color: #a8b8cf; flex-shrink: 0; }
     .log-kind { font-weight: 700; min-width: 68px; flex-shrink: 0; color: #38bdf8; }
     .log-kind.SAFE { color: #f87171; }
+    .log-kind.SCREEN, .log-kind.INPUT { color: #a78bfa; }
     .log-kind.WRITE, .log-kind.UPLOAD, .log-kind.MKDIR { color: #34d399; }
     .log-kind.DELETE { color: #fb923c; }
     .log-kind.INFO { color: #94a3b8; }
@@ -660,6 +661,7 @@
             <button class="chip active" data-filter="ALL" onclick="setLogFilter('ALL')">全部</button>
             <button class="chip" data-filter="EXEC" onclick="setLogFilter('EXEC')">命令</button>
             <button class="chip" data-filter="FILE" onclick="setLogFilter('FILE')">文件</button>
+            <button class="chip" data-filter="DESKTOP" onclick="setLogFilter('DESKTOP')">桌面</button>
             <button class="chip" data-filter="SAFE" onclick="setLogFilter('SAFE')">安全</button>
             <button class="chip" data-filter="INFO" onclick="setLogFilter('INFO')">系统</button>
             <input id="logSearch" class="log-search" type="text" placeholder="搜索日志..." oninput="renderLogs(true)" />
@@ -2155,10 +2157,11 @@
       else { dot.classList.add('warn'); status.textContent = '连接中...'; }
 
       const mode = a.read_only ? '只读' : a.files_only ? '仅文件管理' : '完整控制';
+      const desktopMeta = a.allow_desktop ? (a.desktop_paused ? ' | 桌面操控: 已暂停 (Esc)' : ' | 桌面操控: 已开启') : '';
       const root = a.root_dir ? ` | 目录: ${a.root_dir}` : '';
       renderAgentRelay();
       document.getElementById('agentMeta').textContent =
-        `权限: ${mode} | Shell: ${a.shell || '-'}${root}`;
+        `权限: ${mode}${desktopMeta} | Shell: ${a.shell || '-'}${root}`;
 
       document.getElementById('btnToggleAgent').textContent = running ? '暂停被控' : '启动被控';
       document.getElementById('hostCodeLabel').textContent=a.has_static_code?'固定验证码':'临时验证码';
@@ -2468,6 +2471,7 @@
     function isLogMatch(entry) {
       if (logFilter === 'EXEC' && entry.kind !== 'EXEC') return false;
       if (logFilter === 'FILE' && !['READ','WRITE','UPLOAD','DOWNLOAD','DELETE','MKDIR'].includes(entry.kind)) return false;
+      if (logFilter === 'DESKTOP' && !['SCREEN','INPUT'].includes(entry.kind)) return false;
       if (logFilter === 'SAFE' && entry.kind !== 'SAFE') return false;
       if (logFilter === 'INFO' && entry.kind !== 'INFO') return false;
       const q = (document.getElementById('logSearch').value || '').trim().toLowerCase();
@@ -2724,7 +2728,18 @@
       const btn = document.getElementById('btnInstallAISkill');
       if (btn) btn.disabled = true;
       try {
-        const res = await api('/api/mcp/skill/install', { method: 'POST', json: { force: true } });
+        if (!aiSkillCache) await refreshAISkill();
+        let force = false;
+        if (aiSkillCache?.status === 'outdated') {
+          const ok = await appConfirm({
+            title: '覆盖本地 Skill',
+            message: `目标文件 ${aiSkillCache.path} 存在本地修改或旧版本内容，确认用内置 SKILL.md 覆盖？`,
+            okText: '覆盖更新',
+          });
+          if (!ok) return;
+          force = true;
+        }
+        const res = await api('/api/mcp/skill/install', { method: 'POST', json: { force } });
         await refreshAISkill();
         const label = res.status === 'unchanged' ? 'Skill 已是最新' : (res.status === 'updated' ? '已更新 Skill' : '已安装 Skill');
         showAlert('ok', label, res.path, 3500);

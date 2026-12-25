@@ -436,6 +436,24 @@ func (c *Client) ListScreens(ctx context.Context) (protocol.ScreenListResp, erro
 	return resp, err
 }
 
+func decodeScreenPayload(img *protocol.ScreenCaptureResp, rawBin []byte) ([]byte, error) {
+	if img == nil {
+		return rawBin, nil
+	}
+	if img.Binary && len(rawBin) > 0 {
+		return rawBin, nil
+	}
+	if img.DataBase64 != "" {
+		dec, err := base64.StdEncoding.DecodeString(img.DataBase64)
+		if err != nil {
+			return nil, fmt.Errorf("解码截图数据失败: %w", err)
+		}
+		img.DataBase64 = ""
+		return dec, nil
+	}
+	return rawBin, nil
+}
+
 // CaptureScreen grabs a screenshot from the target machine, preferring binary frames when supported.
 func (c *Client) CaptureScreen(ctx context.Context, req protocol.ScreenCaptureReq) (protocol.ScreenCaptureResp, []byte, error) {
 	c.mu.Lock()
@@ -447,18 +465,11 @@ func (c *Client) CaptureScreen(ctx context.Context, req protocol.ScreenCaptureRe
 	if err != nil {
 		return protocol.ScreenCaptureResp{}, nil, err
 	}
-	if resp.Binary && len(rawBin) > 0 {
-		return resp, rawBin, nil
+	data, err := decodeScreenPayload(&resp, rawBin)
+	if err != nil {
+		return protocol.ScreenCaptureResp{}, nil, err
 	}
-	if resp.DataBase64 != "" {
-		dec, derr := base64.StdEncoding.DecodeString(resp.DataBase64)
-		if derr != nil {
-			return protocol.ScreenCaptureResp{}, nil, fmt.Errorf("解码截图数据失败: %w", derr)
-		}
-		resp.DataBase64 = ""
-		return resp, dec, nil
-	}
-	return resp, rawBin, nil
+	return resp, data, nil
 }
 
 // MouseInput executes a mouse action on the target desktop.
@@ -490,20 +501,11 @@ func (c *Client) DesktopBatch(ctx context.Context, req protocol.DesktopBatchReq)
 	if err != nil {
 		return protocol.DesktopBatchResp{}, nil, err
 	}
-	if resp.Screenshot != nil {
-		if resp.Screenshot.Binary && len(rawBin) > 0 {
-			return resp, rawBin, nil
-		}
-		if resp.Screenshot.DataBase64 != "" {
-			dec, derr := base64.StdEncoding.DecodeString(resp.Screenshot.DataBase64)
-			if derr != nil {
-				return protocol.DesktopBatchResp{}, nil, fmt.Errorf("解码批量截图数据失败: %w", derr)
-			}
-			resp.Screenshot.DataBase64 = ""
-			return resp, dec, nil
-		}
+	data, err := decodeScreenPayload(resp.Screenshot, rawBin)
+	if err != nil {
+		return protocol.DesktopBatchResp{}, nil, err
 	}
-	return resp, rawBin, nil
+	return resp, data, nil
 }
 
 // UITree returns visible windows and accessible UI Automation elements of the target window.

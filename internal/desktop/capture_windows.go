@@ -14,6 +14,7 @@ import (
 	"sort"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -95,10 +96,12 @@ type bitmapInfo struct {
 }
 
 var (
-	dpiOnce    sync.Once
-	captureMu  sync.Mutex
-	enumMu     sync.Mutex
-	enumResult []Display
+	dpiOnce            sync.Once
+	captureMu          sync.Mutex
+	lastCaptureAt      time.Time
+	minCaptureInterval = 80 * time.Millisecond
+	enumMu             sync.Mutex
+	enumResult         []Display
 )
 
 func ensureDPIAwareness() {
@@ -226,6 +229,12 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 
 	captureMu.Lock()
 	defer captureMu.Unlock()
+	if minCaptureInterval > 0 && !lastCaptureAt.IsZero() {
+		if wait := minCaptureInterval - time.Since(lastCaptureAt); wait > 0 {
+			time.Sleep(wait)
+		}
+	}
+	defer func() { lastCaptureAt = time.Now() }()
 
 	info, err := ListScreens()
 	if err != nil {
@@ -277,14 +286,9 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 	outW := outImg.Bounds().Dx()
 	outH := outImg.Bounds().Dy()
 
-	curIn := rect.Contains(info.CursorX, info.CursorY)
-	curImgX, curImgY := 0, 0
-	if curIn {
-		curImgX = int(math.Round(float64(info.CursorX-rect.Left) * float64(outW-1) / float64(maxInt(1, rect.Width-1))))
-		curImgY = int(math.Round(float64(info.CursorY-rect.Top) * float64(outH-1) / float64(maxInt(1, rect.Height-1))))
-		if opts.DrawCursor {
-			drawCursorMarker(outImg, curImgX, curImgY)
-		}
+	curImgX, curImgY, curIn := ScreenToImage(info.CursorX, info.CursorY, rect, outW, outH)
+	if curIn && opts.DrawCursor {
+		drawCursorMarker(outImg, curImgX, curImgY)
 	}
 
 	data, mime, finalW, finalH, err := encodeBounded(outImg, opts.Format, opts.Quality, opts.MaxBytes)
@@ -294,8 +298,7 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 
 	// Recompute cursor image position if encodeBounded had to downscale to fit MaxBytes.
 	if curIn && (finalW != outW || finalH != outH) {
-		curImgX = int(math.Round(float64(info.CursorX-rect.Left) * float64(finalW-1) / float64(maxInt(1, rect.Width-1))))
-		curImgY = int(math.Round(float64(info.CursorY-rect.Top) * float64(finalH-1) / float64(maxInt(1, rect.Height-1))))
+		curImgX, curImgY, _ = ScreenToImage(info.CursorX, info.CursorY, rect, finalW, finalH)
 	}
 
 	return CaptureResult{

@@ -126,23 +126,21 @@ func (a *App) pauseTask(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	finishPause := func(setPaused func(bool), apply func() any) {
+		setPaused(in.Paused)
+		payload := apply()
+		a.broadcastStateLocked()
+		writeJSON(w, 200, payload)
+	}
 	for _, e := range a.uploads {
 		if e.task.ID == in.ID && e.task.Status == "uploading" && e.gate != nil {
-			e.gate.SetPaused(in.Paused)
-			e.task.Paused = in.Paused
-			e.task.SpeedBps = 0
-			a.broadcastStateLocked()
-			writeJSON(w, 200, e.task)
+			finishPause(e.gate.SetPaused, func() any { e.task.Paused = in.Paused; e.task.SpeedBps = 0; return e.task })
 			return
 		}
 	}
 	for _, e := range a.downloads {
 		if e.task.ID == in.ID && e.task.Status == "downloading" && e.gate != nil {
-			e.gate.SetPaused(in.Paused)
-			e.task.Paused = in.Paused
-			e.task.SpeedBps = 0
-			a.broadcastStateLocked()
-			writeJSON(w, 200, e.task)
+			finishPause(e.gate.SetPaused, func() any { e.task.Paused = in.Paused; e.task.SpeedBps = 0; return e.task })
 			return
 		}
 	}

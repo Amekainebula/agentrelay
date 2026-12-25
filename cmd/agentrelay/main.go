@@ -455,14 +455,19 @@ func cmdMouse(args []string) {
 	refW := fs.Int("ref-w", 0, "reference image width")
 	refH := fs.Int("ref-h", 0, "reference image height")
 	_ = fs.Parse(args)
+	hasX, hasY := false, false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "x" {
+			hasX = true
+		} else if f.Name == "y" {
+			hasY = true
+		}
+	})
 	c, cancel := connectOnce(ov, 15*time.Second)
 	defer cancel()
 	defer c.Close()
-	px, py := *x, *y
-	resp, err := c.MouseInput(context.Background(), protocol.MouseInputReq{
+	req := protocol.MouseInputReq{
 		Op:         *op,
-		X:          &px,
-		Y:          &py,
 		ToX:        *toX,
 		ToY:        *toY,
 		Button:     *btn,
@@ -472,7 +477,16 @@ func cmdMouse(args []string) {
 		CoordSpace: *space,
 		RefWidth:   *refW,
 		RefHeight:  *refH,
-	})
+	}
+	if hasX {
+		px := *x
+		req.X = &px
+	}
+	if hasY {
+		py := *y
+		req.Y = &py
+	}
+	resp, err := c.MouseInput(context.Background(), req)
 	if err != nil {
 		fatalf("%v", err)
 	}
