@@ -592,7 +592,7 @@
 <button class="plain" data-icon="copy" title="复制识别码" onclick="copyText(state.agent.device_id,'已复制识别码')"></button></div>
 <div class="inline key"><span id="hostCodeLabel">临时验证码</span><button class="plain" data-icon="eye" id="eyeCode" title="显示验证码" onclick="toggleSecret()"></button></div>
 <div class="inline"><strong class="digits" id="agentCode">•••• ••••</strong><button class="plain" data-icon="copy" title="复制验证码" onclick="copyText(state.agent.access_code,'已复制验证码')"></button></div>
-<div class="inline pair-actions"><button class="btn" id="btnToggleAgent" onclick="toggleAgent()">暂停被控</button><button id="btnKick" class="btn hidden" onclick="kickCtrl()">断开主控</button><button class="plain" data-icon="refresh" title="刷新验证码" id="btnRefreshCode" onclick="refreshCode()"></button></div>
+<div class="inline pair-actions"><button class="btn" id="btnToggleAgent" onclick="toggleAgent()">暂停被控</button><button id="btnResumeDesktop" class="btn btn-primary hidden" onclick="resumeHostDesktop()">恢复桌面</button><button id="btnKick" class="btn hidden" onclick="kickCtrl()">断开主控</button><button class="plain" data-icon="refresh" title="刷新验证码" id="btnRefreshCode" onclick="refreshCode()"></button></div>
 </div>
 <div class="pair-card connect">
 <div class="inline between"><h2>连接远程设备</h2><button class="plain" title="临时中继与测速" data-icon="sliders" onclick="document.getElementById('tmpRelay').classList.toggle('hidden')"></button></div>
@@ -1029,7 +1029,8 @@
         <p id="rdOverlayDesc">请先在首页填写目标设备的识别码与验证码建立连接，并确保目标设备已开启「桌面画面与键鼠操控」。</p>
         <div class="rd-overlay-actions">
           <button id="rdOverlayPrimary" class="btn btn-primary btn-sm" onclick="goView('home')">前往首页连接</button>
-          <button id="rdOverlayRetry" class="btn btn-sm hidden" onclick="rdStartStream(true)">重试连接画面</button>
+          <button id="rdOverlayResumeSelf" class="btn btn-primary btn-sm hidden" onclick="rdResumeLocalAndRetry()">恢复本机桌面操控</button>
+          <button id="rdOverlayRetry" class="btn btn-sm hidden" onclick="rdRetryStream()">重试连接画面</button>
         </div>
       </div>
     </div>
@@ -2222,6 +2223,8 @@
       document.getElementById('btnRefreshCode').disabled = !running || !a.ready || !!a.has_static_code;
       document.getElementById('btnToggleAgent').disabled = !hasServer;
       document.getElementById('btnKick').classList.toggle('hidden', !a.paired);
+      const resumeBtn = document.getElementById('btnResumeDesktop');
+      if (resumeBtn) resumeBtn.classList.toggle('hidden', !(a.paired && a.desktop_paused));
 
       const pb = document.getElementById('pairedBadge');
       if (a.paired) { pb.className = 'badge badge-ok'; pb.textContent = '已连接: ' + a.paired; }
@@ -2810,6 +2813,10 @@
     }
     async function kickCtrl() {
       try { const res=await api('/api/agent/kick',{method:'POST'});render(res);toast(res.code_rotated?'已断开主控并刷新验证码':'已断开主控，固定验证码仍然有效'); }
+      catch (e) { toast(e.message, true); }
+    }
+    async function resumeHostDesktop() {
+      try { render(await api('/api/agent/desktop/resume',{method:'POST'})); toast('已恢复本机远程桌面操控'); }
       catch (e) { toast(e.message, true); }
     }
     async function toggleAgent() {

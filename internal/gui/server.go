@@ -859,6 +859,18 @@ func (a *App) handler() http.Handler {
 		}
 	}))
 
+	mux.HandleFunc("/api/agent/desktop/resume", api(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		ag := a.agentClient
+		a.mu.Unlock()
+		if ag == nil {
+			writeJSON(w, 409, map[string]string{"error": "被控未启动"})
+			return
+		}
+		ag.ResumeDesktopControl()
+		writeJSON(w, 200, a.buildState())
+	}))
+
 	mux.HandleFunc("/api/agent/logs/clear", api(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		ag := a.agentClient

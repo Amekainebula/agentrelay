@@ -893,7 +893,9 @@ function rdShowOverlay(title, desc, opts = {}){
   ui('rdOverlayDesc').textContent = desc
   const pBtn = ui('rdOverlayPrimary')
   const rBtn = ui('rdOverlayRetry')
+  const rsBtn = ui('rdOverlayResumeSelf')
   if (pBtn) pBtn.classList.toggle('hidden', opts.hideHome === true)
+  if (rsBtn) rsBtn.classList.toggle('hidden', !opts.showResumeSelf)
   if (rBtn) {
     rBtn.classList.toggle('hidden', !opts.showRetry)
     if (opts.retryLabel) rBtn.textContent = opts.retryLabel
@@ -958,13 +960,14 @@ function rdPopulateDisplays(displays){
     const opt = document.createElement('option')
     opt.value = String(d.id)
     const size = d.bounds ? `${d.bounds.width}×${d.bounds.height}` : ''
-    opt.textContent = `显示器 ${d.id + 1}${d.primary ? '（主屏）' : ''}${size ? ' · ' + size : ''}`
+    const name = d.primary ? '主屏' : `屏 ${d.id + 1}`
+    opt.textContent = size ? `${name} · ${size}` : name
     sel.append(opt)
   }
   if (displays.length > 1) {
     const allOpt = document.createElement('option')
     allOpt.value = '-1'
-    allOpt.textContent = `全部屏幕（${displays.length} 屏）`
+    allOpt.textContent = `全部 (${displays.length}屏)`
     sel.append(allOpt)
   }
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev
@@ -1073,7 +1076,11 @@ function rdStartStream(manual){
         rdConnected = false
         if (msg.code === 'paused') {
           rdSetStatus('warn', '对方已暂停')
-          rdShowOverlay('对方已暂停桌面操控', msg.message || '目标机用户按下了 Esc 暂停本次会话的画面与键鼠操控（主连接仍保持）。', { hideHome: true, showRetry: true, retryLabel: '重试' })
+          const isSelf = !!(state.agent?.desktop_paused && state.controller?.target?.device_id && state.controller.target.device_id === state.agent.device_id)
+          const tip = isSelf
+            ? '本机刚才触发了物理 Esc 暂停桌面操控（主连接仍保持）。点击下方「恢复本机桌面操控」即可立刻继续。'
+            : '目标机用户按下了 Esc 暂停本次会话的桌面操控（主连接仍保持）。需在目标机点击「恢复桌面」或断开后重新连接。'
+          rdShowOverlay('对方已暂停桌面操控', tip, { hideHome: true, showRetry: true, showResumeSelf: isSelf, retryLabel: '重试' })
         } else if (msg.code === 'denied') {
           rdSetStatus('err', '未授权桌面')
           rdShowOverlay('目标设备未开启桌面操控', msg.message || '请在目标设备的设置中开启「桌面画面与键鼠操控」，且不能处于只读或目录限制模式。', { hideHome: true, showRetry: true, retryLabel: '已开启，重试' })
@@ -1188,6 +1195,32 @@ function rdToggleControl(){
   if (!rdControlMode) rdReleaseHeldKeys()
   if (rdConnected) rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
   rdSyncControlsUI()
+}
+
+function rdRetryStream(){
+  rdManualStopped = false
+  if (!state.controller?.connected) {
+    rdStartStream(true)
+    return
+  }
+  if (rdIsStreaming()) {
+    rdSetStatus('warn', '重试中...')
+    rdSend({ type: 'refresh_screens' })
+    rdSend({ type: 'force_frame' })
+    return
+  }
+  rdStopStream(false)
+  rdStartStream(true)
+}
+
+async function rdResumeLocalAndRetry(){
+  try {
+    render(await api('/api/agent/desktop/resume', { method: 'POST' }))
+    toast('已恢复本机桌面操控')
+    rdRetryStream()
+  } catch (e) {
+    toast(e.message, true)
+  }
 }
 
 function rdRefresh(){

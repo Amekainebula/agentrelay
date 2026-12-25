@@ -1301,6 +1301,19 @@ func (c *Client) StopDesktopControl() {
 	c.notify()
 }
 
+// ResumeDesktopControl re-enables screen capture and mouse/keyboard control for the current session
+// after a local Esc pause (only callable locally by the host user).
+func (c *Client) ResumeDesktopControl() {
+	c.mu.Lock()
+	wasPaused := c.desktopPaused
+	c.desktopPaused = false
+	c.mu.Unlock()
+	if wasPaused {
+		c.logf("[安全] 本机已恢复远程画面获取与键鼠操控")
+		c.notify()
+	}
+}
+
 func (c *Client) checkDesktopAllowed() error {
 	if !c.cfg.AllowDesktop {
 		return fmt.Errorf("被控端未开启「允许远程桌面与键鼠操控」")

@@ -257,6 +257,7 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 	var cfgMu sync.Mutex
 	cfg := defaultDesktopStreamConfig()
 	forceResetHash := true
+	resetErrNotice := false
 	wakeCh := make(chan struct{}, 1)
 	signalWake := func() {
 		select {
@@ -373,6 +374,10 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 			if forceResetHash {
 				prevHash = ""
 				forceResetHash = false
+			}
+			if resetErrNotice {
+				lastErrSent = ""
+				resetErrNotice = false
 			}
 			cfgMu.Unlock()
 
@@ -511,6 +516,7 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 		case "force_frame":
 			cfgMu.Lock()
 			forceResetHash = true
+			resetErrNotice = true
 			cfgMu.Unlock()
 			signalWake()
 
@@ -519,6 +525,7 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 				if fetchScreens() {
 					cfgMu.Lock()
 					forceResetHash = true
+					resetErrNotice = true
 					cfgMu.Unlock()
 					signalWake()
 				}
