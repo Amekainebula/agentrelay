@@ -843,6 +843,7 @@ const rdCodeMap = {
 }
 
 let rdWS = null
+let rdStreamToken = 0
 let rdConnected = false
 let rdManualStopped = false
 let rdControlMode = true
@@ -850,10 +851,12 @@ let rdScaleMode = 'fit' // 'fit' | 'actual'
 let rdPendingMeta = null
 let rdDecoding = false
 let rdDrawQueue = []
+let rdNeedKeyframe = false
 let rdLastMoveAt = 0
 let rdLastMoveX = -1
 let rdLastMoveY = -1
 let rdHeldKeys = new Set()
+let rdHeldButtons = new Set()
 let rdActivePointerId = null
 let rdWasCtrlConnected = false
 
@@ -930,12 +933,19 @@ function rdSyncControlsUI(){
   if (hint) hint.classList.toggle('hidden', !rdConnected || !rdControlMode)
 }
 
-function rdReleaseHeldKeys(){
-  if (!rdHeldKeys.size) return
-  for (const key of [...rdHeldKeys]) {
-    rdSend({ type: 'key', op: 'up', key })
+function rdReleaseHeldInputs(){
+  if (rdHeldButtons.size) {
+    for (const button of [...rdHeldButtons]) {
+      rdSend({ type: 'mouse', op: 'up', button })
+    }
+    rdHeldButtons.clear()
   }
-  rdHeldKeys.clear()
+  if (rdHeldKeys.size) {
+    for (const key of [...rdHeldKeys]) {
+      rdSend({ type: 'key', op: 'up', key })
+    }
+    rdHeldKeys.clear()
+  }
 }
 
 function rdApplyConfig(){
@@ -988,14 +998,17 @@ function rdDecodeBlobToBitmap(blob){
 }
 
 function rdEnqueueFrame(blob, meta){
-  // A full keyframe supersedes any queued older frames; incremental tile patches must stay ordered.
+  // A full keyframe supersedes any queued older frames and clears keyframe recovery state.
   if (!meta || !meta.incremental) {
-    rdDrawQueue = [{ blob, meta }]
+    rdNeedKeyframe = false
+    rdDrawQueue = [{ blob, meta, token: rdStreamToken }]
   } else {
-    rdDrawQueue.push({ blob, meta })
+    if (rdNeedKeyframe) return
+    rdDrawQueue.push({ blob, meta, token: rdStreamToken })
     if (rdDrawQueue.length > 6) {
-      // Excessive backlog: drop queued patches and ask backend for a fresh keyframe.
+      // Excessive backlog: wait for a fresh keyframe rather than patching stale canvas state.
       rdDrawQueue = []
+      rdNeedKeyframe = true
       rdSend({ type: 'force_frame' })
       return
     }
@@ -1006,6 +1019,10 @@ function rdEnqueueFrame(blob, meta){
 function rdDrainDrawQueue(){
   if (rdDecoding || !rdDrawQueue.length) return
   const next = rdDrawQueue.shift()
+  if (next.token !== rdStreamToken) {
+    if (rdDrawQueue.length) rdDrainDrawQueue()
+    return
+  }
   rdDecoding = true
   const canvas = ui('rdCanvas')
   if (!canvas) { rdDecoding = false; return }
@@ -1015,6 +1032,7 @@ function rdDrainDrawQueue(){
     if (rdDrawQueue.length) rdDrainDrawQueue()
   }
   const markReady = () => {
+    if (next.token !== rdStreamToken || !rdIsStreaming()) return
     rdConnected = true
     rdHideOverlay()
     rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
@@ -1022,28 +1040,47 @@ function rdDrainDrawQueue(){
   }
   const { blob, meta } = next
   if (meta && meta.incremental && Array.isArray(meta.tiles) && meta.tiles.length) {
+    // Dimension mismatch on an incremental patch would clear non-dirty pixels; request full keyframe.
+    if (meta.image_width && meta.image_height && (canvas.width !== meta.image_width || canvas.height !== meta.image_height)) {
+      rdDrawQueue = []
+      rdNeedKeyframe = true
+      rdSend({ type: 'force_frame' })
+      finish()
+      return
+    }
     const tiles = meta.tiles
-    Promise.all(tiles.map(t => rdDecodeBlobToBitmap(blob.slice(t.offset, t.offset + t.length, 'image/jpeg'))))
-      .then(bmps => {
-        if (meta.image_width && meta.image_height && (canvas.width !== meta.image_width || canvas.height !== meta.image_height)) {
-          canvas.width = meta.image_width
-          canvas.height = meta.image_height
+    Promise.allSettled(tiles.map(t => rdDecodeBlobToBitmap(blob.slice(t.offset, t.offset + t.length, 'image/jpeg'))))
+      .then(results => {
+        const failed = results.some(r => r.status !== 'fulfilled')
+        if (failed || next.token !== rdStreamToken) {
+          for (const r of results) {
+            if (r.status === 'fulfilled' && r.value && typeof r.value.close === 'function') r.value.close()
+          }
+          if (failed && next.token === rdStreamToken) {
+            rdDrawQueue = []
+            rdNeedKeyframe = true
+            rdSend({ type: 'force_frame' })
+          }
+          finish()
+          return
         }
-        for (let i = 0; i < bmps.length; i++) {
-          ctx.drawImage(bmps[i], tiles[i].x, tiles[i].y)
-          if (typeof bmps[i].close === 'function') bmps[i].close()
+        for (let i = 0; i < results.length; i++) {
+          const bmp = results[i].value
+          ctx.drawImage(bmp, tiles[i].x, tiles[i].y)
+          if (typeof bmp.close === 'function') bmp.close()
         }
         markReady()
-        finish()
-      })
-      .catch(() => {
-        rdSend({ type: 'force_frame' })
         finish()
       })
     return
   }
 
   rdDecodeBlobToBitmap(blob).then(bmp => {
+    if (next.token !== rdStreamToken) {
+      if (typeof bmp.close === 'function') bmp.close()
+      finish()
+      return
+    }
     const w = bmp.width || bmp.naturalWidth
     const h = bmp.height || bmp.naturalHeight
     if (w && h && (canvas.width !== w || canvas.height !== h)) {
@@ -1068,8 +1105,11 @@ function rdStartStream(manual){
   }
   if (rdWS && (rdWS.readyState === WebSocket.OPEN || rdWS.readyState === WebSocket.CONNECTING)) return
 
+  rdStreamToken++
   rdConnected = false
   rdPendingMeta = null
+  rdDrawQueue = []
+  rdNeedKeyframe = true
   rdSetStatus('warn', '连接画面中...')
   rdShowOverlay('正在连接远程桌面…', '正在拉取目标屏幕布局与首帧画面，请稍候。', { hideHome: true, showRetry: false })
 
@@ -1104,7 +1144,7 @@ function rdStartStream(manual){
           rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
         }
       } else if (msg.type === 'error') {
-        rdReleaseHeldKeys()
+        rdReleaseHeldInputs()
         rdConnected = false
         if (msg.code === 'paused') {
           rdSetStatus('warn', '对方已暂停')
@@ -1139,9 +1179,11 @@ function rdStartStream(manual){
 
   ws.onclose = () => {
     if (rdWS !== ws) return
-    rdReleaseHeldKeys()
+    rdReleaseHeldInputs()
+    rdStreamToken++
     rdWS = null
     rdConnected = false
+    rdDrawQueue = []
     if (activeSubTab === 'desktop' && state.controller?.connected && !rdManualStopped) {
       rdSetStatus('', '已停止')
       rdShowOverlay('远程桌面流已停止', '点击下方按钮重新启动画面传输。', { hideHome: true, showRetry: true, retryLabel: '重新开始' })
@@ -1152,12 +1194,14 @@ function rdStartStream(manual){
 
 function rdStopStream(manual){
   if (manual) rdManualStopped = true
-  rdReleaseHeldKeys()
+  rdReleaseHeldInputs()
+  rdStreamToken++
   const ws = rdWS
   rdWS = null
   rdConnected = false
   rdPendingMeta = null
   rdDrawQueue = []
+  rdNeedKeyframe = false
   if (ws) {
     try { ws.close() } catch {}
   }
@@ -1226,7 +1270,7 @@ function rdToggleScale(){
 
 function rdToggleControl(){
   rdControlMode = !rdControlMode
-  if (!rdControlMode) rdReleaseHeldKeys()
+  if (!rdControlMode) rdReleaseHeldInputs()
   if (rdConnected) rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
   rdSyncControlsUI()
 }
@@ -1316,7 +1360,10 @@ function rdPointerCoords(e){
 }
 
 function rdMouseButtonName(btn){
-  return btn === 2 ? 'right' : btn === 1 ? 'middle' : 'left'
+  if (btn === 0) return 'left'
+  if (btn === 1) return 'middle'
+  if (btn === 2) return 'right'
+  return ''
 }
 
 ;(function initRemoteDesktopControls(){
@@ -1331,13 +1378,16 @@ function rdMouseButtonName(btn){
     e.preventDefault()
     rdFocusInput()
     if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
+    const button = rdMouseButtonName(e.button)
+    if (!button) return
     const pos = rdPointerCoords(e)
     if (!pos) return
     rdActivePointerId = e.pointerId
     try { canvas.setPointerCapture(e.pointerId) } catch {}
+    rdHeldButtons.add(button)
     rdLastMoveX = pos.x
     rdLastMoveY = pos.y
-    rdSend({ type: 'mouse', op: 'down', button: rdMouseButtonName(e.button), ...pos })
+    rdSend({ type: 'mouse', op: 'down', button, ...pos })
   })
 
   canvas.addEventListener('pointermove', e => {
@@ -1354,18 +1404,32 @@ function rdMouseButtonName(btn){
     rdSend({ type: 'mouse', op: 'move', ...pos })
   })
 
-  const endPointer = e => {
+  canvas.addEventListener('pointerup', e => {
     if (rdActivePointerId !== null && e.pointerId === rdActivePointerId) {
       try { canvas.releasePointerCapture(e.pointerId) } catch {}
       rdActivePointerId = null
     }
+    const button = rdMouseButtonName(e.button)
+    if (!button || !rdHeldButtons.has(button)) return
+    rdHeldButtons.delete(button)
     if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
     const pos = rdPointerCoords(e)
-    if (!pos) return
-    rdSend({ type: 'mouse', op: 'up', button: rdMouseButtonName(e.button), ...pos })
-  }
-  canvas.addEventListener('pointerup', endPointer)
-  canvas.addEventListener('pointercancel', endPointer)
+    if (pos) rdSend({ type: 'mouse', op: 'up', button, ...pos })
+    else rdSend({ type: 'mouse', op: 'up', button })
+  })
+
+  canvas.addEventListener('pointercancel', e => {
+    if (rdActivePointerId !== null && e.pointerId === rdActivePointerId) {
+      try { canvas.releasePointerCapture(e.pointerId) } catch {}
+      rdActivePointerId = null
+    }
+    for (const button of [...rdHeldButtons]) {
+      rdHeldButtons.delete(button)
+      if (rdControlMode && rdIsStreaming() && rdConnected) {
+        rdSend({ type: 'mouse', op: 'up', button })
+      }
+    }
+  })
 
   canvas.addEventListener('wheel', e => {
     if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
@@ -1382,7 +1446,7 @@ function rdMouseButtonName(btn){
   ime.addEventListener('focus', () => canvas.classList.add('focused'))
   ime.addEventListener('blur', () => {
     canvas.classList.remove('focused')
-    rdReleaseHeldKeys()
+    rdReleaseHeldInputs()
   })
 
   ime.addEventListener('keydown', e => {
@@ -1414,7 +1478,13 @@ function rdMouseButtonName(btn){
   })
 
   ime.addEventListener('input', e => {
-    if (!e.isComposing) ime.value = ''
+    if (e.isComposing) return
+    const txt = ime.value
+    ime.value = ''
+    // Forward direct non-composing text committed by CJK IMEs (e.g. full-width punctuation "，。？！").
+    if (txt && rdControlMode && rdIsStreaming() && rdConnected) {
+      rdSend({ type: 'key', op: 'type', text: txt })
+    }
   })
 
   document.addEventListener('click', e => {
@@ -1430,6 +1500,6 @@ function rdMouseButtonName(btn){
     closeThemedSelect(false)
   })
 
-  window.addEventListener('blur', rdReleaseHeldKeys)
-  document.addEventListener('visibilitychange', () => { if (document.hidden) rdReleaseHeldKeys() })
+  window.addEventListener('blur', rdReleaseHeldInputs)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) rdReleaseHeldInputs() })
 })()

@@ -229,6 +229,16 @@ func ListScreens() (ScreenInfo, error) {
 	}, nil
 }
 
+// ReleaseCaptureBuffers frees cached capture/scaling buffers and resets the dirty-tile baseline.
+// Safe to call when interactive desktop streaming stops or a controller disconnects.
+func ReleaseCaptureBuffers() {
+	captureMu.Lock()
+	reusableBGRA = nil
+	reusableRGBA = nil
+	tileBase = TileBaseline{}
+	captureMu.Unlock()
+}
+
 // CaptureScreen grabs a display, full virtual desktop, or cropped region as JPEG/PNG.
 func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 	ensureDPIAwareness()
@@ -394,27 +404,30 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 		}, nil
 	}
 
-	frameHash := hashFrame(outImg, rect, displayID, curIn, curImgX, curImgY, opts.DrawCursor)
-	if opts.PrevHash != "" && frameHash == opts.PrevHash {
-		mime := "image/jpeg"
-		if opts.Format == "png" {
-			mime = "image/png"
+	var frameHash string
+	if opts.PrevHash != "" {
+		frameHash = hashFrame(outImg, rect, displayID, curIn, curImgX, curImgY, opts.DrawCursor)
+		if frameHash == opts.PrevHash {
+			mime := "image/jpeg"
+			if opts.Format == "png" {
+				mime = "image/png"
+			}
+			return CaptureResult{
+				MimeType:      mime,
+				DisplayID:     displayID,
+				CaptureRect:   rect,
+				ImageWidth:    outW,
+				ImageHeight:   outH,
+				DPIScale:      dpiScale,
+				CursorX:       info.CursorX,
+				CursorY:       info.CursorY,
+				CursorInImage: curIn,
+				CursorImageX:  curImgX,
+				CursorImageY:  curImgY,
+				FrameHash:     frameHash,
+				Unchanged:     true,
+			}, nil
 		}
-		return CaptureResult{
-			MimeType:      mime,
-			DisplayID:     displayID,
-			CaptureRect:   rect,
-			ImageWidth:    outW,
-			ImageHeight:   outH,
-			DPIScale:      dpiScale,
-			CursorX:       info.CursorX,
-			CursorY:       info.CursorY,
-			CursorInImage: curIn,
-			CursorImageX:  curImgX,
-			CursorImageY:  curImgY,
-			FrameHash:     frameHash,
-			Unchanged:     true,
-		}, nil
 	}
 
 	data, mime, finalW, finalH, err := encodeBounded(outImg, opts.Format, opts.Quality, opts.MaxBytes)

@@ -96,6 +96,7 @@ type desktopClientMsg struct {
 }
 
 type desktopInputItem struct {
+	seq   uint64
 	mouse *protocol.MouseInputReq
 	key   *protocol.KeyboardInputReq
 }
@@ -103,6 +104,8 @@ type desktopInputItem struct {
 type desktopInputQueue struct {
 	mu          sync.Mutex
 	cond        *sync.Cond
+	seq         uint64
+	moveSeq     uint64
 	pendingMove *protocol.MouseInputReq
 	events      []desktopInputItem
 	closed      bool
@@ -117,6 +120,8 @@ func newDesktopInputQueue() *desktopInputQueue {
 func (q *desktopInputQueue) pushMove(req protocol.MouseInputReq) {
 	q.mu.Lock()
 	if !q.closed {
+		q.seq++
+		q.moveSeq = q.seq
 		cp := req
 		q.pendingMove = &cp
 		q.cond.Signal()
@@ -124,13 +129,30 @@ func (q *desktopInputQueue) pushMove(req protocol.MouseInputReq) {
 	q.mu.Unlock()
 }
 
+func isReleaseInput(item desktopInputItem) bool {
+	if item.mouse != nil && strings.EqualFold(strings.TrimSpace(item.mouse.Op), "up") {
+		return true
+	}
+	if item.key != nil && strings.EqualFold(strings.TrimSpace(item.key.Op), "up") {
+		return true
+	}
+	return false
+}
+
 func (q *desktopInputQueue) pushEvent(item desktopInputItem) {
 	q.mu.Lock()
 	if !q.closed {
-		if len(q.events) < 64 {
-			q.events = append(q.events, item)
+		// Never drop button/key release events on normal queue saturation so remote keys never stick.
+		limit := 64
+		if isReleaseInput(item) {
+			limit = 128
 		}
-		q.cond.Signal()
+		if len(q.events) < limit {
+			q.seq++
+			item.seq = q.seq
+			q.events = append(q.events, item)
+			q.cond.Signal()
+		}
 	}
 	q.mu.Unlock()
 }
@@ -156,8 +178,9 @@ func (q *desktopInputQueue) pop() (desktopInputItem, bool) {
 	if len(q.events) > 0 {
 		item := q.events[0]
 		q.events = q.events[1:]
-		// If a click/down/up carries its own coordinates, any earlier pending move is superseded.
-		if item.mouse != nil && item.mouse.X != nil && item.mouse.Y != nil {
+		// Only drop a pending move if it arrived BEFORE this coordinate-bearing event
+		// (preserve moves that arrived after a mouse down, such as drag motion).
+		if item.mouse != nil && item.mouse.X != nil && item.mouse.Y != nil && q.moveSeq < item.seq {
 			q.pendingMove = nil
 		}
 		return item, true
@@ -290,6 +313,19 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 	inQueue := newDesktopInputQueue()
 	defer inQueue.close()
 
+	// Immediately unblock conn.ReadMessage() and inQueue.pop() whenever ctx is cancelled
+	// (e.g. controller disconnect, app shutdown, newer desktop stream, or write failure).
+	stopClose := make(chan struct{})
+	defer close(stopClose)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+			inQueue.close()
+		case <-stopClose:
+		}
+	}()
+
 	// Input worker goroutine: executes mouse/keyboard RPCs without blocking frame capture.
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -398,6 +434,11 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 
 			streamErrBackoff.Store(false)
 			lastErrSent = ""
+
+			// Drop stale out-of-order frames if an older FrameID arrived after a newer one.
+			if res.gen == lastDeliveredGen && res.resp.FrameID != 0 && res.resp.FrameID < lastSentFrameID {
+				continue
+			}
 
 			// Guard against misaligned incremental patches (e.g. after transient error/reset).
 			if res.resp.Incremental && (res.gen != lastDeliveredGen || res.resp.BaseFrameID == 0 || res.resp.BaseFrameID != lastSentFrameID) {
@@ -563,6 +604,7 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Reader loop on current goroutine: receives config, mouse, and keyboard messages from WebView2.
+	var refreshingScreens atomic.Bool
 	conn.SetReadLimit(64 << 10)
 	for {
 		_, raw, rerr := conn.ReadMessage()
@@ -609,18 +651,26 @@ func (a *App) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 			signalWake()
 
 		case "refresh_screens":
-			go func() {
-				if fetchScreens() {
-					cfgMu.Lock()
-					cfgGen++
-					needKeyframe = true
-					resetErrNotice = true
-					cfgMu.Unlock()
-					consecutiveUnchanged.Store(0)
-					streamErrBackoff.Store(false)
-					signalWake()
-				}
-			}()
+			if refreshingScreens.CompareAndSwap(false, true) {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer refreshingScreens.Store(false)
+					if ctx.Err() != nil {
+						return
+					}
+					if fetchScreens() {
+						cfgMu.Lock()
+						cfgGen++
+						needKeyframe = true
+						resetErrNotice = true
+						cfgMu.Unlock()
+						consecutiveUnchanged.Store(0)
+						streamErrBackoff.Store(false)
+						signalWake()
+					}
+				}()
+			}
 
 		case "mouse":
 			cfgMu.Lock()

@@ -455,6 +455,7 @@ func (a *App) Run(ctx context.Context, opts Options) error {
 		}
 	}
 
+	a.cancelDesktopStream()
 	a.stopAgent()
 	a.cancelAllUploads("应用已退出")
 	a.cancelAllDownloads("应用已退出")
@@ -860,6 +861,10 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/agent/desktop/resume", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
 		a.mu.Lock()
 		ag := a.agentClient
 		a.mu.Unlock()
@@ -1084,15 +1089,12 @@ func (a *App) handler() http.Handler {
 	}))
 
 	mux.HandleFunc("/api/ctrl/disconnect", api(func(w http.ResponseWriter, r *http.Request) {
+		a.cancelDesktopStream()
 		a.mu.Lock()
 		a.ctrlNotice = nil
 		if a.execCancel != nil {
 			a.execCancel()
 			a.execCancel = nil
-		}
-		if a.desktopStreamCancel != nil {
-			a.desktopStreamCancel()
-			a.desktopStreamCancel = nil
 		}
 		cancels := a.cancelAllUploadsLocked("已断开连接")
 		cancels = append(cancels, a.cancelAllDownloadsLocked("已断开连接")...)

@@ -39,6 +39,18 @@ func TestDesktopInputQueueCoalescingAndOrder(t *testing.T) {
 	if !ok || second.key == nil || second.key.Key != "enter" {
 		t.Fatalf("expected enter second, got %+v", second)
 	}
+
+	// A drag move arriving AFTER mouse down must NOT be wiped when popping down.
+	q.pushEvent(desktopInputItem{mouse: &protocol.MouseInputReq{Op: "down", X: intPtr(10), Y: intPtr(10), Button: "left"}})
+	q.pushMove(protocol.MouseInputReq{Op: "move", X: intPtr(120), Y: intPtr(140)})
+	evDown, ok := q.pop()
+	if !ok || evDown.mouse == nil || evDown.mouse.Op != "down" {
+		t.Fatalf("expected down, got %+v", evDown)
+	}
+	evDrag, ok := q.pop()
+	if !ok || evDrag.mouse == nil || evDrag.mouse.Op != "move" || *evDrag.mouse.X != 120 {
+		t.Fatalf("expected post-down drag move (120,140) preserved, got ok=%v item=%+v", ok, evDrag)
+	}
 }
 
 func TestNormalizeDesktopStreamConfig(t *testing.T) {

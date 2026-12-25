@@ -152,6 +152,9 @@ func EncodeDirtyTiles(img *image.RGBA, rects []image.Rectangle, quality, maxByte
 // ScaleBGRAToRGBA converts top-down BGRA pixels (srcW x srcH) into RGBA (dstW x dstH)
 // in a single pass using fixed-point bilinear interpolation, reusing dst when dimensions match.
 func ScaleBGRAToRGBA(bgra []byte, srcW, srcH, dstW, dstH int, dst *image.RGBA) *image.RGBA {
+	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 || len(bgra) < srcW*srcH*4 {
+		return image.NewRGBA(image.Rect(0, 0, max(0, dstW), max(0, dstH)))
+	}
 	if dst == nil || dst.Bounds().Dx() != dstW || dst.Bounds().Dy() != dstH {
 		dst = image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	}
