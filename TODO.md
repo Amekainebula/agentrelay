@@ -17,3 +17,12 @@
   - [ ] **截屏隐藏敏感窗口与凭据**：对 AgentRelay 主窗口的安全页面/弹窗（验证码、一次性绑定码、提权确认、白名单编辑）启用 Windows `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`，防止远端在画面中读取敏感码或定位按钮。
   - [ ] **本机物理身份二次校验**：对加入白名单、修改白名单权限、生成绑定码、批准单次提权、开启命令执行等高危操作，强制校验 Windows Hello / 本机登录凭证（`CredUIPromptForWindowsCredentials`）或物理输入来源（低级键鼠钩子过滤 `LLMHF_INJECTED` / `LLKHF_INJECTED` 注入事件）。
   - [ ] **保护本地安全配置文件防远控改写**：在被控端 `fsutil` 文件管理层禁止远程读写/删除 `%APPDATA%\AgentRelay\` 下的 `trusted_peers.json`、`settings.json`、`identity.json`。
+
+
+### 3. 补齐手机被控端白名单与单次提权弹窗 + 修复电脑端提权按钮布局
+- **电脑端「申请本次提权」按钮错位修复**：
+  - [ ] 修复电脑端首页右侧「连接远程设备」卡片中 `#btnCtrlElevate` 与 `#btnCtrlDisconnect` 紧贴/错位的问题（改为合理间距并排或整齐双按钮布局，避免与断开按钮挤压）。
+- **手机端（Android 被控模式）提权弹窗与白名单完整支持**：
+  - [ ] **`cmd/agent` 协议桥接扩展**：在 Android 被控子进程的 JSON-lines stdin/stdout 通道中新增白名单（增删改、一键信任、生成/作废绑定码）与单次提权（推送 `pending_elevation`、接收 `respond_elevation` / `revoke_elevation`）指令。
+  - [ ] **Android 被控端单次提权弹窗**：当电脑端或其他主控端向手机发起「申请本次提权」时，手机端实时弹出提权审批弹窗 + 前台通知提醒，支持「批准本次提权 / 拒绝」以及随时「收回提权」（断开自动重置）。
+  - [ ] **Android 被控端设备白名单**：支持在手机端管理信任设备白名单（持久化存储）、支持「一键信任当前连接（5 秒倒计时确认 + 默认权限）」和「生成一次性绑定码」，允许白名单电脑/设备免验证码、免确认直连手机。
