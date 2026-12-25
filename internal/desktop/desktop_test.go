@@ -36,6 +36,20 @@ func TestMapPointImageNormalizedAndScreen(t *testing.T) {
 	if _, _, err := MapPoint(1300, 100, "image", 1280, 720, leftMon); err == nil {
 		t.Fatal("expected out-of-bounds image point to fail")
 	}
+
+	// 4K -> 1280 edge precision: ScreenToImage and MapPoint must stay within <= 2px across the full display.
+	uhd := Rect{Left: 0, Top: 0, Width: 3840, Height: 2160}
+	ix, iy, ok := ScreenToImage(3839, 2159, uhd, 1280, 720)
+	if !ok || ix != 1279 || iy != 719 {
+		t.Fatalf("ScreenToImage bottom-right = (%d, %d, %v), want (1279, 719, true)", ix, iy, ok)
+	}
+	rx, ry, err := MapPoint(ix, iy, "image", 1280, 720, uhd)
+	if err != nil {
+		t.Fatalf("MapPoint 4K bottom-right failed: %v", err)
+	}
+	if rx != 3839 || ry != 2159 {
+		t.Fatalf("MapPoint 4K bottom-right = (%d, %d), want (3839, 2159)", rx, ry)
+	}
 }
 
 func TestPointToVirtualAbs(t *testing.T) {
@@ -65,6 +79,27 @@ func TestParseKeyCombo(t *testing.T) {
 	}
 	if vk != VKReturn || len(mods) != 1 || mods[0] != VKMenu {
 		t.Fatalf("unexpected alt+enter parse: vk=%#x mods=%#v", vk, mods)
+	}
+
+	vk, mods, err = ParseKeyCombo("ctrl++", nil)
+	if err != nil {
+		t.Fatalf("ParseKeyCombo ctrl++ failed: %v", err)
+	}
+	if vk != 0xBB || len(mods) != 1 || mods[0] != VKControl {
+		t.Fatalf("unexpected ctrl++ parse: vk=%#x mods=%#v", vk, mods)
+	}
+
+	vk, mods, err = ParseKeyCombo("ctrl+shift++", nil)
+	if err != nil {
+		t.Fatalf("ParseKeyCombo ctrl+shift++ failed: %v", err)
+	}
+	if vk != 0xBB || len(mods) != 2 || mods[0] != VKControl || mods[1] != VKShift {
+		t.Fatalf("unexpected ctrl+shift++ parse: vk=%#x mods=%#v", vk, mods)
+	}
+
+	vk, mods, err = ParseKeyCombo("+", nil)
+	if err != nil || vk != 0xBB || len(mods) != 0 {
+		t.Fatalf("unexpected '+' parse: vk=%#x mods=%#v err=%v", vk, mods, err)
 	}
 
 	if _, _, err := ParseKeyCombo("unknown_key_xyz", nil); err == nil {

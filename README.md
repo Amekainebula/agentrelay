@@ -31,7 +31,7 @@ Go 编写、单文件、零运行时依赖。无需在目标机配置 OpenSSH、
   - 防爆破：单设备连续输错 5 次锁定 60 秒 + 单 IP 每分钟限流 15 次
   - 可选私有中继密钥（`-server-key`）、文件管理根目录（`-root`，同时禁止执行命令）、只读模式（`-readonly`）、首次连入本机弹窗确认（允许/拒绝）
   - 本机回环 UI API 受每次启动随机生成的 Token 保护
-- **AI Agent 接入 (MCP Server)**：内置标准 JSON-RPC 2.0 stdio MCP Server，提供 12 个工具（`remote_connect`、`remote_exec`、`remote_list_dir`、`remote_read_file`、`remote_write_file`、`remote_upload_file`、`remote_download_file` 等）。
+- **AI Agent 接入 (MCP Server)**：内置标准 JSON-RPC 2.0 stdio MCP Server，提供 18 个工具（`remote_connect`、`remote_exec`、`remote_list_dir`、`remote_read_file`、`remote_write_file`、`remote_upload_file`、`remote_download_file`，以及桌面操控工具 `remote_screens`、`remote_screenshot`、`remote_mouse`、`remote_keyboard`、`remote_desktop_batch`、`remote_ui_tree` 等）。
 
 ---
 
@@ -151,6 +151,12 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/AgentRelay.exe ./cmd/a
 .\AgentRelay.exe write --content "hello" "C:\temp\hi.txt"
 .\AgentRelay.exe push .\local.zip "C:\temp\local.zip"
 .\AgentRelay.exe pull "C:\temp\local.zip" .\downloaded.zip
+
+# 桌面画面与键鼠操控（需目标端开启 -allow-desktop 或设置页「桌面画面与键鼠操控」）
+.\AgentRelay.exe screens
+.\AgentRelay.exe screenshot --out screen.jpg
+.\AgentRelay.exe mouse -op click -x 640 -y 360 -space image -ref-w 1280 -ref-h 720
+.\AgentRelay.exe key -op press -key "ctrl+s"
 
 # 安装或输出内置 AI Skill（默认写入 ~/.agents/skills/agentrelay/SKILL.md）
 .\AgentRelay.exe skill install

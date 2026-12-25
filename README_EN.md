@@ -37,7 +37,7 @@ Written in pure Go as a single binary with zero runtime dependencies. No OpenSSH
   - Brute-force protection: 60s lockout after 5 consecutive failures per device + 15 attempts/min per IP.
   - Optional private relay key (`-server-key`), file root (`-root`, disables commands), read-only mode (`-readonly`), local approve/reject prompt on incoming connections, and persistent audit logging (`%APPDATA%\AgentRelay\audit.log`).
   - Local loopback UI API protected by a random per-launch token.
-- **AI Agent integration (MCP Server)**: Built-in JSON-RPC 2.0 stdio MCP server exposing 12 tools (`remote_connect`, `remote_disconnect`, `remote_status`, `remote_exec`, `remote_list_dir`, `remote_stat`, `remote_read_file`, `remote_write_file`, `remote_mkdir`, `remote_delete`, `remote_upload_file`, `remote_download_file`), with one-click setup and handoff prompt copy cards in the GUI.
+- **AI Agent integration (MCP Server)**: Built-in JSON-RPC 2.0 stdio MCP server exposing 18 tools (`remote_connect`, `remote_disconnect`, `remote_status`, `remote_exec`, `remote_list_dir`, `remote_stat`, `remote_read_file`, `remote_write_file`, `remote_mkdir`, `remote_delete`, `remote_upload_file`, `remote_download_file`, plus desktop control tools `remote_screens`, `remote_screenshot`, `remote_mouse`, `remote_keyboard`, `remote_desktop_batch`, `remote_ui_tree`), with one-click setup, handoff prompt copy cards, and bundled `SKILL.md` installation in the GUI.
 
 ---
 
@@ -154,6 +154,12 @@ The same `AgentRelay.exe` binary also provides a headless CLI:
 .\AgentRelay.exe write --content "hello" "C:\temp\hi.txt"
 .\AgentRelay.exe push .\local.zip "C:\temp\local.zip"
 .\AgentRelay.exe pull "C:\temp\local.zip" .\downloaded.zip
+
+# Desktop capture & input control (requires target -allow-desktop or GUI desktop control enabled)
+.\AgentRelay.exe screens
+.\AgentRelay.exe screenshot --out screen.jpg
+.\AgentRelay.exe mouse -op click -x 640 -y 360 -space image -ref-w 1280 -ref-h 720
+.\AgentRelay.exe key -op press -key "ctrl+s"
 
 # Install or print the bundled AI Skill (defaults to ~/.agents/skills/agentrelay/SKILL.md)
 .\AgentRelay.exe skill install

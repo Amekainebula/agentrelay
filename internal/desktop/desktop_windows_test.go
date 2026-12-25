@@ -53,3 +53,15 @@ func TestInspectUITree(t *testing.T) {
 		t.Logf("  [%d] %s name=%q aid=%q center=(%d,%d)", i, el.ControlType, el.Name, el.AutomationID, el.CenterX, el.CenterY)
 	}
 }
+
+func TestMouseValidationGuards(t *testing.T) {
+	if _, err := MouseAction(MouseOptions{Op: "move"}); err == nil {
+		t.Fatal("expected move without coordinates to fail")
+	}
+	if _, err := MouseAction(MouseOptions{Op: "drag", ToX: 10, ToY: 10}); err == nil {
+		t.Fatal("expected drag without start coordinates to fail")
+	}
+	if _, err := MouseAction(MouseOptions{Op: "click", PartialPos: true}); err == nil {
+		t.Fatal("expected partial coordinate click to fail")
+	}
+}
