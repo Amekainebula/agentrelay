@@ -64,11 +64,12 @@ type Bridge struct {
 	ctrl          *controller.Client
 	desktopStream *controller.DesktopStreamManager
 
-	mu             sync.Mutex
-	waitingConfirm bool
-	sysInfo        protocol.SysInfoResp
-	transfers      []*activeTransfer
-	seq            atomic.Uint64
+	mu              sync.Mutex
+	waitingConfirm  bool
+	sysInfo         protocol.SysInfoResp
+	lastInfoRefresh time.Time
+	transfers       []*activeTransfer
+	seq             atomic.Uint64
 }
 
 // New creates a Bridge with a fresh per-launch cryptographic token.
@@ -96,6 +97,7 @@ func (b *Bridge) Handler() http.Handler {
 	mux.HandleFunc("/api/connect", b.wrap(b.handleConnect))
 	mux.HandleFunc("/api/connect-trusted", b.wrap(b.handleConnectTrusted))
 	mux.HandleFunc("/api/connect-bind", b.wrap(b.handleConnectBind))
+	mux.HandleFunc("/api/probe-devices", b.wrap(b.handleProbeDevices))
 	mux.HandleFunc("/api/elevate", b.wrap(b.handleElevate))
 	mux.HandleFunc("/api/disconnect", b.wrap(b.handleDisconnect))
 	mux.HandleFunc("/api/desktop/ws", b.wrap(b.handleDesktopWS))
@@ -206,6 +208,7 @@ func (b *Bridge) handleStatus(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	waiting := b.waitingConfirm
 	info := b.sysInfo
+	lastRefresh := b.lastInfoRefresh
 	tx := make([]TransferTask, 0, len(b.transfers))
 	for _, t := range b.transfers {
 		tx = append(tx, t.task)
@@ -213,6 +216,18 @@ func (b *Bridge) handleStatus(w http.ResponseWriter, r *http.Request) {
 	b.mu.Unlock()
 
 	connected := b.ctrl.Connected()
+	if connected && time.Since(lastRefresh) >= 3*time.Second {
+		infoCtx, icancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		fresh, ferr := b.ctrl.SysInfo(infoCtx)
+		icancel()
+		b.mu.Lock()
+		b.lastInfoRefresh = time.Now()
+		if ferr == nil {
+			b.sysInfo = fresh
+			info = fresh
+		}
+		b.mu.Unlock()
+	}
 	keyID := ""
 	if strings.TrimSpace(b.cfg.IdentitySeed) != "" {
 		if _, _, kid, err := protocol.IdentityFromSeedHex(b.cfg.IdentitySeed); err == nil {
@@ -264,6 +279,7 @@ func (b *Bridge) finishConnect(w http.ResponseWriter, r *http.Request, profile c
 	}
 	b.mu.Lock()
 	b.sysInfo = info
+	b.lastInfoRefresh = time.Now()
 	b.waitingConfirm = false
 	b.mu.Unlock()
 
@@ -294,6 +310,45 @@ func (b *Bridge) resolveRelay(srv, key, pin string) (string, string, string, err
 		}
 	}
 	return srv, key, pin, nil
+}
+
+func (b *Bridge) handleProbeDevices(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		Server    string   `json:"server"`
+		ServerKey string   `json:"server_key"`
+		TLSPin    string   `json:"tls_pin"`
+		DeviceIDs []string `json:"device_ids"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	srv, key, pin, err := b.resolveRelay(body.Server, body.ServerKey, body.TLSPin)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	statuses, err := controller.ProbeTrustedDevices(ctx, controller.Profile{
+		Server:       srv,
+		ServerKey:    key,
+		TLSPin:       pin,
+		IdentitySeed: strings.TrimSpace(b.cfg.IdentitySeed),
+	}, body.DeviceIDs)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"statuses": statuses,
+		"server":   srv,
+		"tls_pin":  pin,
+	})
 }
 
 func (b *Bridge) handleConnect(w http.ResponseWriter, r *http.Request) {

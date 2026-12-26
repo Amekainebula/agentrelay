@@ -62,3 +62,20 @@ func TestEd25519TrustChallengeAndBindInvite(t *testing.T) {
 		t.Fatalf("unexpected elevated permissions: %+v", merged)
 	}
 }
+
+func TestIndependentElevation(t *testing.T) {
+	base := DefaultTrustedPermissions()
+	if base.FullTrust || !base.RequireConfirm || !base.ReadOnly || base.AllowExec || base.AllowDesktop {
+		t.Fatal(base)
+	}
+	for _, req := range []DevicePermissions{{AllowDesktop: true}, {AllowExec: true}, {FullTrust: true}} {
+		p := MergeElevation(base, req)
+		if p.FullTrust || !p.FilesReadOnly() || p.AllowDesktop != req.AllowDesktop || p.AllowExec != req.AllowExec {
+			t.Fatal(p)
+		}
+	}
+	p := MergeElevation(DevicePermissions{}, DevicePermissions{AllowDesktop: true})
+	if p.AllowFiles {
+		t.Fatal("desktop request enabled files")
+	}
+}

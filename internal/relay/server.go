@@ -37,9 +37,10 @@ type Server struct {
 	upgrader websocket.Upgrader
 	log      *log.Logger
 
-	mu      sync.RWMutex
-	devices map[string]*deviceSession
-	ipHits  map[string][]time.Time
+	mu        sync.RWMutex
+	devices   map[string]*deviceSession
+	ipHits    map[string][]time.Time
+	probeHits map[string][]time.Time
 }
 
 type deviceSession struct {
@@ -83,8 +84,9 @@ func New(cfg Config) *Server {
 			WriteBufferSize: 64 * 1024,
 			CheckOrigin:     func(r *http.Request) bool { return true },
 		},
-		devices: make(map[string]*deviceSession),
-		ipHits:  make(map[string][]time.Time),
+		devices:   make(map[string]*deviceSession),
+		ipHits:    make(map[string][]time.Time),
+		probeHits: make(map[string][]time.Time),
 	}
 }
 
@@ -92,9 +94,98 @@ func New(cfg Config) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
+	mux.HandleFunc("/api/probe-trusted", s.handleProbeTrusted)
 	mux.HandleFunc("/ws/agent", s.handleAgentWS)
 	mux.HandleFunc("/ws/ctrl", s.handleCtrlWS)
 	return mux
+}
+
+const maxProbeAttemptsPerIPPerMin = 60
+
+func (s *Server) allowProbeAttempt(ip string) bool {
+	now := time.Now()
+	cutoff := now.Add(-1 * time.Minute)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hits := s.probeHits[ip]
+	kept := hits[:0]
+	for _, t := range hits {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= maxProbeAttemptsPerIPPerMin {
+		s.probeHits[ip] = kept
+		return false
+	}
+	kept = append(kept, now)
+	s.probeHits[ip] = kept
+	return true
+}
+
+func (s *Server) handleProbeTrusted(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ip := clientIP(r)
+	if !s.allowProbeAttempt(ip) {
+		http.Error(w, "too many probe requests, slow down", http.StatusTooManyRequests)
+		return
+	}
+	var req protocol.ProbeTrustedReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		http.Error(w, "invalid probe payload", http.StatusBadRequest)
+		return
+	}
+	if !s.checkServerKey(req.ServerKey) {
+		http.Error(w, "invalid server key", http.StatusForbidden)
+		return
+	}
+	now := time.Now().Unix()
+	if req.Timestamp < now-90 || req.Timestamp > now+90 {
+		http.Error(w, "probe timestamp expired", http.StatusBadRequest)
+		return
+	}
+	keyID := strings.ToLower(strings.TrimSpace(req.KeyID))
+	if len(keyID) != 16 || len(req.DeviceIDs) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.ProbeTrustedResp{Statuses: []protocol.ProbeDeviceStatus{}})
+		return
+	}
+	if len(req.DeviceIDs) > 30 {
+		req.DeviceIDs = req.DeviceIDs[:30]
+	}
+	normIDs := make([]string, 0, len(req.DeviceIDs))
+	for _, raw := range req.DeviceIDs {
+		normIDs = append(normIDs, protocol.NormalizeDeviceID(raw))
+	}
+
+	statuses := make([]protocol.ProbeDeviceStatus, 0, len(normIDs))
+	for _, id := range normIDs {
+		st := protocol.ProbeDeviceStatus{DeviceID: id}
+		if id != "" {
+			s.mu.RLock()
+			dev := s.devices[id]
+			s.mu.RUnlock()
+			if dev != nil {
+				dev.mu.Lock()
+				tk, ok := dev.trustedKeys[keyID]
+				busy := dev.ctrl != nil || dev.pending != nil
+				dev.mu.Unlock()
+				if ok && tk.PubKeyHex != "" && protocol.VerifyProbeRequest(tk.PubKeyHex, keyID, req.Timestamp, normIDs, req.Sig) {
+					st.Trusted = true
+					st.Online = true
+					st.Busy = busy
+					st.Hostname = dev.hostname
+					st.OS = dev.os
+				}
+			}
+		}
+		statuses = append(statuses, st)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(protocol.ProbeTrustedResp{Statuses: statuses})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -414,6 +505,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var trustedEntry protocol.TrustedKeyEntry
+	var bindMayConfirm bool
 	if authMode == protocol.AuthModeTrusted {
 		var ok bool
 		trustedEntry, ok = dev.trustedKeys[reqKeyID]
@@ -435,7 +527,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		for _, bt := range dev.bindTokens {
 			if bt.ExpiresUnix > nowUnix {
 				hasValidBind = true
-				break
+				bindMayConfirm = bindMayConfirm || bt.RequireConfirm
 			}
 		}
 		if !hasValidBind {
@@ -444,6 +536,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	devRequireConfirm := dev.requireConfirm
 	dev.mu.Unlock()
 
 	// Step 2: challenge nonce
@@ -453,7 +546,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Whitelisted devices bypass host confirmation by default (RequireConfirm=false).
-	needConfirm := dev.requireConfirm && authMode == protocol.AuthModeCode
+	needConfirm := bindMayConfirm || (devRequireConfirm && authMode == protocol.AuthModeCode)
 	if authMode == protocol.AuthModeTrusted {
 		needConfirm = trustedEntry.RequireConfirm
 	}
@@ -500,6 +593,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 		curEntry, ok := dev.trustedKeys[reqKeyID]
 		if ok && curEntry.PubKeyHex != "" && protocol.VerifyTrustChallenge(curEntry.PubKeyHex, protocol.TrustDomainAuth, deviceID, nonce, authPayload.Proof) {
 			valid = true
+			needConfirm = curEntry.RequireConfirm
 			verifiedKeyID = reqKeyID
 			verifiedPubHex = curEntry.PubKeyHex
 			verifiedPeerSig = strings.ToLower(strings.TrimSpace(authPayload.Proof))
@@ -515,6 +609,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 				protocol.VerifyTrustChallenge(reqPubHex, protocol.TrustDomainBind, deviceID, nonce, authPayload.PeerSig) {
 				valid = true
 				matchedBindID = bid
+				needConfirm = bt.RequireConfirm
 				verifiedKeyID = reqKeyID
 				verifiedPubHex = reqPubHex
 				verifiedPeerSig = strings.ToLower(strings.TrimSpace(authPayload.PeerSig))
@@ -593,7 +688,7 @@ func (s *Server) handleCtrlWS(w http.ResponseWriter, r *http.Request) {
 
 	// Step 4: optional interactive confirmation on target machine
 	if decisionCh != nil {
-		confirmPayload, _ := protocol.MarshalPayload(protocol.PairConfirmPayload{
+		confirmPayload, _ := protocol.MarshalPayload(protocol.PairConfirmPayload{AuthMode: authMode, KeyID: verifiedKeyID, BindID: matchedBindID,
 			ClientName: clientName,
 			RemoteAddr: ip,
 		})

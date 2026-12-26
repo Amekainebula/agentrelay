@@ -3,12 +3,15 @@
 package gui
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
@@ -67,14 +70,18 @@ var (
 	procImmReleaseContext                = imm32.NewProc("ImmReleaseContext")
 	procImmGetConversionStatus           = imm32.NewProc("ImmGetConversionStatus")
 	procImmSetConversionStatus           = imm32.NewProc("ImmSetConversionStatus")
+	procSetWindowDisplayAffinity         = user32.NewProc("SetWindowDisplayAffinity")
+	procSetWindowsHookExW                = user32.NewProc("SetWindowsHookExW")
+	procUnhookWindowsHookEx              = user32.NewProc("UnhookWindowsHookEx")
+	procCallNextHookEx                   = user32.NewProc("CallNextHookEx")
 )
 
 const (
-	wmImeControl          = 0x0283
-	imcGetConversionMode  = 0x0001
-	imcSetConversionMode  = 0x0002
-	imeCmodeAlphanumeric  = 0x0000
-	imeCmodeNative        = 0x0001
+	wmImeControl         = 0x0283
+	imcGetConversionMode = 0x0001
+	imcSetConversionMode = 0x0002
+	imeCmodeAlphanumeric = 0x0000
+	imeCmodeNative       = 0x0001
 )
 
 var (
@@ -122,9 +129,9 @@ func setIMEASCII(ascii bool) {
 }
 
 const (
-	coinitApartmentThreaded  = 0x2
-	dpiAwarenessPerMonitorV2 = ^uintptr(3)
-	wsOverlappedWindow       = 0x00CF0000
+	coinitApartmentThreaded   = 0x2
+	dpiAwarenessPerMonitorV2  = ^uintptr(3)
+	wsOverlappedWindow        = 0x00CF0000
 	swHide                    = 0
 	swShow                    = 5
 	swMaximize                = 3
@@ -149,30 +156,44 @@ const (
 	dwmwaTextColor            = uintptr(36)
 	dwmwcpRound               = uint32(2)
 
-	wmDestroy       = 0x0002
-	wmSize          = 0x0005
-	wmClose         = 0x0010
-	wmGetMinMaxInfo = 0x0024
-	wmNcCalcSize    = 0x0083
-	wmNcLButtonDown = 0x00A1
-	wmLButtonUp     = 0x0202
-	wmLButtonDblClk = 0x0203
-	wmRButtonUp     = 0x0205
-	wmAppStartDrag  = 0x8001
-	wmAppForceClose = 0x8002
-	wmAppTray       = 0x8003
-	wmAppTrayUpdate = 0x8004
-	wmAppHideToTray = 0x8005
-	wmAppTrayNotify = 0x8006
-	htCaption       = 2
-	swpNoMove       = 0x0002
-	swpNoSize       = 0x0001
-	swpNoZOrder     = 0x0004
-	swpFrameChanged = 0x0020
+	wmDestroy             = 0x0002
+	wmSize                = 0x0005
+	wmClose               = 0x0010
+	wmGetMinMaxInfo       = 0x0024
+	wmNcCalcSize          = 0x0083
+	wmNcLButtonDown       = 0x00A1
+	wmLButtonUp           = 0x0202
+	wmLButtonDblClk       = 0x0203
+	wmRButtonUp           = 0x0205
+	wmAppRestore          = 0x8008
+	wmAppStartDrag        = 0x8001
+	wmAppForceClose       = 0x8002
+	wmAppTray             = 0x8003
+	wmAppTrayUpdate       = 0x8004
+	wmAppHideToTray       = 0x8005
+	wmAppTrayNotify       = 0x8006
+	wmAppCaptureProtect   = 0x8007
+	wdaNone               = 0x00000000
+	wdaMonitor            = 0x00000001
+	wdaExcludeFromCapture = 0x00000011
+	whKeyboardLL          = 13
+	whMouseLL             = 14
+	llmhfInjected         = 0x00000001
+	llmhfLowerILInjected  = 0x00000002
+	llkhfInjected         = 0x00000010
+	llkhfLowerILInjected  = 0x00000002
+	wmLButtonDown         = 0x0201
+	wmKeyDown             = 0x0100
+	wmSysKeyDown          = 0x0104
+	htCaption             = 2
+	swpNoMove             = 0x0002
+	swpNoSize             = 0x0001
+	swpNoZOrder           = 0x0004
+	swpFrameChanged       = 0x0020
 
-	nimAdd         = 0x00000000
-	nimModify      = 0x00000001
-	nimDelete      = 0x00000002
+	nimAdd              = 0x00000000
+	nimModify           = 0x00000001
+	nimDelete           = 0x00000002
 	nifMessage          = 0x00000001
 	nifIcon             = 0x00000002
 	nifTip              = 0x00000004
@@ -182,15 +203,15 @@ const (
 	ninBalloonUserClick = 0x0405
 	flashwTray          = 0x00000002
 	flashwTimerNoFG     = 0x0000000C
-	mfString       = 0x00000000
-	mfGrayed       = 0x00000001
-	mfSeparator    = 0x00000800
-	tpmRightButton = 0x0002
-	tpmBottomAlign = 0x0020
-	tpmReturnCmd   = 0x0100
-	trayIconID     = 1
-	idTrayShow     = 1001
-	idTrayQuit     = 1002
+	mfString            = 0x00000000
+	mfGrayed            = 0x00000001
+	mfSeparator         = 0x00000800
+	tpmRightButton      = 0x0002
+	tpmBottomAlign      = 0x0020
+	tpmReturnCmd        = 0x0100
+	trayIconID          = 1
+	idTrayShow          = 1001
+	idTrayQuit          = 1002
 )
 
 type wndClassExW struct {
@@ -372,7 +393,9 @@ func restoreWindowFromTray(hwnd uintptr) {
 	if z, _, _ := procIsIconic.Call(hwnd); z != 0 {
 		_, _, _ = procShowWindow.Call(hwnd, swRestore)
 	} else {
-		_, _, _ = procShowWindow.Call(hwnd, swShow)
+		// ShowWindow can ignore its first argument when the launcher supplied SW_HIDE.
+		const swpShowWindow = 0x0040
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpShowWindow)
 	}
 	_, _, _ = procSetForegroundWindow.Call(hwnd)
 	winMu.Lock()
@@ -497,6 +520,9 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		_, _, _ = procReleaseCapture.Call()
 		_, _, _ = procSendMessageW.Call(hwnd, wmNcLButtonDown, htCaption, 0)
 		return 0
+	case wmAppRestore:
+		restoreWindowFromTray(hwnd)
+		return 0
 	case wmAppTray:
 		switch lParam & 0xFFFF {
 		case wmLButtonUp, wmLButtonDblClk, ninBalloonUserClick:
@@ -511,6 +537,9 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	case wmAppTrayNotify:
 		showTrayNotification(hwnd)
 		return 0
+	case wmAppCaptureProtect:
+		applyCaptureProtect(hwnd)
+		return 0
 	case wmAppHideToTray:
 		hideWindowToTray(hwnd)
 		return 0
@@ -519,6 +548,11 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmSize:
 		winMu.Lock()
+		if wParam == 1 && minimizeTray && trayAdded {
+			winMu.Unlock()
+			hideWindowToTray(hwnd)
+			return 0
+		}
 		ch := activeChrom
 		winMu.Unlock()
 		if ch != nil {
@@ -568,7 +602,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 
 // runNativeWindow hosts the UI inside a standalone native Win32 + pure-Go WebView2 window.
 // Avoids reflective DLL loaders so security software stays happy.
-func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) bool {
+func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func(), silent bool) bool {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -668,9 +702,7 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 		_, _ = f.WriteString(msg + "\n")
 	}
 
-	// Show parent HWND before Embed so WebView2 gets a valid visible client area immediately.
-	_, _, _ = procShowWindow.Call(hwnd, swShow)
-	_, _, _ = procUpdateWindow.Call(hwnd)
+	// Never flash a window on silent launch. Fall back to a visible window if the shell is unavailable.
 
 	chrom := edge.NewChromium()
 	chrom.DataPath = dataPath
@@ -690,8 +722,18 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 	activeHwnd = hwnd
 	activeTrayIcon = hicon
 	winMu.Unlock()
+	applyCaptureProtect(hwnd)
+	stopInputHooks := installPhysicalInputHooks()
 	addTrayIcon(hwnd, hicon)
+	winMu.Lock()
+	hidden := silent && trayAdded
+	winMu.Unlock()
+	if !hidden {
+		procShowWindow.Call(hwnd, swShow)
+		procUpdateWindow.Call(hwnd)
+	}
 	defer func() {
+		stopInputHooks()
 		removeTrayIcon(hwnd)
 		winMu.Lock()
 		activeChrom = nil
@@ -711,7 +753,9 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func()) boo
 	_ = chrom.Show()
 	chrom.Resize()
 	chrom.Navigate(url)
-	chrom.Focus()
+	if !hidden {
+		chrom.Focus()
+	}
 
 	done := make(chan struct{})
 	defer close(done)
@@ -887,6 +931,125 @@ func winNotifyConfirm(title, body string) {
 		return
 	}
 	_, _, _ = procPostMessageW.Call(hwnd, wmAppTrayNotify, 0, 0)
+}
+
+var (
+	captureProtected      bool
+	inputHooksInstalled   atomic.Bool
+	lastPhysicalInputNano atomic.Int64
+	lastInjectedInputNano atomic.Int64
+)
+
+type llMouseHookStruct struct {
+	pt          point
+	mouseData   uint32
+	flags       uint32
+	time        uint32
+	dwExtraInfo uintptr
+}
+
+type llKbdHookStruct struct {
+	vkCode      uint32
+	scanCode    uint32
+	flags       uint32
+	time        uint32
+	dwExtraInfo uintptr
+}
+
+func applyCaptureProtect(hwnd uintptr) {
+	if hwnd == 0 || procSetWindowDisplayAffinity.Find() != nil {
+		return
+	}
+	winMu.Lock()
+	protect := captureProtected
+	winMu.Unlock()
+	if protect {
+		r, _, _ := procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeFromCapture)
+		if r == 0 {
+			_, _, _ = procSetWindowDisplayAffinity.Call(hwnd, wdaMonitor)
+		}
+		return
+	}
+	_, _, _ = procSetWindowDisplayAffinity.Call(hwnd, wdaNone)
+}
+
+func winSetCaptureProtected(protect bool) {
+	winMu.Lock()
+	changed := captureProtected != protect
+	captureProtected = protect
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if changed && hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(hwnd, wmAppCaptureProtect, 0, 0)
+	}
+}
+
+func installPhysicalInputHooks() func() {
+	if procSetWindowsHookExW.Find() != nil || procCallNextHookEx.Find() != nil {
+		return func() {}
+	}
+	mouseCb := syscall.NewCallback(func(nCode int32, wParam, lParam uintptr) uintptr {
+		if nCode >= 0 && lParam != 0 && (wParam == wmLButtonDown || wParam == wmLButtonUp) {
+			var info llMouseHookStruct
+			_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&info)), lParam, unsafe.Sizeof(info))
+			now := time.Now().UnixNano()
+			if info.flags&(llmhfInjected|llmhfLowerILInjected) != 0 {
+				lastInjectedInputNano.Store(now)
+			} else {
+				lastPhysicalInputNano.Store(now)
+			}
+		}
+		ret, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+		return ret
+	})
+	kbdCb := syscall.NewCallback(func(nCode int32, wParam, lParam uintptr) uintptr {
+		if nCode >= 0 && lParam != 0 && (wParam == wmKeyDown || wParam == wmSysKeyDown) {
+			var info llKbdHookStruct
+			_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&info)), lParam, unsafe.Sizeof(info))
+			now := time.Now().UnixNano()
+			if info.flags&(llkhfInjected|llkhfLowerILInjected) != 0 {
+				lastInjectedInputNano.Store(now)
+			} else {
+				lastPhysicalInputNano.Store(now)
+			}
+		}
+		ret, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+		return ret
+	})
+	hMouse, _, _ := procSetWindowsHookExW.Call(whMouseLL, mouseCb, 0, 0)
+	hKbd, _, _ := procSetWindowsHookExW.Call(whKeyboardLL, kbdCb, 0, 0)
+	if hMouse != 0 || hKbd != 0 {
+		inputHooksInstalled.Store(true)
+	}
+	return func() {
+		inputHooksInstalled.Store(false)
+		if hMouse != 0 {
+			_, _, _ = procUnhookWindowsHookEx.Call(hMouse)
+		}
+		if hKbd != 0 {
+			_, _, _ = procUnhookWindowsHookEx.Call(hKbd)
+		}
+	}
+}
+
+// winRequireLocalPhysicalInput verifies that a sensitive host security action
+// (whitelist modification, bind code creation, elevation approval, high-risk settings)
+// was triggered by genuine local physical mouse/keyboard input rather than injected remote input.
+func winRequireLocalPhysicalInput() error {
+	winMu.Lock()
+	hasWindow := activeHwnd != 0
+	winMu.Unlock()
+	if !inputHooksInstalled.Load() {
+		if hasWindow {
+			return errors.New("安全拦截：本机物理输入监测未就绪，已拒绝远控期间的高危安全操作")
+		}
+		return nil
+	}
+	phys := lastPhysicalInputNano.Load()
+	if phys == 0 || time.Since(time.Unix(0, phys)) > 15*time.Second {
+		return errors.New("安全拦截：检测到当前存在远程连接，白名单、设置与提权审批仅允许通过本机物理键鼠操作")
+	}
+	return nil
 }
 
 func openFallbackBrowser(url string) {

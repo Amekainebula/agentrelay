@@ -6,6 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -54,46 +57,164 @@ func (c *Client) defaultHostPerms() protocol.DevicePermissions {
 		AllowFiles:   true,
 		AllowDesktop: c.cfg.AllowDesktop,
 		AllowExec:    !c.cfg.FilesOnly && !c.cfg.ReadOnly && strings.TrimSpace(c.cfg.RootDir) == "",
-		RootDir:      c.cfg.RootDir,
+		RootDir:      c.fs.RootDir(), RequireConfirm: c.cfg.RequireConfirm,
 	})
 }
 
 func (c *Client) effectivePermsLocked() protocol.DevicePermissions {
-	base := c.defaultHostPerms()
+	p := c.defaultHostPerms()
 	if c.sessionBasePerms != nil {
-		base = *c.sessionBasePerms
+		p = *c.sessionBasePerms
 	}
 	if c.sessionElevation != nil {
-		return *c.sessionElevation
+		p = *c.sessionElevation
 	}
-	return protocol.NormalizePermissions(base)
+	if c.sessionFSError != "" {
+		p.AllowFiles = false
+	}
+	return p
 }
 
-func (c *Client) effectivePerms() protocol.DevicePermissions {
+// Resolve both roots before intersecting. Disjoint or unavailable roots deny file access.
+func (c *Client) limitPermissions(p protocol.DevicePermissions) (protocol.DevicePermissions, error) {
+	p = protocol.NormalizePermissions(p)
+	if p.FullTrust {
+		p.AllowDesktop = runtime.GOOS == "windows"
+		return p, nil
+	}
+	host := c.defaultHostPerms()
+	p.RequireConfirm = p.RequireConfirm || host.RequireConfirm
+	p.ReadOnly = p.ReadOnly || host.ReadOnly
+	p.AllowExec = p.AllowExec && host.AllowExec
+	p.AllowDesktop = p.AllowDesktop && host.AllowDesktop
+	if p.RootDir == "" {
+		p.RootDir = host.RootDir
+	}
+	p = protocol.NormalizePermissions(p)
+	if !p.AllowFiles || p.RootDir == "" {
+		return p, nil
+	}
+	root, err := filepath.Abs(p.RootDir)
+	if err == nil {
+		root, err = filepath.EvalSymlinks(root)
+	}
+	if err == nil {
+		info, statErr := os.Stat(root)
+		if statErr != nil {
+			err = statErr
+		} else if !info.IsDir() {
+			err = errors.New("请选择目录而非文件")
+		}
+	}
+	if err != nil {
+		p.AllowFiles = false
+		return p, fmt.Errorf("文件根目录不可用，已禁用文件访问: %w", err)
+	}
+	if host.RootDir != "" {
+		inside := func(a, b string) bool { rel, e := filepath.Rel(a, b); return e == nil && filepath.IsLocal(rel) }
+		switch {
+		case inside(host.RootDir, root):
+		case inside(root, host.RootDir):
+			root = host.RootDir
+		default:
+			p.AllowFiles = false
+			return p, errors.New("设备目录与主机目录没有交集，已禁用文件访问")
+		}
+	}
+	p.RootDir = root
+	return p, nil
+}
+
+func (c *Client) confirmScopeLocked(req protocol.PairConfirmPayload) string {
+	p := c.defaultHostPerms()
+	if req.AuthMode == protocol.AuthModeTrusted {
+		for _, peer := range c.trustedPeers {
+			if peer.KeyID == req.KeyID {
+				p, _ = c.limitPermissions(peer.Permissions)
+				break
+			}
+		}
+	} else if req.AuthMode == protocol.AuthModeBind {
+		if slot := c.bindSlots[req.BindID]; slot != nil {
+			p, _ = c.limitPermissions(slot.Permissions)
+		}
+	} else if req.AuthMode != protocol.AuthModeCode {
+		return "未知授权类型，请拒绝本次连接"
+	}
+	parts := []string{}
+	if p.FullTrust {
+		parts = append(parts, "完全信赖")
+	}
+	if p.AllowFiles {
+		mode := "文件读写"
+		if p.FilesReadOnly() {
+			mode = "文件只读"
+		}
+		dir := p.RootDir
+		if dir == "" {
+			dir = "不限目录"
+		}
+		parts = append(parts, mode+" ("+dir+")")
+	} else {
+		parts = append(parts, "禁止文件访问")
+	}
+	if p.AllowExec {
+		parts = append(parts, "允许命令")
+	} else {
+		parts = append(parts, "禁止命令")
+	}
+	if p.AllowDesktop {
+		if p.DesktopViewOnly {
+			parts = append(parts, "桌面仅查看")
+		} else {
+			parts = append(parts, "允许桌面操控")
+		}
+	} else {
+		parts = append(parts, "禁止桌面")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (c *Client) sessionAccess() (*fsutil.Manager, protocol.DevicePermissions) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.effectivePermsLocked()
+	p := c.effectivePermsLocked()
+	if !p.AllowFiles {
+		return nil, p
+	}
+	if c.sessionFSObj != nil {
+		return c.sessionFSObj, p
+	}
+	return c.fs, p
 }
 
-func (c *Client) activeFS() *fsutil.Manager {
-	c.mu.Lock()
-	fs := c.sessionFSObj
-	c.mu.Unlock()
-	if fs != nil {
-		return fs
+func (c *Client) installBaseLocked(raw protocol.DevicePermissions) {
+	c.sessionElevation = nil
+	c.cancelElevationLocked()
+	p, err := c.limitPermissions(raw)
+	c.sessionBasePerms = &p
+	c.rebuildSessionFSLocked(p)
+	if err != nil {
+		c.sessionFSError = err.Error()
 	}
-	return c.fs
 }
 
 func (c *Client) rebuildSessionFSLocked(perms protocol.DevicePermissions) {
-	// Only allocate a separate fsutil.Manager when session root/readonly differs from default host fs.
-	if perms.RootDir == c.fs.RootDir() && perms.ReadOnly == c.fs.ReadOnly() {
-		c.sessionFSObj = nil
+	if c.sessionFSObj != nil {
+		c.sessionFSObj.CleanupAll()
+	}
+	c.sessionFSObj = nil
+	c.sessionFSError = ""
+	if !perms.AllowFiles || (perms.RootDir == c.fs.RootDir() && perms.FilesReadOnly() == c.fs.ReadOnly()) {
 		return
 	}
-	if fm, err := fsutil.New(perms.RootDir, perms.ReadOnly); err == nil {
-		c.sessionFSObj = fm
+	fm, err := fsutil.New(perms.RootDir, perms.FilesReadOnly())
+	if err != nil {
+		c.sessionFSError = "文件根目录不可用，已禁用文件访问: " + err.Error()
+		return
 	}
+	fm.AddProtectedPaths(c.cfg.ProtectedPaths...)
+	c.sessionFSObj = fm
 }
 
 func (c *Client) pruneBindTokensLocked(now time.Time) {
@@ -111,15 +232,16 @@ func (c *Client) buildSetAuthPayloadLocked(deviceID, code string) protocol.SetAu
 		tkeys = append(tkeys, protocol.TrustedKeyEntry{
 			KeyID:          p.KeyID,
 			PubKeyHex:      p.PubKeyHex,
-			RequireConfirm: p.Permissions.RequireConfirm,
+			RequireConfirm: p.Permissions.RequireConfirm || (c.cfg.RequireConfirm && !p.Permissions.FullTrust),
 		})
 	}
 	btoks := make([]protocol.BindTokenAuth, 0, len(c.bindSlots))
 	for _, slot := range c.bindSlots {
 		btoks = append(btoks, protocol.BindTokenAuth{
-			BindID:      slot.BindID,
-			TokenHash:   slot.TokenHash,
-			ExpiresUnix: slot.ExpiresAt.Unix(),
+			RequireConfirm: slot.Permissions.RequireConfirm || (c.cfg.RequireConfirm && !slot.Permissions.FullTrust),
+			BindID:         slot.BindID,
+			TokenHash:      slot.TokenHash,
+			ExpiresUnix:    slot.ExpiresAt.Unix(),
 		})
 	}
 	return protocol.SetAuthPayload{
@@ -148,7 +270,16 @@ func (c *Client) pushAuthToRelay() {
 	})
 }
 
-func (c *Client) persistTrustedPeers() {
+func (c *Client) savePeersLocked() error {
+	if c.cfg.SaveTrustedPeers != nil {
+		if err := c.cfg.SaveTrustedPeers(c.copyTrustedPeersLocked()); err != nil {
+			return fmt.Errorf("白名单保存失败，请检查磁盘及写入权限: %w", err)
+		}
+	}
+	return nil
+}
+
+func (c *Client) notifyTrustedPeers() {
 	c.mu.Lock()
 	cb := c.cfg.OnTrustedChanged
 	list := c.copyTrustedPeersLocked()
@@ -188,6 +319,7 @@ func (c *Client) UpsertTrustedPeer(peer protocol.TrustedPeer) (protocol.TrustedP
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
 
 	c.mu.Lock()
+	old := c.copyTrustedPeersLocked()
 	replaced := false
 	for i := range c.trustedPeers {
 		if c.trustedPeers[i].KeyID == keyID {
@@ -208,15 +340,25 @@ func (c *Client) UpsertTrustedPeer(peer protocol.TrustedPeer) (protocol.TrustedP
 		}
 		c.trustedPeers = append([]protocol.TrustedPeer{peer}, c.trustedPeers...)
 	}
-	// If this peer is currently connected as a trusted session, apply updated baseline permissions immediately.
+	if err := c.savePeersLocked(); err != nil {
+		c.trustedPeers = old
+		c.mu.Unlock()
+		return protocol.TrustedPeer{}, err
+	}
+	stopDesktopMedia := false
 	if c.pairedKeyID == keyID && c.sessionBasePerms != nil {
-		cp := peer.Permissions
-		c.sessionBasePerms = &cp
-		c.rebuildSessionFSLocked(c.effectivePermsLocked())
+		c.installBaseLocked(peer.Permissions)
+		stopDesktopMedia = !c.effectivePermsLocked().AllowDesktop
 	}
 	c.mu.Unlock()
+	if stopDesktopMedia {
+		desktop.StopAudioCapture()
+		if c.overlay != nil {
+			c.overlay.Hide()
+		}
+	}
 
-	c.persistTrustedPeers()
+	c.notifyTrustedPeers()
 	c.pushAuthToRelay()
 	c.logf("[安全] 白名单已更新: %s (%s)", peer.Name, keyID)
 	c.notify()
@@ -227,7 +369,9 @@ func (c *Client) UpsertTrustedPeer(peer protocol.TrustedPeer) (protocol.TrustedP
 func (c *Client) UpdateTrustedPeerPermissions(keyID, name string, perms protocol.DevicePermissions) (protocol.TrustedPeer, error) {
 	kid := strings.ToLower(strings.TrimSpace(keyID))
 	c.mu.Lock()
+	old := c.copyTrustedPeersLocked()
 	var found *protocol.TrustedPeer
+	stopDesktopMedia := false
 	for i := range c.trustedPeers {
 		if c.trustedPeers[i].KeyID == kid {
 			if strings.TrimSpace(name) != "" {
@@ -236,19 +380,29 @@ func (c *Client) UpdateTrustedPeerPermissions(keyID, name string, perms protocol
 			c.trustedPeers[i].Permissions = protocol.NormalizePermissions(perms)
 			cp := c.trustedPeers[i]
 			found = &cp
+			if err := c.savePeersLocked(); err != nil {
+				c.trustedPeers = old
+				c.mu.Unlock()
+				return protocol.TrustedPeer{}, err
+			}
 			if c.pairedKeyID == kid && c.sessionBasePerms != nil {
-				bp := cp.Permissions
-				c.sessionBasePerms = &bp
-				c.rebuildSessionFSLocked(c.effectivePermsLocked())
+				c.installBaseLocked(cp.Permissions)
+				stopDesktopMedia = !c.effectivePermsLocked().AllowDesktop
 			}
 			break
 		}
 	}
 	c.mu.Unlock()
+	if stopDesktopMedia {
+		desktop.StopAudioCapture()
+		if c.overlay != nil {
+			c.overlay.Hide()
+		}
+	}
 	if found == nil {
 		return protocol.TrustedPeer{}, errors.New("白名单中未找到该设备")
 	}
-	c.persistTrustedPeers()
+	c.notifyTrustedPeers()
 	c.pushAuthToRelay()
 	c.logf("[安全] 已修改白名单设备权限: %s (%s)", found.Name, kid)
 	c.notify()
@@ -256,7 +410,7 @@ func (c *Client) UpdateTrustedPeerPermissions(keyID, name string, perms protocol
 }
 
 // RemoveTrustedPeer deletes a whitelisted device, updates relay auth, and kicks it if currently connected.
-func (c *Client) RemoveTrustedPeer(keyID string) bool {
+func (c *Client) RemoveTrustedPeer(keyID string) error {
 	kid := strings.ToLower(strings.TrimSpace(keyID))
 	c.mu.Lock()
 	idx := -1
@@ -270,20 +424,26 @@ func (c *Client) RemoveTrustedPeer(keyID string) bool {
 	}
 	if idx < 0 {
 		c.mu.Unlock()
-		return false
+		return errors.New("白名单中未找到该设备")
 	}
+	old := c.copyTrustedPeersLocked()
 	c.trustedPeers = append(c.trustedPeers[:idx], c.trustedPeers[idx+1:]...)
+	if err := c.savePeersLocked(); err != nil {
+		c.trustedPeers = old
+		c.mu.Unlock()
+		return err
+	}
 	kickNow := c.pairedKeyID == kid && c.paired != ""
 	c.mu.Unlock()
 
-	c.persistTrustedPeers()
+	c.notifyTrustedPeers()
 	c.pushAuthToRelay()
 	c.logf("[安全] 已从白名单移除设备: %s (%s)", removedName, kid)
 	if kickNow {
 		_ = c.Kick()
 	}
 	c.notify()
-	return true
+	return nil
 }
 
 // TrustCurrentPeer enrolls the currently paired (code-authenticated) controller into the whitelist.
@@ -315,13 +475,19 @@ func (c *Client) TrustCurrentPeer(name string, perms protocol.DevicePermissions)
 		return protocol.TrustedPeer{}, err
 	}
 	c.mu.Lock()
+	stopDesktopMedia := false
 	if c.pairedKeyID == keyID {
-		cp := peer.Permissions
-		c.sessionBasePerms = &cp
+		c.installBaseLocked(peer.Permissions)
 		c.pairedTrusted = true
-		c.rebuildSessionFSLocked(c.effectivePermsLocked())
+		stopDesktopMedia = !c.effectivePermsLocked().AllowDesktop
 	}
 	c.mu.Unlock()
+	if stopDesktopMedia {
+		desktop.StopAudioCapture()
+		if c.overlay != nil {
+			c.overlay.Hide()
+		}
+	}
 	c.notify()
 	return peer, nil
 }
@@ -436,6 +602,8 @@ func (c *Client) recordNonceLocked(nonce string) bool {
 // and configures per-session baseline permissions.
 func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) {
 	c.mu.Lock()
+	approvedBind := c.approvedBind
+	c.approvedBind = ""
 	devID := c.deviceID
 	c.paired = fmt.Sprintf("%s (%s)", p.ClientName, p.RemoteAddr)
 	c.pairedClientName = strings.TrimSpace(p.ClientName)
@@ -445,7 +613,11 @@ func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) 
 	c.pairedTrusted = false
 	c.sessionBasePerms = nil
 	c.sessionElevation = nil
+	if c.sessionFSObj != nil {
+		c.sessionFSObj.CleanupAll()
+	}
 	c.sessionFSObj = nil
+	c.sessionFSError = ""
 	c.pendingElevation = nil
 	c.desktopPaused = false
 
@@ -465,21 +637,25 @@ func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) 
 			c.recordNonceLocked(p.Nonce) &&
 			protocol.VerifyTrustChallenge(peer.PubKeyHex, protocol.TrustDomainAuth, devID, p.Nonce, p.PeerSig)
 		if !ok {
+			c.sessionBasePerms = &protocol.DevicePermissions{}
 			c.mu.Unlock()
 			c.logf("[安全] 拒绝未通过端到端签名校验的白名单连接 (%s, key=%s)", p.RemoteAddr, kid)
 			_ = c.Kick()
 			return
 		}
 		c.trustedPeers[peerIdx].LastSeenAt = time.Now().Format("2006-01-02 15:04:05")
-		cp := peer.Permissions
-		c.sessionBasePerms = &cp
+		c.installBaseLocked(peer.Permissions)
 		c.pairedKeyID = kid
 		c.pairedPubKeyHex = peer.PubKeyHex
 		c.pairedTrusted = true
-		c.rebuildSessionFSLocked(cp)
+
 		peerName := peer.Name
+		saveErr := c.savePeersLocked()
 		c.mu.Unlock()
-		c.persistTrustedPeers()
+		c.notifyTrustedPeers()
+		if saveErr != nil {
+			c.logf("[安全] %v", saveErr)
+		}
 		c.logf("[安全] 白名单设备免密直连: %s (%s, key=%s)", peerName, p.RemoteAddr, kid)
 		c.notify()
 		return
@@ -489,11 +665,12 @@ func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) 
 		slot := c.bindSlots[p.BindID]
 		pubHex := strings.ToLower(strings.TrimSpace(p.PubKeyHex))
 		derived, derr := protocol.KeyIDFromPubKeyHex(pubHex)
-		ok := slot != nil &&
+		ok := slot != nil && (approvedBind == p.BindID || (!slot.Permissions.RequireConfirm && (!c.cfg.RequireConfirm || slot.Permissions.FullTrust))) &&
 			derr == nil && derived == strings.ToLower(strings.TrimSpace(p.KeyID)) &&
 			c.recordNonceLocked(p.Nonce) &&
 			protocol.VerifyTrustChallenge(pubHex, protocol.TrustDomainBind, devID, p.Nonce, p.PeerSig)
 		if !ok {
+			c.sessionBasePerms = &protocol.DevicePermissions{}
 			c.mu.Unlock()
 			c.logf("[安全] 拒绝无效或已过期的设备绑定请求 (%s)", p.RemoteAddr)
 			_ = c.Kick()
@@ -515,6 +692,7 @@ func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) 
 			AddedAt:     time.Now().Format("2006-01-02 15:04:05"),
 			LastSeenAt:  time.Now().Format("2006-01-02 15:04:05"),
 		}
+		old := c.copyTrustedPeersLocked()
 		// Replace if same key re-binds.
 		replaced := false
 		for i := range c.trustedPeers {
@@ -527,14 +705,24 @@ func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) 
 		if !replaced {
 			c.trustedPeers = append([]protocol.TrustedPeer{newPeer}, c.trustedPeers...)
 		}
-		cp := newPeer.Permissions
-		c.sessionBasePerms = &cp
+		if err := c.savePeersLocked(); err != nil {
+			c.trustedPeers = old
+			c.sessionBasePerms = &protocol.DevicePermissions{}
+			c.mu.Unlock()
+			c.logf("[安全] %v", err)
+			if c.cfg.OnCmdError != nil {
+				c.cfg.OnCmdError(err.Error())
+			}
+			_ = c.Kick()
+			return
+		}
+		c.installBaseLocked(newPeer.Permissions)
 		c.pairedKeyID = derived
 		c.pairedPubKeyHex = pubHex
 		c.pairedTrusted = true
-		c.rebuildSessionFSLocked(cp)
+
 		c.mu.Unlock()
-		c.persistTrustedPeers()
+		c.notifyTrustedPeers()
 		c.pushAuthToRelay()
 		c.logf("[安全] 一次性绑定码验证通过，已加入白名单: %s (key=%s)", newPeer.Name, derived)
 		c.notify()
@@ -574,7 +762,15 @@ func (c *Client) handleElevationRequest(ctx context.Context, req protocol.Elevat
 		return protocol.ElevateResp{}, errors.New("本机已有待确认的提权请求，请稍候")
 	}
 	base := c.effectivePermsLocked()
-	target := protocol.MergeElevation(base, req.Permissions)
+	target, limitErr := c.limitPermissions(protocol.MergeElevation(base, req.Permissions))
+	if limitErr != nil || c.sessionFSError != "" {
+		c.mu.Unlock()
+		return protocol.ElevateResp{}, errors.New("当前文件目录不可用，请先在主机修正目录")
+	}
+	if (req.Permissions.AllowExec && !target.AllowExec) || (req.Permissions.AllowDesktop && !target.AllowDesktop) || (req.Permissions.AllowFiles && !req.Permissions.FilesReadOnly() && target.FilesReadOnly()) {
+		c.mu.Unlock()
+		return protocol.ElevateResp{}, errors.New("申请超出主机权限上限，请由主机调整设置")
+	}
 	if target == base {
 		c.mu.Unlock()
 		return protocol.ElevateResp{
@@ -594,9 +790,10 @@ func (c *Client) handleElevationRequest(ctx context.Context, req protocol.Elevat
 		Reason:      strings.TrimSpace(req.Reason),
 		RequestedAt: time.Now().Format("15:04:05"),
 	}
+	pairedName := c.paired
 	c.mu.Unlock()
 
-	c.logf("[安全] 收到单次会话提权申请: %s (桌面=%v, 可写=%v, 命令=%v)", c.paired, target.AllowDesktop && !target.DesktopViewOnly, !target.ReadOnly, target.AllowExec)
+	c.logf("[安全] 收到单次会话提权申请: %s (桌面=%v, 可写=%v, 命令=%v)", pairedName, target.AllowDesktop && !target.DesktopViewOnly, target.AllowFiles && !target.FilesReadOnly(), target.AllowExec)
 	c.notify()
 
 	approved := false
@@ -612,13 +809,16 @@ func (c *Client) handleElevationRequest(ctx context.Context, req protocol.Elevat
 	}
 
 	c.mu.Lock()
+	if c.elevateCh != evCh {
+		c.mu.Unlock()
+		return protocol.ElevateResp{}, errors.New("会话或授权已变更，请重新申请")
+	}
 	c.waitingElevate = false
 	c.elevateCh = nil
 	c.pendingElevation = nil
 	if approved {
 		cp := target
 		c.sessionElevation = &cp
-		c.desktopPaused = false
 		c.rebuildSessionFSLocked(cp)
 	}
 	finalPerms := c.effectivePermsLocked()
@@ -671,10 +871,13 @@ func (c *Client) RespondElevation(allow bool) bool {
 // RevokeElevation immediately revokes any approved one-time session elevation and restores baseline permissions.
 func (c *Client) RevokeElevation() bool {
 	c.mu.Lock()
+	c.cancelElevationLocked()
 	had := c.sessionElevation != nil
 	c.sessionElevation = nil
 	base := c.effectivePermsLocked()
-	c.rebuildSessionFSLocked(base)
+	if had {
+		c.rebuildSessionFSLocked(base)
+	}
 	stopDesktop := !base.AllowDesktop
 	c.mu.Unlock()
 	if !had {
@@ -693,6 +896,7 @@ func (c *Client) RevokeElevation() bool {
 }
 
 func (c *Client) clearSessionTrustLocked() {
+	c.approvedBind = ""
 	c.pairedClientName = ""
 	c.pairedAuthMode = ""
 	c.pairedKeyID = ""
@@ -700,7 +904,14 @@ func (c *Client) clearSessionTrustLocked() {
 	c.pairedTrusted = false
 	c.sessionBasePerms = nil
 	c.sessionElevation = nil
+	if c.sessionFSObj != nil {
+		c.sessionFSObj.CleanupAll()
+	}
 	c.sessionFSObj = nil
+	c.sessionFSError = ""
+	c.cancelElevationLocked()
+}
+func (c *Client) cancelElevationLocked() {
 	c.pendingElevation = nil
 	if c.waitingElevate && c.elevateCh != nil {
 		select {

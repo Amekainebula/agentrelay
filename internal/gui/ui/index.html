@@ -642,12 +642,10 @@
 
 <div class="pair-actions"><button class="btn btn-primary" id="btnCtrlConnect" onclick="ctrlConnect()">连接设备　→</button><button id="btnCtrlElevate" class="btn hidden" onclick="openCtrlElevateModal()">申请本次提权</button><button id="btnCtrlDisconnect" class="btn btn-danger hidden" onclick="ctrlDisconnect()">断开连接</button></div>
 </div></div>
-<div id="trustedHostsWrap" class="hidden">
-  <div class="inline between recent-title"><h2>免密直连设备</h2><span style="font-size:12px;color:var(--muted)">已通过 Ed25519 密钥绑定，点击直接连接</span></div>
-  <div id="trustedHostsList"></div>
-</div>
-<div class="inline between recent-title"><h2>最近连接</h2><button class="plain" id="forget" onclick="forgetRecent()">清除记录</button></div>
+<div id="recentSection">
+<div class="inline between recent-title"><h2>可直连与最近连接设备</h2><div class="inline" style="gap:10px"><button class="btn btn-sm" id="btnProbeDevices" onclick="probeRecentDevices(true)">刷新状态</button><button class="plain" id="forget" onclick="forgetRecent()">清除记录</button></div></div>
 <div id="recents"></div>
+</div>
 </section>
 <section data-page="devices" class="hidden"><div class="card device-meta">
 <div class="inline between"><h2>本机信息</h2><button class="btn" id="pairCopy" onclick="copyPairInfo()">复制配对信息</button></div>
@@ -774,6 +772,9 @@
             <label class="toggle"><input id="setConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="setAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
             <label class="toggle"><input id="setAllowDesktop" type="checkbox" onchange="verifyHostOption(this)" /> 桌面画面与键鼠操控（允许 AI / 远端截屏并操作鼠标键盘）</label>
+            <label class="toggle"><input id="setLoginStart" type="checkbox" /> 登录 Windows 后自动启动 AgentRelay</label>
+            <label class="toggle"><input id="setSilentStart" type="checkbox" /> 静默启动到系统托盘（再次打开可显示窗口）</label>
+            <label class="toggle"><input id="setMinimizeTray" type="checkbox" /> 最小化时收进系统托盘</label>
             <label class="toggle"><input id="setAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
             <div class="field" style="min-width:220px"><label>点击关闭按钮时</label>
               <select id="setCloseBehavior">
@@ -1286,6 +1287,9 @@
             <label class="toggle"><input id="mSetConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="mSetAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
             <label class="toggle"><input id="mSetAllowDesktop" type="checkbox" onchange="verifyHostOption(this)" /> 桌面画面与键鼠操控（允许 AI / 远端截屏并操作鼠标键盘）</label>
+            <label class="toggle"><input id="mSetLoginStart" type="checkbox" /> 登录 Windows 后自动启动 AgentRelay</label>
+            <label class="toggle"><input id="mSetSilentStart" type="checkbox" /> 静默启动到系统托盘（再次打开可显示窗口）</label>
+            <label class="toggle"><input id="mSetMinimizeTray" type="checkbox" /> 最小化时收进系统托盘</label>
             <label class="toggle"><input id="mSetAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
             <div class="field" style="min-width:220px"><label>点击关闭按钮时</label>
               <select id="mSetCloseBehavior">
@@ -1462,7 +1466,9 @@
           <input id="wlName" type="text" placeholder="例如：我的手机 / 平板" />
         </div>
         <div style="display:flex;flex-direction:column;gap:7px">
-          <label class="toggle"><input id="wlSkipConfirm" type="checkbox" checked /> 免确认直连（白名单设备连接时无需本机弹窗确认）</label>
+          <label class="toggle"><input id="wlFullTrust" type="checkbox" onchange="syncWlPermToggles()" /> 完全信赖（最高权限）</label>
+          <div style="font-size:12px;color:#b45309">普通设备受主机设置限制。完全信赖允许不限目录读写、执行命令和平台支持的桌面操控，覆盖主机限制。请仅授予本人管理的设备。</div>
+          <label class="toggle"><input id="wlSkipConfirm" type="checkbox" /> 免确认直连（普通设备仍遵守主机确认设置）</label>
           <label class="toggle"><input id="wlAllowFiles" type="checkbox" checked onchange="syncWlPermToggles()" /> 允许文件管理（浏览、下载、上传）</label>
           <label class="toggle"><input id="wlReadOnly" type="checkbox" onchange="syncWlPermToggles()" /> 只读模式（禁止写入/删除/命令/键鼠操控）</label>
           <label class="toggle"><input id="wlAllowDesktop" type="checkbox" checked onchange="syncWlPermToggles()" /> 允许远程桌面</label>
@@ -1496,10 +1502,9 @@
         </div>
         <div style="padding:10px 12px;border-radius:9px;background:var(--surface-soft);border:1px solid var(--border);font-size:12.5px;line-height:1.65">
           <div style="font-weight:700;margin-bottom:4px;color:var(--text)">确认后将自动赋予以下默认白名单权限：</div>
-          <div>• <b>免确认直连</b>：下次无需输入识别码/验证码，也无需本机弹窗确认即可直接连接</div>
-          <div>• <b>文件读写</b>：允许浏览、下载、上传与删除文件</div>
-          <div>• <b>远程桌面操控</b>：允许画面传输、键鼠操控与音频</div>
-          <div>• <b>禁止终端命令</b>：默认不开放命令执行（需要时可发起单次会话提权）</div>
+          <div>• 免验证码，连接时仍需本机确认</div>
+          <div>• 仅允许在主机许可范围内浏览和下载文件</div>
+          <div>• 禁止写入、执行命令和桌面操控</div>
           <div style="margin-top:5px;color:var(--muted)">加入后可随时在「设备 → 信任设备白名单」修改权限或移除该设备。</div>
         </div>
       </div>
@@ -1518,11 +1523,11 @@
         <button class="btn btn-sm" onclick="closeCtrlElevateModal()">关闭</button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
-        <p style="margin:0;font-size:12.5px;color:var(--muted)">需目标电脑端弹窗同意；仅本次连接全程有效，断开后自动恢复白名单默认权限。</p>
+        <p style="margin:0;font-size:12.5px;color:var(--muted)">需目标设备弹窗同意；仅展示当前尚未拥有的权限，仅本次连接全程有效，断开后自动恢复默认权限。</p>
         <div style="display:flex;flex-direction:column;gap:7px">
-          <label class="toggle"><input id="elUnlockWrite" type="checkbox" checked /> 解锁文件写入与删除（解除只读）</label>
-          <label class="toggle"><input id="elDesktopCtrl" type="checkbox" checked /> 开启远程桌面操控（画面 + 键鼠）</label>
-          <label class="toggle"><input id="elAllowExec" type="checkbox" /> 开启系统命令执行（终端）</label>
+          <label id="elRowUnlockWrite" class="toggle"><input id="elUnlockWrite" type="checkbox" /> 解锁文件写入与删除（解除只读）</label>
+          <label id="elRowDesktopCtrl" class="toggle"><input id="elDesktopCtrl" type="checkbox" /> 开启远程桌面操控（画面 + 键鼠）</label>
+          <label id="elRowAllowExec" class="toggle"><input id="elAllowExec" type="checkbox" /> 开启系统命令执行（终端）</label>
         </div>
         <div class="field">
           <label>申请说明（可选，会显示在对方确认弹窗）</label>
@@ -2146,6 +2151,9 @@
       document.getElementById('mSetAllowExec').checked = !!s.allow_exec;
       document.getElementById('mSetAllowDesktop').checked = !!s.allow_desktop;
       document.getElementById('mSetAutoStart').checked = !!s.auto_start;
+      document.getElementById('mSetLoginStart').checked = !!s.login_start;
+      document.getElementById('mSetSilentStart').checked = !!s.silent_start;
+      document.getElementById('mSetMinimizeTray').checked = !!s.minimize_tray;
       document.getElementById('mSetCloseBehavior').value = s.close_behavior || (s.keep_background ? 'tray' : 'ask');
       syncPermissions('mSet');
       document.getElementById('mSetAuditLog').checked = state.audit_log_enabled !== false;
@@ -2180,6 +2188,9 @@
       document.getElementById('setAllowExec').checked = !!s.allow_exec;
       document.getElementById('setAllowDesktop').checked = !!s.allow_desktop;
       document.getElementById('setAutoStart').checked = !!s.auto_start;
+      document.getElementById('setLoginStart').checked = !!s.login_start;
+      document.getElementById('setSilentStart').checked = !!s.silent_start;
+      document.getElementById('setMinimizeTray').checked = !!s.minimize_tray;
       document.getElementById('setCloseBehavior').value = s.close_behavior || (s.keep_background ? 'tray' : 'ask');
       syncPermissions('set');
       document.getElementById('setAuditLog').checked = next.audit_log_enabled !== false;
@@ -2210,6 +2221,9 @@
         allow_exec: document.getElementById('mSetAllowExec').checked,
         allow_desktop: document.getElementById('mSetAllowDesktop').checked,
         auto_start: document.getElementById('mSetAutoStart').checked,
+        login_start: document.getElementById('mSetLoginStart').checked,
+        silent_start: document.getElementById('mSetSilentStart').checked,
+        minimize_tray: document.getElementById('mSetMinimizeTray').checked,
         close_behavior: document.getElementById('mSetCloseBehavior').value,
         keep_background: document.getElementById('mSetCloseBehavior').value === 'tray',
         audit_log: document.getElementById('mSetAuditLog').checked,
@@ -2365,12 +2379,16 @@
       else if (a.last_error) { dot.classList.add('err'); status.textContent = '连接重试中'; }
       else { dot.classList.add('warn'); status.textContent = '连接中...'; }
 
-      const mode = a.read_only ? '只读' : a.files_only ? '仅文件管理' : '完整控制';
-      const desktopMeta = a.allow_desktop ? (a.desktop_paused ? ' | 桌面操控: 已暂停 (Esc)' : ' | 桌面操控: 已开启') : '';
-      const root = a.root_dir ? ` | 目录: ${a.root_dir}` : '';
-      renderAgentRelay();
-      document.getElementById('agentMeta').textContent =
-        `权限: ${mode}${desktopMeta} | Shell: ${a.shell || '-'}${root}`;
+      const active=a.paired&&a.session_perms
+      const files=active&&!active.allow_files?'禁止文件访问':((active?active.read_only||active.file_read_only:a.read_only)?'文件只读':'文件读写')
+      const command=(active?active.allow_exec:!a.files_only)?'允许命令':'禁止命令'
+      const desktopMeta=a.desktop_paused?'桌面操控已暂停 (Esc)':(active?active.allow_desktop:a.allow_desktop)?(active?.desktop_view_only?'桌面仅查看':'允许桌面操控'):'禁止桌面'
+      const root=active?active.root_dir:a.root_dir
+      renderAgentRelay()
+      document.getElementById('agentMeta').textContent=[
+        active?.full_trust?'完全信赖':a.session_elevated?'临时提权':active?'当前权限':'主机设置',
+        a.session_fs_error||files,active&&!active.allow_files?'':root||'不限目录',command,desktopMeta,'Shell: '+(a.shell||'-')
+      ].filter(Boolean).join(' | ')
 
       document.getElementById('btnToggleAgent').textContent = running ? '暂停被控' : '启动被控';
       document.getElementById('hostCodeLabel').textContent=a.has_static_code?'固定验证码':'临时验证码';
@@ -2389,7 +2407,7 @@
       if (a.pending_confirm) {
         cb.classList.remove('hidden');
         document.getElementById('confirmText').textContent =
-          `${a.pending_confirm.client_name} (${a.pending_confirm.remote_addr}) 请求连接 (${a.pending_confirm.requested_at})`;
+          `${a.pending_confirm.client_name} (${a.pending_confirm.remote_addr}) 请求连接 (${a.pending_confirm.requested_at}) · ${a.pending_confirm.scope||"请核对主机权限"}`;
       } else {
         cb.classList.add('hidden');
       }
@@ -2447,12 +2465,12 @@
       const badge = document.getElementById('ctrlBadge');
       document.getElementById('btnCtrlConnect').classList.toggle('hidden', !!cc.connected);
       document.getElementById('btnCtrlDisconnect').classList.toggle('hidden', !cc.connected);
-      remoteReadOnly=!!cc.connected && !!cc.sys_info?.read_only;
-      remoteFilesOnly=remoteReadOnly || (!!cc.connected && !!cc.sys_info?.files_only);
+      remoteReadOnly=!!cc.connected && (!!cc.sys_info?.read_only||!!cc.sys_info?.permissions?.file_read_only||cc.sys_info?.permissions?.allow_files===false);
+      remoteFilesOnly=!!cc.sys_info?.read_only || (!!cc.connected && !!cc.sys_info?.files_only);
       const restricted=remoteReadOnly||!cc.connected;
       for (const id of ['uploadInput','uploadDirInput','btnMkdir']) document.getElementById(id).disabled=restricted;
       document.getElementById('dropZone').setAttribute('aria-disabled',String(restricted));
-      document.getElementById('permissionNote').textContent=remoteReadOnly?'只读连接 · 可浏览和下载，无法执行命令、上传、修改或删除文件。':remoteFilesOnly?'仅文件管理 · 目标设备未允许执行命令。':'';
+      document.getElementById('permissionNote').textContent=cc.sys_info?.permissions?.allow_files===false?'文件管理未授权':remoteReadOnly?'文件只读 · 可浏览和下载，无法上传、修改或删除文件。':remoteFilesOnly?'仅文件管理 · 目标设备未允许执行命令。':'';
       if(restricted) {
         document.getElementById('editSave').disabled=true;
         document.getElementById('editArea').readOnly=true;
@@ -3005,6 +3023,9 @@
         allow_exec: document.getElementById('setAllowExec').checked,
         allow_desktop: document.getElementById('setAllowDesktop').checked,
         auto_start: document.getElementById('setAutoStart').checked,
+        login_start: document.getElementById('setLoginStart').checked,
+        silent_start: document.getElementById('setSilentStart').checked,
+        minimize_tray: document.getElementById('setMinimizeTray').checked,
         close_behavior: document.getElementById('setCloseBehavior').value,
         keep_background: document.getElementById('setCloseBehavior').value === 'tray',
         audit_log: document.getElementById('setAuditLog').checked,
@@ -3041,10 +3062,11 @@
       try {
         const res = await api('/api/ctrl/connect', { method: 'POST', json: { server, id, code } });
         const info = res.sys_info || {};
-        remoteReadOnly = !!info.read_only;
-        remoteFilesOnly = remoteReadOnly || !!info.files_only;
+        remoteReadOnly = !!info.read_only||!!info.permissions?.file_read_only||info.permissions?.allow_files===false;
+        remoteFilesOnly = !!info.read_only || !!info.files_only;
         const el = document.getElementById('ctrlSysInfo');
-        el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${info.read_only ? ' | 只读' : info.files_only ? ' | 仅文件管理' : ''}${info.allow_desktop ? ' | 可桌面操控' : ''}`;
+        const roFlag = !!(info.read_only || info.permissions?.file_read_only);
+        el.textContent = `主机: ${info.hostname || '-'} | 用户: ${info.username || '-'} | 默认目录: ${info.cwd || '-'} | Shell: ${info.shell || '-'}${roFlag ? ' | 只读' : info.files_only ? ' | 仅文件管理' : ''}${info.allow_desktop ? ' | 可桌面操控' : ''}`;
         resetFileBrowser();
         document.getElementById('execCwd').placeholder = info.cwd ? `默认: ${info.cwd}` : '留空使用目标默认目录';
         currentDir = info.cwd || '';

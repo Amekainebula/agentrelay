@@ -14,6 +14,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.graphics.Rect;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -38,7 +41,32 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        webView = new WebView(this);
+        webView = new WebView(this) {
+            @Override
+            public InputConnection onCreateInputConnection(EditorInfo info) {
+                InputConnection connection = super.onCreateInputConnection(info);
+                if (immersiveFullscreen) {
+                    info.imeOptions |= EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+                }
+                return connection;
+            }
+        };
+        // Immersive WebViews may retain their full height when the IME opens.
+        webView.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            int previous = -1;
+            final Rect bounds = new Rect();
+            final int[] location = new int[2];
+            public void onGlobalLayout() {
+                if (!immersiveFullscreen) { previous = -1; return; }
+                webView.getWindowVisibleDisplayFrame(bounds);
+                webView.getLocationOnScreen(location);
+                int height = Math.min(webView.getHeight(), bounds.bottom - location[1]);
+                if (height > 0 && height != previous) {
+                    previous = height;
+                    webView.evaluateJavascript("window.rmNativeViewport && window.rmNativeViewport(" + height + ")", null);
+                }
+            }
+        });
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -68,6 +96,7 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         setContentView(webView);
         webView.loadUrl("file:///android_asset/index.html");
+        if (savedInstanceState == null) BootReceiver.startIfEnabled(this, "start_on_open");
     }
 
     @Override
@@ -215,6 +244,9 @@ public class MainActivity extends Activity {
                 ed.putBoolean("allow_exec", o.optBoolean("allow_exec", false) && !o.optBoolean("read_only", false) && o.optString("root_dir", "").trim().isEmpty());
                 ed.putBoolean("read_only", o.optBoolean("read_only", false));
                 ed.putBoolean("require_confirm", o.optBoolean("require_confirm", false));
+                ed.putBoolean("start_on_boot", o.optBoolean("start_on_boot", false));
+                ed.putBoolean("start_on_open", o.optBoolean("start_on_open", false));
+                ed.remove("launch_error");
                 ed.putBoolean("root_mode", o.optBoolean("root_mode", false));
                 boolean ok = ed.commit();
                 if (ok) remoteBridge.stop();
@@ -253,6 +285,41 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void respondConfirm(boolean allow, long expected) {
             AgentRelayService.respondConfirm(allow, expected);
+        }
+
+        @JavascriptInterface
+        public void respondElevation(boolean allow, long expectedExpires) {
+            AgentRelayService.respondElevation(allow, expectedExpires);
+        }
+
+        @JavascriptInterface
+        public void revokeElevation() {
+            AgentRelayService.revokeElevation();
+        }
+
+        @JavascriptInterface
+        public void trustCurrentPeer(String name) {
+            AgentRelayService.trustCurrentPeer(name);
+        }
+
+        @JavascriptInterface
+        public void createBindOffer(String json) {
+            AgentRelayService.createBindOffer(json);
+        }
+
+        @JavascriptInterface
+        public void clearBindOffers() {
+            AgentRelayService.clearBindOffers();
+        }
+
+        @JavascriptInterface
+        public void updateWhitelistPeer(String json) {
+            AgentRelayService.updateWhitelistPeer(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public void removeWhitelistPeer(String keyId) {
+            AgentRelayService.removeWhitelistPeer(MainActivity.this, keyId);
         }
 
         @JavascriptInterface
@@ -319,6 +386,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void stopRemoteBridge() {
             remoteBridge.stop();
+        }
+
+        @JavascriptInterface
+        public void fitKeyboardPortrait() {
+            runOnUiThread(() -> {
+                if (immersiveFullscreen && getResources().getConfiguration().smallestScreenWidthDp < 600) {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                }
+            });
         }
 
         @JavascriptInterface

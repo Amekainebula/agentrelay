@@ -70,26 +70,174 @@ function clearPairCode(){
  ui('codeSeg0').value=ui('codeSeg1').value=''
  refreshAIPrompts()
 }
-function useRecent(i){
- const r=state.recent[i]
- if(!r||state.controller?.connected)return
+let deviceProbeMap = {}
+let probeInFlight = false
+let lastAutoProbeAt = 0
+
+function mergedRecentDevices(){
+ const byID = new Map()
+ const curScope = state.relay_scope || ''
+ const curServer = (ui('ctrlServer')?.value || '').trim() || state.settings?.server || ''
+ for (const h of (state.trusted_hosts || [])) {
+  const id = String(h.device_id || '').replace(/\D/g, '')
+  if (id.length !== 9) continue
+  byID.set(id, {
+   id,
+   name: h.hostname || id,
+   os: h.os || '',
+   server: h.server || curServer,
+   tls_pin: h.tls_pin || '',
+   relay: curScope,
+   trusted: true
+  })
+ }
+ for (const r of (state.recent || [])) {
+  const id = String(r.id || '').replace(/\D/g, '')
+  if (id.length !== 9) continue
+  const old = byID.get(id)
+  if (old) {
+   if (!old.name || old.name === id) old.name = r.name || id
+   if (r.relay) old.relay = r.relay
+  } else {
+   byID.set(id, {
+    id,
+    name: r.name || id,
+    os: '',
+    server: curServer,
+    tls_pin: '',
+    relay: r.relay || curScope,
+    trusted: false
+   })
+  }
+ }
+ return [...byID.values()]
+}
+
+async function probeRecentDevices(manual){
+ if (probeInFlight) return
+ const list = mergedRecentDevices()
+ if (!list.length) {
+  if (manual) toast('暂无已记录设备可刷新')
+  return
+ }
+ probeInFlight = true
+ const btn = ui('btnProbeDevices')
+ if (btn) { btn.disabled = true; btn.textContent = '刷新中...' }
+ try {
+  const srv = (ui('ctrlServer')?.value || '').trim() || state.settings?.server || ''
+  const res = await api('/api/ctrl/probe-devices', {
+   method: 'POST',
+   json: { server: srv, device_ids: list.map(d => d.id) }
+  })
+  deviceProbeMap = Object.assign({}, deviceProbeMap, res.statuses || {})
+  if (res.state) {
+   state.trusted_hosts = res.state.trusted_hosts || state.trusted_hosts
+  }
+  lastAutoProbeAt = Date.now()
+  drawRecent()
+  if (manual) {
+   const vals = Object.values(res.statuses || {})
+   const idle = vals.filter(v => v.trusted && v.online && !v.busy).length
+   const busy = vals.filter(v => v.trusted && v.online && v.busy).length
+   if (res.error && !vals.length) toast(res.error, true)
+   else toast(`状态已刷新：${idle} 台可直连${busy ? '，' + busy + ' 台已被控' : ''}`)
+  }
+ } catch (e) {
+  if (manual) toast(e.message, true)
+ } finally {
+  probeInFlight = false
+  if (btn) { btn.disabled = false; btn.textContent = '刷新状态' }
+ }
+}
+
+function useRecentByID(id){
+ if(!id||state.controller?.connected)return
  ui('ctrlServer').value=state.settings.server
- for(let k=0;k<3;k++)ui('idSeg'+k).value=r.id.slice(3*k,3*k+3)
+ for(let k=0;k<3;k++)ui('idSeg'+k).value=id.slice(3*k,3*k+3)
  clearPairCode()
  ui('codeSeg0').focus()
 }
+
+async function connectTrustedDevice(id, server, tlsPin, name){
+ if (!id || state.controller?.connected) return
+ try {
+  const res = await api('/api/ctrl/connect-trusted', { method: 'POST', json: { id, server: server || state.settings?.server || '', tls_pin: tlsPin || '' } })
+  toast('已通过白名单免密直连 ' + (res.target?.hostname || name || id))
+  if (res.sys_info?.allow_desktop) goView('desktop')
+  else goView('files')
+ } catch (e) {
+  toast(e.message, true)
+  probeRecentDevices(false)
+ }
+}
+
 function drawRecent(){
  const c=state.controller||{}
- const list=(state.recent||[]).map((r,i)=>{
-  const online=c.connected&&r.relay===state.ctrl_scope&&r.id===String(c.target?.device_id).replace(/\D/g,'')
-  const os=online?c.target?.os:''
-  const mobile=os==='android'
-  return `<div class="recent"><div class="device-icon">${glyph(mobile?'phone':'devices')}</div><div><b>${esc(r.name||r.id)}</b><small>${os?esc(os)+' · ':''}${esc(r.id.replace(/(...)(...)(...)/,'$1 $2 $3'))}</small></div>
-    <span class="inline"><span class="dot ${online?'ok':''}"></span>${online?'已连接':'未连接'}</span>
-    <button class="btn btn-sm" onclick="${online?"goView('files')":'useRecent('+i+')'}" ${(c.connected&&!online)||(!online&&r.relay!==state.relay_scope)?'disabled':''}>${online?'浏览文件':'填入'}</button></div>`
+ const curTargetID=String(c.target?.device_id||'').replace(/\D/g,'')
+ const items=mergedRecentDevices()
+ const rankOf = d => {
+  const p=deviceProbeMap[d.id]
+  if (c.connected&&curTargetID===d.id) return 0
+  if (p&&p.trusted&&p.online&&!p.busy) return 1
+  if (p&&p.trusted&&p.online&&p.busy) return 2
+  if (d.trusted||p?.trusted) return 3
+  return 4
+ }
+ items.sort((a,b)=>rankOf(a)-rankOf(b))
+ const list=items.map(d=>{
+  const p=deviceProbeMap[d.id]
+  const isCur=!!(c.connected&&curTargetID===d.id)
+  const isTrusted=!!(d.trusted||p?.trusted)
+  const os=(isCur?c.target?.os:'')||p?.os||d.os||''
+  const name=(isCur?c.target?.hostname:'')||p?.hostname||d.name||d.id
+  const mobile=os==='android'||os==='linux'
+  const fmtID=d.id.replace(/(...)(...)(...)/,'$1 $2 $3')
+
+  let dotCls='', statusTxt='需验证码', btnTxt='填入', btnCls='btn btn-sm', btnAct=`useRecentByID(${jq(d.id)})`, btnDis=false
+  if (isCur) {
+   dotCls='ok'
+   statusTxt='已连接'
+   const canDesk=!!c.sys_info?.allow_desktop
+   btnTxt=canDesk?'进入桌面':'浏览文件'
+   btnCls='btn btn-sm btn-primary'
+   btnAct=canDesk?"goView('desktop')":"goView('files')"
+  } else if (p && p.trusted && p.online && p.busy) {
+   dotCls='warn'
+   statusTxt='已被控'
+   btnTxt='已被控'
+   btnDis=true
+  } else if (p && p.trusted && p.online) {
+   dotCls='ok'
+   statusTxt='在线 · 可直连'
+   btnTxt='直连'
+   btnCls='btn btn-sm btn-primary'
+   btnAct=`connectTrustedDevice(${jq(d.id)},${jq(d.server||'')},${jq(d.tls_pin||'')},${jq(name)})`
+   btnDis=!!c.connected
+  } else if (isTrusted) {
+   dotCls=''
+   statusTxt=p?'离线 · 白名单':'白名单 · 免密'
+   btnTxt='直连'
+   btnCls='btn btn-sm btn-primary'
+   btnAct=`connectTrustedDevice(${jq(d.id)},${jq(d.server||'')},${jq(d.tls_pin||'')},${jq(name)})`
+   btnDis=!!c.connected
+  } else {
+   dotCls=''
+   statusTxt='需验证码'
+   btnDis=!!c.connected||(d.relay&&state.relay_scope&&d.relay!==state.relay_scope)
+  }
+
+  const forgetBtn = d.trusted ? `<button class="btn btn-sm" title="从免密直连列表移除" onclick="removeSavedTrustedHost(${jq(d.id)},${jq(d.server||'')},${jq(name)})">移除</button>` : ''
+  return `<div class="recent"><div class="device-icon">${glyph(mobile?'phone':'devices')}</div><div><b>${esc(name)}${isTrusted?' <span class="badge badge-ok" style="margin-left:4px;font-size:11px">白名单</span>':''}</b><small>${os?esc(os)+' · ':''}${esc(fmtID)}</small></div>
+    <span class="inline"><span class="dot ${dotCls}"></span>${statusTxt}</span>
+    <div class="inline" style="gap:6px;justify-content:flex-end"><button class="${btnCls}" onclick="${btnAct}" ${btnDis?'disabled':''}>${btnTxt}</button>${forgetBtn}</div></div>`
  }).join('')
- ui('forget').hidden=!list
- ui('recents').innerHTML=list||'<div class="vacant">连接成功后，设备名和识别码会保存在本机。验证码不会保存。</div>'
+ ui('recentSection')?.classList.remove('hidden')
+ ui('forget').hidden=!(state.recent&&state.recent.length)
+ ui('btnProbeDevices').hidden=!items.length
+ ui('recents').innerHTML=list||'<div class="vacant">连接成功后，设备会保存在这里；加入白名单后可刷新状态并免密直连（可直连设备自动置顶）。</div>'
+ if (items.length && !c.connected && activeSubTab === 'home' && Date.now() - lastAutoProbeAt > 15000 && !probeInFlight) {
+  probeRecentDevices(false)
+ }
 }
 let shownCode=''
 function toggleSecret(){
@@ -115,6 +263,7 @@ function goView(key){
  document.body.dataset.view=key
  document.querySelector('main').scrollTop=0
  syncDesktop()
+ if(key==='home'&&!state.controller?.connected)probeRecentDevices(false)
  if(key==='files'){
   drawPath()
   if(state.controller?.connected&&!hasLoadedFiles&&!fileLoading)loadDir()
@@ -1713,12 +1862,23 @@ let wlModalCtx = { mode: 'bind', keyId: '' }
 let lastBindInvite = ''
 let quickTrustTimer = null
 let quickTrustLeft = 0
+let lastCtrlPermEventSeq = -1
+
+function getCtrlMissingPerms(si, targetOS){
+  const os = String(targetOS || si?.os || '').toLowerCase()
+  const isWinTarget = !os || os === 'windows'
+  const needWrite = !!si?.read_only || !!si?.permissions?.file_read_only || si?.permissions?.allow_files===false
+  const needDesktop = isWinTarget && (!si?.allow_desktop || !!si?.desktop_view_only)
+  const needExec = !!si?.files_only || !!si?.read_only
+  return { needWrite, needDesktop, needExec, any: needWrite || needDesktop || needExec }
+}
 
 function fmtPermBadges(p){
   if (!p) return ''
   const tags = []
-  if (p.require_confirm) tags.push('<span class="badge badge-warn">连接需确认</span>')
-  else tags.push('<span class="badge badge-ok">免确认直连</span>')
+  if(p.full_trust)tags.push('<strong style="color:#dc2626">完全信赖</strong>')
+ if (p.require_confirm) tags.push('<span class="badge badge-warn">连接需确认</span>')
+  else tags.push('<span class="badge badge-ok">申请免确认</span>')
   if (p.read_only) tags.push('<span class="badge badge-warn">只读</span>')
   else if (p.allow_files) tags.push('<span class="badge badge-info">文件读写</span>')
   if (p.allow_desktop) tags.push(p.desktop_view_only || p.read_only ? '<span class="badge badge-muted">桌面仅查看</span>' : '<span class="badge badge-ok">桌面操控</span>')
@@ -1747,9 +1907,9 @@ function renderWhitelistUI(){
       const pe = a.pending_elevation
       const req = pe.requested || {}
       const parts = []
-      if (!req.read_only && req.allow_files) parts.push('文件读写')
+      if (!req.read_only && !req.file_read_only && req.allow_files) parts.push('文件读写')
       if (req.allow_desktop) parts.push(req.desktop_view_only ? '查看桌面' : '远程桌面操控')
-      if (req.allow_exec) parts.push('执行系统命令')
+      if (req.allow_exec) parts.push('执行系统命令（解除设备目录限制）')
       const reason = pe.reason ? ` · 说明：${pe.reason}` : ''
       ui('elevateText').textContent = `${pe.client_name} 申请提权：[${parts.join(' + ') || '扩展权限'}]${reason} (${pe.requested_at})`
       eb.classList.remove('hidden')
@@ -1771,7 +1931,7 @@ function renderWhitelistUI(){
           <div class="device-icon">${glyph('shield')}</div>
           <div>
             <b>${esc(p.name || p.key_id)} ${active ? '<span class="badge badge-ok" style="margin-left:4px">当前在线</span>' : ''}</b>
-            <small>密钥 ${esc(p.key_id)}${p.last_seen_at ? ' · 最近连接 ' + esc(p.last_seen_at) : ''}</small>
+            <small>设备指纹 ${esc(p.key_id)}${p.last_seen_at ? ' · 最近连接 ' + esc(p.last_seen_at) : ''}</small>
             <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px">${fmtPermBadges(p.permissions)}</div>
           </div>
           <button class="btn btn-sm" onclick="openWhitelistModal('edit',${jq(p.key_id)})">改权限</button>
@@ -1781,38 +1941,30 @@ function renderWhitelistUI(){
     }
   }
 
-  // Controller saved trusted hosts (1-tap passwordless direct connect)
-  const thWrap = ui('trustedHostsWrap'), thList = ui('trustedHostsList')
-  if (thWrap && thList) {
-    const hosts = state.trusted_hosts || []
-    thWrap.classList.toggle('hidden', !hosts.length)
-    if (hosts.length) {
-      thList.innerHTML = hosts.map((h, i) => {
-        const online = c.connected && String(c.target?.device_id).replace(/\D/g, '') === String(h.device_id).replace(/\D/g, '')
-        const fmtID = String(h.device_id).replace(/^(\d{3})(\d{3})(\d{3})$/, '$1 $2 $3')
-        return `<div class="recent" style="grid-template-columns:auto 1fr auto auto">
-          <div class="device-icon">${glyph(h.os === 'android' ? 'phone' : 'devices')}</div>
-          <div>
-            <b>${esc(h.hostname || fmtID)}</b>
-            <small>${h.os ? esc(h.os) + ' · ' : ''}${esc(fmtID)} · 免密直连</small>
-          </div>
-          <button class="btn btn-sm ${online ? '' : 'btn-primary'}" onclick="${online ? "goView('desktop')" : 'connectTrustedHost(' + i + ')'}" ${c.connected && !online ? 'disabled' : ''}>${online ? '进入桌面' : '直连'}</button>
-          <button class="btn btn-sm" onclick="removeSavedTrustedHost(${i})">忘掉</button>
-        </div>`
-      }).join('')
+  // Controller live permission change / elevation revocation notification
+  const curPermSeq = Number(c.perm_event_seq || 0)
+  if (lastCtrlPermEventSeq < 0) {
+    lastCtrlPermEventSeq = curPermSeq
+  } else if (c.connected && curPermSeq > lastCtrlPermEventSeq) {
+    lastCtrlPermEventSeq = curPermSeq
+    if (c.perm_event_msg) {
+      toast(c.perm_event_msg, c.perm_event_knd === 'warn')
     }
   }
 
-  // Controller one-time elevation button
+  // Controller one-time elevation button (only show when at least one elevatable permission is missing)
   const elBtn = ui('btnCtrlElevate')
   if (elBtn) {
-    const si = c.sys_info || {}
-    const canElev = !!(c.connected && (si.read_only || !si.allow_desktop || si.desktop_view_only || si.files_only))
-    elBtn.classList.toggle('hidden', !canElev)
+    const miss = getCtrlMissingPerms(c.sys_info || {}, c.target?.os)
+    elBtn.classList.toggle('hidden', !(c.connected && miss.any))
   }
 }
 
 function syncWlPermToggles(){
+ const full=ui("wlFullTrust").checked
+ const fields=['AllowFiles', 'ReadOnly', 'RootDir', 'AllowExec', 'AllowDesktop', 'DesktopViewOnly']
+ for(const field of fields) ui("wl"+field).disabled=full
+ if(full)return
   const ro = ui('wlReadOnly')?.checked
   const ad = ui('wlAllowDesktop')?.checked
   const root = (ui('wlRootDir')?.value || '').trim()
@@ -1837,7 +1989,7 @@ function openQuickTrustModal(){
   }
   const peerLabel = (a.paired || '').replace(/\s*\([^)]*\)\s*$/, '') || '可信设备'
   const kid = a.paired_key_id || '-'
-  ui('qtPeerMeta').textContent = `当前连接：${a.paired || peerLabel} · 设备密钥 ${kid}`
+  ui('qtPeerMeta').textContent = `当前连接：${a.paired || peerLabel} · 设备指纹 ${kid}`
   ui('qtName').value = peerLabel
   if (quickTrustTimer) { clearInterval(quickTrustTimer); quickTrustTimer = null }
   quickTrustLeft = 5
@@ -1874,7 +2026,7 @@ async function submitQuickTrust(){
     const res = await api('/api/agent/whitelist/trust-current', { method: 'POST', json: { name, use_default: true } })
     closeQuickTrustModal()
     if (res.state) render(res.state)
-    toast('已将当前设备加入白名单并赋予默认权限，下次可免确认直连')
+    toast('已将当前设备加入白名单并赋予默认权限，下次连接仍需本机确认')
   } catch (e) {
     btn.disabled = false
     btn.textContent = '确认信任并赋予默认权限'
@@ -1886,7 +2038,7 @@ function openWhitelistModal(mode, keyId){
   wlModalCtx = { mode, keyId: keyId || '' }
   const a = state.agent || {}
   const title = ui('wlModalTitle'), sub = ui('wlModalSubmit')
-  let name = '', perms = { allow_files: true, read_only: false, allow_desktop: true, desktop_view_only: false, allow_exec: false, require_confirm: false, root_dir: '' }
+  let name='',perms={allow_files:true,read_only:true,allow_exec:false,allow_desktop:false,require_confirm:true,root_dir:''}
   if (mode === 'bind') {
     title.textContent = '生成一次性绑定码 · 预设权限'
     sub.textContent = '生成绑定码'
@@ -1900,10 +2052,13 @@ function openWhitelistModal(mode, keyId){
     const found = (a.trusted_peers || []).find(p => p.key_id === keyId)
     if (found) {
       name = found.name || ''
-      perms = Object.assign(perms, found.permissions || {})
+      perms = Object.assign(perms, {require_confirm:false}, found.permissions || {})
     }
   }
   ui('wlName').value = name
+  if(perms.full_trust)perms={full_trust:true,allow_files:true,read_only:true,require_confirm:!!perms.require_confirm}
+
+ ui('wlFullTrust').checked=!!perms.full_trust
   ui('wlSkipConfirm').checked = !perms.require_confirm
   ui('wlAllowFiles').checked = !!perms.allow_files
   ui('wlReadOnly').checked = !!perms.read_only
@@ -1922,7 +2077,8 @@ function closeWhitelistModal(){
 async function submitWhitelistModal(){
   const name = (ui('wlName').value || '').trim()
   const permissions = {
-    require_confirm: !ui('wlSkipConfirm').checked,
+    full_trust: !!ui('wlFullTrust').checked,
+  require_confirm: !ui('wlSkipConfirm').checked,
     allow_files: !!ui('wlAllowFiles').checked,
     read_only: !!ui('wlReadOnly').checked,
     allow_desktop: !!ui('wlAllowDesktop').checked,
@@ -1930,6 +2086,7 @@ async function submitWhitelistModal(){
     allow_exec: !!ui('wlAllowExec').checked,
     root_dir: (ui('wlRootDir').value || '').trim()
   }
+ if(permissions.full_trust && !await appConfirm({title:'确认完全信赖此设备？',message:'此设备将能访问全部可用目录、执行系统命令并操控支持的桌面，即使主机开启只读或设置了目录限制。',okText:'完全信赖'}))return
   try {
     if (wlModalCtx.mode === 'bind') {
       const offer = await api('/api/agent/whitelist/bind-offer', { method: 'POST', json: { name, permissions } })
@@ -1991,22 +2148,12 @@ async function revokeHostElevation(){
   } catch (e) { toast(e.message, true) }
 }
 
-async function connectTrustedHost(i){
-  const h = (state.trusted_hosts || [])[i]
-  if (!h) return
+async function removeSavedTrustedHost(deviceId, server, name){
+  if (!deviceId) return
+  if (!await appConfirm({ title: '移除免密直连记录', message: `从本机移除「${name || deviceId}」的免密直连记录？（不会修改对方白名单）`, okText: '移除' })) return
   try {
-    const res = await api('/api/ctrl/connect-trusted', { method: 'POST', json: { id: h.device_id, server: h.server, tls_pin: h.tls_pin || '' } })
-    toast('已通过白名单免密直连 ' + (res.target?.hostname || h.device_id))
-    if (res.sys_info?.allow_desktop) goView('desktop')
-    else goView('files')
-  } catch (e) { toast(e.message, true) }
-}
-
-async function removeSavedTrustedHost(i){
-  const h = (state.trusted_hosts || [])[i]
-  if (!h) return
-  try {
-    render(await api('/api/ctrl/trusted-hosts/remove', { method: 'POST', json: { device_id: h.device_id, server: h.server } }))
+    render(await api('/api/ctrl/trusted-hosts/remove', { method: 'POST', json: { device_id: deviceId, server: server || '' } }))
+    toast('已移除 ' + (name || deviceId))
   } catch (e) { toast(e.message, true) }
 }
 
@@ -2026,10 +2173,19 @@ async function pasteBindInvite(){
 }
 
 function openCtrlElevateModal(){
-  const si = state.controller?.sys_info || {}
-  ui('elUnlockWrite').checked = !!si.read_only
-  ui('elDesktopCtrl').checked = !si.allow_desktop || !!si.desktop_view_only
-  ui('elAllowExec').checked = false
+  const c = state.controller || {}
+  const si = c.sys_info || {}
+  const miss = getCtrlMissingPerms(si, c.target?.os)
+  if (!miss.any) {
+    toast('当前会话已拥有全部可用权限')
+    return
+  }
+  ui('elRowUnlockWrite').classList.toggle('hidden', !miss.needWrite)
+  ui('elRowDesktopCtrl').classList.toggle('hidden', !miss.needDesktop)
+  ui('elRowAllowExec').classList.toggle('hidden', !miss.needExec)
+  ui('elUnlockWrite').checked = miss.needWrite
+  ui('elDesktopCtrl').checked = miss.needDesktop
+  ui('elAllowExec').checked = miss.needExec && !miss.needWrite && !miss.needDesktop
   ui('elReason').value = ''
   ui('ctrlElevModal').classList.remove('hidden')
 }
@@ -2040,15 +2196,18 @@ function closeCtrlElevateModal(){
 
 async function submitCtrlElevation(){
   const btn = ui('btnSubmitElev')
-  const si = state.controller?.sys_info || {}
-  const permissions = {
-    allow_files: true,
-    read_only: !ui('elUnlockWrite').checked && !!si.read_only,
-    allow_desktop: !!ui('elDesktopCtrl').checked || !!si.allow_desktop,
-    desktop_view_only: !ui('elDesktopCtrl').checked && !!si.desktop_view_only,
-    allow_exec: !!ui('elAllowExec').checked
+  const c = state.controller || {}
+  const si = c.sys_info || {}
+  const miss = getCtrlMissingPerms(si, c.target?.os)
+  const reqWrite = miss.needWrite && !!ui('elUnlockWrite').checked
+  const reqDesktop = miss.needDesktop && !!ui('elDesktopCtrl').checked
+  const reqExec = miss.needExec && !!ui('elAllowExec').checked
+  if (!reqWrite && !reqDesktop && !reqExec) {
+    toast('请至少勾选一项要申请的权限', true)
+    return
   }
-  const reason = (ui('elReason').value || '').trim()
+  const permissions={allow_files:reqWrite,read_only:!reqWrite,allow_desktop:reqDesktop,allow_exec:reqExec}
+ const reason = (ui('elReason').value || '').trim()
   btn.disabled = true
   btn.textContent = '等待对方确认...'
   try {

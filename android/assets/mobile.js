@@ -95,15 +95,16 @@ function paintMobile(ready){
  applyAppearance()
  paintCode()
  const s=cur.settings||{}
- const read=cur.read_only??s.read_only
- const file=cur.files_only??(!s.allow_exec||!!s.root_dir)
- const scope=read?'只读访问':file?'仅文件管理':'完整控制'
+ const active=cur.paired&&cur.session_perms
+ const read=active?active.read_only||active.file_read_only:cur.read_only??s.read_only
+ const file=active?!active.allow_exec:cur.files_only??(!s.allow_exec||!!s.root_dir)
+ const scope=active?(active.full_trust?'完全信赖':cur.session_elevated?'临时提权':'当前权限'):read?'只读访问':file?'仅文件管理':'完整控制'
  mobile('kindCode').textContent=(s.has_static_code||s.static_code)?'固定验证码':'临时验证码'
  mobile('reveal').disabled=mobile('copyAll').disabled=!ready
  mobile('model').textContent=cur.model||'Android'
  mobile('mode').textContent=mobile('scopeTitle').textContent=scope
- mobile('scopeText').textContent=read?'可查看、下载文件，不能修改或删除':'可查看、上传、下载、修改和删除文件'
- mobile('execText').textContent=read||file?'无法执行命令':'可执行系统命令'
+ mobile('scopeText').textContent=cur.session_fs_error||(active&&!active.allow_files?'禁止文件访问':(read?'文件只读':'文件读写')+' · '+(active?active.root_dir||'不限目录':s.root_dir||'不限目录'))
+ mobile('execText').textContent=file?'无法执行命令':'可执行系统命令'
  mobile('requireLocal').setAttribute('aria-checked',String(cur.require_confirm??s.require_confirm??true))
  mobile('peerName').textContent=cur.paired?'已连接 '+cur.paired:'当前未连接电脑'
  mobile('dirName').textContent=s.default_dir||'/sdcard/Download'
@@ -111,15 +112,263 @@ function paintMobile(ready){
  const seconds=Math.ceil((cur.confirm_until-Date.now())/1000)
  const visible=!!(ready&&cur.pending_confirm&&seconds>0)
  mobile('confirmBox').classList.toggle('hidden',!visible)
- for(const el of document.querySelectorAll('header,main,nav'))el.inert=visible
  if(visible){
   mobile('confirmText').textContent=cur.pending_confirm
+  mobile('scopeTitle').textContent='本次授权范围'
+  mobile('scopeText').textContent='请核对上方的文件、命令与桌面权限'
+  mobile('execText').textContent='仅在确认请求方身份后允许连接'
   mobile('timer').textContent='剩余 '+seconds+' 秒'
   mobile('accept').disabled=!seconds
   revealed=''
   paintCode()
  }
+ const pe=cur.pending_elevation
+ const elevSec=pe?Math.ceil((pe.expires_at-Date.now())/1000):0
+ const elevVisible=!!(ready&&pe&&elevSec>0)
+ mobile('elevateBox')?.classList.toggle('hidden',!elevVisible)
+ if(elevVisible){
+  mobile('elevClientText').textContent=pe.client_name||'主控端'
+  mobile('elevTimer').textContent='剩余 '+elevSec+' 秒'
+  const req=pe.requested||{}
+  const parts=[]
+  if(!req.read_only&&!req.file_read_only&&req.allow_files)parts.push('文件读写')
+  if(req.allow_desktop)parts.push(req.desktop_view_only?'查看桌面':'远程桌面')
+  if(req.allow_exec)parts.push('执行系统命令（解除设备目录限制）')
+  mobile('elevPermsText').textContent=parts.join(' + ')||'扩展会话权限'
+  const hasReason=!!(pe.reason&&pe.reason.trim())
+  mobile('elevReasonRow')?.classList.toggle('hidden',!hasReason)
+  if(hasReason)mobile('elevReasonText').textContent=pe.reason
+  mobile('btnElevAccept').disabled=elevSec<=0
+ }
+ for(const el of document.querySelectorAll('header,main,nav'))el.inert=(visible||elevVisible)
+ renderHostWhitelistUI(ready)
  renderActive(ready?cur.active_transfers||[]:[])
+}
+
+// ---- Android Host Whitelist & One-Time Elevation ----
+let hostWlModalCtx={mode:'bind',keyId:''}
+let hostQtTimer=null
+let hostQtLeft=0
+let hostLastBindOfferID=''
+let hostLastCmdErrSeq=0
+let hostLastWlKey=''
+
+function hostFmtPermBadges(p){
+ if(!p)return ''
+ const tags=[]
+ if(p.full_trust)tags.push('<strong style="color:#dc2626">完全信赖</strong>')
+ if(p.require_confirm)tags.push('<span class="wl-badge warn">连接需确认</span>')
+ else tags.push('<span class="wl-badge ok">申请免确认</span>')
+ if(p.read_only)tags.push('<span class="wl-badge warn">只读</span>')
+ else if(p.allow_files)tags.push('<span class="wl-badge">文件读写</span>')
+ if(p.allow_exec&&!p.read_only&&!p.root_dir)tags.push('<span class="wl-badge err">命令执行</span>')
+ if(p.root_dir)tags.push('<span class="wl-badge">目录限制</span>')
+ return tags.join('')
+}
+
+function renderHostWhitelistUI(ready){
+ mobile('btnHostTrustCurrent')?.classList.toggle('hidden',!(ready&&cur.paired_can_trust))
+ mobile('btnHostRevokeElev')?.classList.toggle('hidden',!(ready&&cur.paired&&cur.session_elevated))
+ mobile('btnHostBindClear')?.classList.toggle('hidden',!(ready&&cur.active_bind_count>0))
+ const boBtn=mobile('btnHostBindOffer')
+ if(boBtn)boBtn.disabled=!ready
+
+ if(!cur.paired_can_trust&&mobile('hostQuickTrustModal')&&!mobile('hostQuickTrustModal').classList.contains('hidden')){
+  closeHostQuickTrustModal()
+ }
+
+ if(cur.last_cmd_error_seq&&cur.last_cmd_error_seq!==hostLastCmdErrSeq){
+  hostLastCmdErrSeq=cur.last_cmd_error_seq
+  if(cur.last_cmd_error)showAlert('err','操作失败',cur.last_cmd_error,3800)
+ }
+
+ const offer=cur.last_bind_offer
+ const offerBox=mobile('hostBindOfferBox')
+ if(offer&&offer.invite&&offer.expires_at>Date.now()){
+  offerBox?.classList.remove('hidden')
+  mobile('hostBindOfferCode').textContent=offer.invite
+  mobile('hostBindOfferMeta').textContent='有效期至 '+new Date(offer.expires_at).toLocaleTimeString()+' · 在电脑端点击「粘贴绑定码」即可免密绑定'
+  if(offer.bind_id&&offer.bind_id!==hostLastBindOfferID){
+   hostLastBindOfferID=offer.bind_id
+   try{AndroidBridge.copyText(offer.invite,'已生成并复制一次性绑定码（5 分钟有效）')}catch{}
+  }
+ }else{
+  offerBox?.classList.add('hidden')
+ }
+
+ const rows=mobile('hostWhitelistRows')
+ if(!rows)return
+ const peers=cur.trusted_peers||[]
+ const wlKey=JSON.stringify(peers)+'|'+(cur.paired||'')+'|'+(cur.paired_key_id||'')
+ if(wlKey===hostLastWlKey)return
+ hostLastWlKey=wlKey
+ if(!peers.length){
+  rows.innerHTML='<div class="tx-empty">暂无白名单设备。生成一次性绑定码，或在电脑连接后点「一键信任当前设备」。</div>'
+  return
+ }
+ rows.innerHTML=peers.map((p,i)=>{
+  const active=!!(cur.paired&&cur.paired_key_id&&cur.paired_key_id===p.key_id)
+  return `<div class="wl-peer-row">
+   <div class="grow">
+    <b>${esc(p.name||p.key_id)}${active?' <span class="wl-badge ok">在线</span>':''}</b>
+    <small>设备指纹 ${esc(p.key_id)}${p.last_seen_at?' · '+esc(p.last_seen_at):''}</small>
+    <div class="wl-badges">${hostFmtPermBadges(p.permissions)}</div>
+   </div>
+   <div style="display:flex;gap:6px;flex:none">
+    <button class="mini-act" onclick="openHostWlModal('edit',${i})">改权限</button>
+    <button class="mini-act danger" onclick="removeHostWlPeer(${i})">移除</button>
+   </div>
+  </div>`
+ }).join('')
+}
+
+function handleHostElevResp(allow){
+ const pe=cur.pending_elevation
+ const exp=pe?Number(pe.expires_at||0):0
+ try{AndroidBridge.respondElevation(!!allow,exp)}catch{}
+ mobile('elevateBox')?.classList.add('hidden')
+ showAlert(allow?'ok':'warn',allow?'已批准本次会话提权':'已拒绝本次提权申请','',2400)
+ setTimeout(()=>typeof poll==='function'&&poll(),250)
+}
+
+function revokeHostElevation(){
+ try{AndroidBridge.revokeElevation()}catch{}
+ showAlert('ok','已收回本次会话临时提权','',2200)
+ setTimeout(()=>typeof poll==='function'&&poll(),250)
+}
+
+function openHostQuickTrustModal(){
+ if(!cur.paired_can_trust){
+  showAlert('warn','当前没有可加入白名单的已连接设备','',2500)
+  return
+ }
+ const peerLabel=(cur.paired||'').replace(/\s*\([^)]*\)\s*$/,'')||'可信设备'
+ mobile('hqtPeerMeta').textContent='当前连接：'+(cur.paired||peerLabel)+' · 设备指纹 '+(cur.paired_key_id||'-')
+ mobile('hqtName').value=peerLabel
+ if(hostQtTimer){clearInterval(hostQtTimer);hostQtTimer=null}
+ hostQtLeft=5
+ const btn=mobile('btnHostQtSubmit')
+ btn.disabled=true
+ btn.textContent='确认信任 ('+hostQtLeft+'s)'
+ mobile('hostQuickTrustModal').classList.remove('hidden')
+ hostQtTimer=setInterval(()=>{
+  hostQtLeft-=1
+  if(hostQtLeft<=0){
+   clearInterval(hostQtTimer);hostQtTimer=null
+   btn.disabled=false
+   btn.textContent='确认信任并赋予默认权限'
+  }else{
+   btn.textContent='确认信任 ('+hostQtLeft+'s)'
+  }
+ },1000)
+}
+
+function closeHostQuickTrustModal(){
+ if(hostQtTimer){clearInterval(hostQtTimer);hostQtTimer=null}
+ hostQtLeft=0
+ mobile('hostQuickTrustModal')?.classList.add('hidden')
+}
+
+function submitHostQuickTrust(){
+ if(hostQtLeft>0)return
+ const name=(mobile('hqtName')?.value||'').trim()
+ try{AndroidBridge.trustCurrentPeer(name)}catch{}
+ closeHostQuickTrustModal()
+ showAlert('ok','已提交信任请求','下次免验证码，仍需本机确认',2800)
+ setTimeout(()=>typeof poll==='function'&&poll(),350)
+}
+
+function syncHostWlToggles(){
+ const full=mobile("hwlFullTrust").checked
+ const fields=['AllowFiles', 'ReadOnly', 'RootDir', 'AllowExec']
+ for(const field of fields) mobile("hwl"+field).disabled=full
+ if(full)return
+ const ro=mobile('hwlReadOnly')?.checked
+ const root=(mobile('hwlRootDir')?.value||'').trim()
+ const ae=mobile('hwlAllowExec')
+ if(ae){
+  ae.disabled=!!ro||!!root
+  if(ae.disabled)ae.checked=false
+ }
+}
+
+function openHostWlModal(mode,idx){
+ hostWlModalCtx={mode,keyId:''}
+ let name='',perms={allow_files:true,read_only:true,allow_exec:false,allow_desktop:false,require_confirm:true,root_dir:''}
+ if(mode==='bind'){
+  mobile('hostWlModalTitle').textContent='生成一次性绑定码 · 预设权限'
+  mobile('btnHostWlSubmit').textContent='生成绑定码'
+ }else{
+  const p=(cur.trusted_peers||[])[idx]
+  if(!p)return
+  hostWlModalCtx.keyId=p.key_id
+  name=p.name||''
+  perms=Object.assign(perms,{require_confirm:false},p.permissions||{})
+  mobile('hostWlModalTitle').textContent='修改白名单设备权限'
+  mobile('btnHostWlSubmit').textContent='保存权限'
+ }
+ mobile('hwlName').value=name
+ if(perms.full_trust)perms={full_trust:true,allow_files:true,read_only:true,require_confirm:!!perms.require_confirm}
+
+ mobile('hwlFullTrust').checked=!!perms.full_trust
+ mobile('hwlSkipConfirm').checked=!perms.require_confirm
+ mobile('hwlAllowFiles').checked=!!perms.allow_files
+ mobile('hwlReadOnly').checked=!!perms.read_only
+ mobile('hwlAllowExec').checked=!!perms.allow_exec
+ mobile('hwlRootDir').value=perms.root_dir||''
+ syncHostWlToggles()
+ mobile('hostWlPermModal').classList.remove('hidden')
+}
+
+function closeHostWlModal(){
+ mobile('hostWlPermModal')?.classList.add('hidden')
+}
+
+async function submitHostWlModal(){
+ const name=(mobile('hwlName')?.value||'').trim()
+ const permissions={
+  full_trust: !!mobile('hwlFullTrust').checked,
+  require_confirm:!mobile('hwlSkipConfirm').checked,
+  allow_files:!!mobile('hwlAllowFiles').checked,
+  read_only:!!mobile('hwlReadOnly').checked,
+  allow_desktop:false,
+  allow_exec:!!mobile('hwlAllowExec').checked,
+  root_dir:(mobile('hwlRootDir')?.value||'').trim()
+ }
+ if(permissions.full_trust && !await appConfirm('确认完全信赖此设备？','此设备将能访问全部可用目录、执行系统命令并操控支持的桌面，即使主机开启只读或设置了目录限制。'))return
+ if(hostWlModalCtx.mode==='bind'){
+  try{AndroidBridge.createBindOffer(JSON.stringify({name,permissions}))}catch{}
+  closeHostWlModal()
+  showAlert('ok','正在生成一次性绑定码...','',1800)
+ }else{
+  try{AndroidBridge.updateWhitelistPeer(JSON.stringify({key_id:hostWlModalCtx.keyId,name,permissions}))}catch{}
+  closeHostWlModal()
+  showAlert('ok','已提交白名单修改','',2200)
+ }
+ setTimeout(()=>typeof poll==='function'&&poll(),350)
+}
+
+function copyHostBindOffer(){
+ const invite=cur.last_bind_offer?.invite
+ if(invite)try{AndroidBridge.copyText(invite,'已复制一次性绑定码')}catch{}
+}
+
+function clearHostBindOffers(){
+ try{AndroidBridge.clearBindOffers()}catch{}
+ hostLastBindOfferID=''
+ mobile('hostBindOfferBox')?.classList.add('hidden')
+ showAlert('ok','已作废所有未使用绑定码','',2000)
+ setTimeout(()=>typeof poll==='function'&&poll(),300)
+}
+
+async function removeHostWlPeer(idx){
+ const p=(cur.trusted_peers||[])[idx]
+ if(!p)return
+ const label=p.name||p.key_id
+ if(!await appConfirm('移除白名单设备？','移除「'+label+'」后将无法免密直连（若正在连接将立即断开）。'))return
+ try{AndroidBridge.removeWhitelistPeer(p.key_id)}catch{}
+ showAlert('ok','已提交移除请求',label,2200)
+ setTimeout(()=>typeof poll==='function'&&poll(),350)
 }
 function chooseFilter(el,dir){
  direction=dir
@@ -351,29 +600,28 @@ function rmSaveTrustedHost(h){
  const id=String(h.device_id).replace(/\D/g,'')
  if(id.length<6)return
  const srv=String(h.server||'').trim()
- const list=rmLoadTrustedHosts().filter(x=>!(x.device_id===id&&(!srv||x.server===srv)))
- list.unshift({device_id:id,hostname:String(h.hostname||id),os:String(h.os||''),server:srv,tls_pin:String(h.tls_pin||'')})
+ const hosts=rmLoadTrustedHosts()
+ const existing=hosts.find(x=>x.device_id===id&&x.server===srv)
+ // A probe has no installation ID. Keep the one learned during the last connection.
+ const instance=String(h.instance_id||existing?.instance_id||'')
+ const stale=new Set(hosts.filter(x=>instance&&srv&&x.server===srv&&x.instance_id===instance&&x.device_id!==id).map(x=>x.device_id))
+ const list=hosts.filter(x=>!(x.server===srv&&(x.device_id===id||stale.has(x.device_id))))
+ if(stale.size){
+  const recent=rmLoadRecent().filter(r=>!stale.has(r.id)||(r.server&&r.server!==srv))
+  localStorage.setItem(RM_RECENT_KEY,JSON.stringify(recent))
+  for(const old of stale)delete rmProbeMap[old]
+ }
+ list.unshift({device_id:id,instance_id:instance,hostname:String(h.hostname||id),os:String(h.os||''),server:srv,tls_pin:String(h.tls_pin||'')})
  try{localStorage.setItem(RM_TRUSTED_KEY,JSON.stringify(list.slice(0,12)))}catch{}
- rmRenderTrustedHosts()
+ rmRenderRecent()
 }
 function rmRemoveTrustedHost(i){
  const list=rmLoadTrustedHosts()
  list.splice(i,1)
  try{localStorage.setItem(RM_TRUSTED_KEY,JSON.stringify(list))}catch{}
- rmRenderTrustedHosts()
+ rmRenderRecent()
 }
-function rmRenderTrustedHosts(){
- const wrap=mobile('rmTrustedHostsWrap'),listEl=mobile('rmTrustedHostsList')
- if(!wrap||!listEl)return
- const list=rmLoadTrustedHosts()
- wrap.classList.toggle('hidden',!list.length)
- if(!list.length)return
- listEl.innerHTML=list.map((h,i)=>{
-  const fmtID=h.device_id.length===9?h.device_id.replace(/(\d{3})(\d{3})(\d{3})/,'$1 $2 $3'):h.device_id
-  const ic=h.os==='android'?'phone':'devices'
-  return `<div class="line rm-recent-row"><div class="rm-recent-ic">${glyph(ic)}</div><div class="grow" onclick="rmConnectTrusted(${i})"><b>${esc(h.hostname||fmtID)}</b><small>${h.os?esc(h.os)+' · ':''}${esc(fmtID)} · 免密</small></div><div class="rm-file-acts"><button class="mini-act primary" onclick="rmConnectTrusted(${i})">直连</button><button class="mini-act" onclick="rmRemoveTrustedHost(${i})">移除</button></div></div>`
- }).join('')
-}
+function rmRenderTrustedHosts(){ rmRenderRecent() }
 
 function rmPasteInto(kind){
  try{
@@ -417,7 +665,7 @@ function rmSaveRecent(item){
  const cleanID=String(item.id).replace(/\D/g,'')
  if(cleanID.length<6)return
  const list=rmLoadRecent().filter(r=>r.id!==cleanID)
- list.unshift({id:cleanID,name:String(item.name||cleanID),os:String(item.os||'')})
+ list.unshift({id:cleanID,server:item.server||"",name:String(item.name||cleanID),os:String(item.os||'')})
  try{localStorage.setItem(RM_RECENT_KEY,JSON.stringify(list.slice(0,8)))}catch{}
  rmRenderRecent()
 }
@@ -426,23 +674,139 @@ function rmClearRecent(){
  rmRenderRecent()
  showAlert('ok','已清除最近连接记录','',1800)
 }
-function rmUseRecent(i){
- const r=rmLoadRecent()[i]
- if(!r)return
- rmDistributeFrom(0,r.id)
+let rmProbeMap={}
+let rmProbing=false
+let rmUnifiedCache=[]
+
+function rmMergedDevices(){
+ const byID=new Map()
+ for(const h of rmLoadTrustedHosts()){
+  const id=String(h.device_id||'').replace(/\D/g,'')
+  if(id.length!==9)continue
+  byID.set(id,{id,name:h.hostname||id,os:h.os||'',server:h.server||'',tls_pin:h.tls_pin||'',trusted:true})
+ }
+ for(const r of rmLoadRecent()){
+  const id=String(r.id||'').replace(/\D/g,'')
+  if(id.length!==9)continue
+  const old=byID.get(id)
+  if(old){
+   if(!old.name||old.name===id)old.name=r.name||id
+   if(!old.os&&r.os)old.os=r.os
+  }else{
+   byID.set(id,{id,name:r.name||id,os:r.os||'',server:'',tls_pin:'',trusted:false})
+  }
+ }
+ return [...byID.values()]
+}
+
+async function rmProbeDevices(manual){
+ if(rmProbing)return
+ const items=rmMergedDevices()
+ if(!items.length){
+  if(manual)showAlert('warn','暂无设备记录可刷新','',1800)
+  return
+ }
+ rmProbing=true
+ const btn=mobile('rmBtnProbe')
+ if(btn){btn.disabled=true;btn.textContent='刷新中...'}
+ try{
+  const server=(mobile('rmServer')?.value||'').trim()
+  const res=await rmAPI('/api/probe-devices',{method:'POST',json:{server,device_ids:items.map(d=>d.id)}})
+  let idle=0,busy=0
+  for(const st of (res.statuses||[])){
+   rmProbeMap[st.device_id]=st
+   if(st.trusted){
+    rmSaveTrustedHost({device_id:st.device_id,hostname:st.hostname||st.device_id,os:st.os||'',server:res.server||server,tls_pin:res.tls_pin||''})
+    if(st.online){
+     if(st.busy)busy++
+     else idle++
+    }
+   }
+  }
+  rmRenderRecent()
+  if(manual)showAlert('ok','设备状态已刷新',idle+' 台可直连'+(busy?'，'+busy+' 台已被控':''),2200)
+ }catch(e){
+  if(manual)showAlert('err','刷新状态失败',e.message,3200)
+ }finally{
+  rmProbing=false
+  if(btn){btn.disabled=false;btn.textContent='刷新状态'}
+ }
+}
+
+async function rmForgetDevice(i){
+ const d=rmUnifiedCache[i]
+ if(!d||!await appConfirm('移除本机连接记录？',d.name+' ('+d.id+') 将从本机的直连和最近记录中移除，不会修改对方的白名单。'))return
+ const keep=h=>h.device_id!==d.id||h.server!==d.server
+ localStorage.setItem(RM_TRUSTED_KEY,JSON.stringify(rmLoadTrustedHosts().filter(keep)))
+ localStorage.setItem(RM_RECENT_KEY,JSON.stringify(rmLoadRecent().filter(r=>r.id!==d.id||(d.server&&r.server&&r.server!==d.server))))
+ delete rmProbeMap[d.id]
+ rmRenderRecent()
+}
+
+function rmUseRecentIdx(i){
+ const d=rmUnifiedCache[i]
+ if(!d)return
+ rmDistributeFrom(0,d.id)
  rmClearPairCode()
  mobile('rmCodeSeg0')?.focus()
 }
+
+async function rmConnectDirectIdx(i){
+ const d=rmUnifiedCache[i]
+ if(!d)return
+ const errEl=mobile('rmPairErr')
+ errEl?.classList.add('hidden')
+ showAlert('ok','正在免密直连...',d.name||d.id,1800)
+ try{
+  const srv=d.server||(mobile('rmServer')?.value||'').trim()
+  const res=await rmAPI('/api/connect-trusted',{method:'POST',json:{id:d.id,server:srv,tls_pin:d.tls_pin||''}})
+  rmApplyConnectedSession(res,d.id,true)
+  showAlert('ok','白名单免密直连成功',res.target?.hostname||d.name,2200)
+ }catch(e){
+  if(errEl){errEl.textContent=e.message;errEl.classList.remove('hidden')}
+  showAlert('err','免密直连失败',e.message,4000)
+  rmProbeDevices(false)
+ }
+}
+
 function rmRenderRecent(){
  const wrap=mobile('rmRecentWrap'),listEl=mobile('rmRecentList')
  if(!wrap||!listEl)return
- const list=rmLoadRecent()
+ const list=rmMergedDevices()
+ const rankOf=d=>{
+  const p=rmProbeMap[d.id]
+  if(p&&p.trusted&&p.online&&!p.busy)return 0
+  if(p&&p.trusted&&p.online&&p.busy)return 1
+  if(d.trusted||p?.trusted)return 2
+  return 3
+ }
+ list.sort((a,b)=>rankOf(a)-rankOf(b))
+ rmUnifiedCache=list
  wrap.classList.toggle('hidden',!list.length)
  if(!list.length)return
- listEl.innerHTML=list.map((r,i)=>{
-  const fmtID=r.id.length===9?r.id.replace(/(\d{3})(\d{3})(\d{3})/,'$1 $2 $3'):r.id
-  const ic=r.os==='android'?'phone':'devices'
-  return `<div class="line rm-recent-row" onclick="rmUseRecent(${i})"><div class="rm-recent-ic">${glyph(ic)}</div><div class="grow"><b>${esc(r.name||fmtID)}</b><small>${r.os?esc(r.os)+' · ':''}${esc(fmtID)}</small></div><button class="mini-act primary" onclick="event.stopPropagation();rmUseRecent(${i})">填入</button></div>`
+ listEl.innerHTML=list.map((d,i)=>{
+  const p=rmProbeMap[d.id]
+  const isTrusted=!!(d.trusted||p?.trusted)
+  const os=p?.os||d.os||''
+  const name=p?.hostname||d.name||d.id
+  const fmtID=d.id.length===9?d.id.replace(/(\d{3})(\d{3})(\d{3})/,'$1 $2 $3'):d.id
+  const ic=(os==='android'||os==='linux')?'phone':'devices'
+  let badge='', btnHtml=''
+  if(p&&p.trusted&&p.online&&p.busy){
+   badge='<span class="wl-badge warn">已被控</span>'
+   btnHtml='<button class="mini-act" disabled>已被控</button>'
+  }else if(p&&p.trusted&&p.online){
+   badge='<span class="wl-badge ok">在线 · 可直连</span>'
+   btnHtml=`<button class="mini-act primary" onclick="event.stopPropagation();rmConnectDirectIdx(${i})">直连</button>`
+  }else if(isTrusted){
+   badge=p?'<span class="wl-badge">离线 · 白名单</span>':'<span class="wl-badge ok">白名单</span>'
+   btnHtml=`<button class="mini-act primary" onclick="event.stopPropagation();rmConnectDirectIdx(${i})">直连</button>`
+  }else{
+   badge='<span class="wl-badge">需验证码</span>'
+   btnHtml=`<button class="mini-act" onclick="event.stopPropagation();rmUseRecentIdx(${i})">填入</button>`
+  }
+  const rowClick=(isTrusted&&!(p&&p.online&&p.busy))?`rmConnectDirectIdx(${i})`:(!isTrusted?`rmUseRecentIdx(${i})`:'')
+  return `<div class="line rm-recent-row" ${rowClick?`onclick="${rowClick}"`:''}><div class="rm-recent-ic">${glyph(ic)}</div><div class="grow"><b>${esc(name)}</b><small>${os?esc(os)+' · ':''}${esc(fmtID)}</small><div class="wl-badges">${badge}</div></div>${btnHtml}<button class="mini-act" onclick="event.stopPropagation();rmForgetDevice(${i})">移除</button></div>`
  }).join('')
 }
 
@@ -477,18 +841,18 @@ async function rmAPI(path,opts={}){
 function rmApplyConnectedSession(res,fallbackID,saveTrusted){
  rmConnected=true
  const t=res.target||{},info=res.sys_info||{}
- rmAllowDesktop=info.allow_desktop!==false
+ rmAllowDesktop=!!info.allow_desktop
  rmDesktopViewOnly=!!info.desktop_view_only
  rmTargetOS=String(t.os||info.os||'').toLowerCase()
- rmReadOnly=!!info.read_only
+ rmReadOnly=!!info.read_only||!!info.permissions?.file_read_only||info.permissions?.allow_files===false
  rmFilesOnly=info.files_only!==false
  rmElevated=!!info.elevated
  rmTrustedSession=!!info.trusted||saveTrusted
  const hostID=t.device_id||info.host_device_id||fallbackID||''
  const peerLabel=t.hostname||hostID||'目标设备'
- rmCurrentHostMeta={device_id:hostID,hostname:peerLabel,os:t.os||info.os||'',server:res.server||'',tls_pin:res.tls_pin||''}
+ rmCurrentHostMeta={device_id:hostID,instance_id:info.host_instance_id||"",hostname:peerLabel,os:t.os||info.os||'',server:res.server||'',tls_pin:res.tls_pin||''}
  rmUploadedPaths.clear()
- rmSaveRecent({id:hostID,name:peerLabel,os:t.os||''})
+ rmSaveRecent({id:hostID,server:rmCurrentHostMeta.server,name:peerLabel,os:t.os||''})
  if(rmTrustedSession&&hostID)rmSaveTrustedHost(rmCurrentHostMeta)
  mobile('rmPairSection').classList.add('hidden')
  mobile('rmConnected').classList.remove('hidden')
@@ -500,6 +864,14 @@ function rmApplyConnectedSession(res,fallbackID,saveTrusted){
  if(rmAllowDesktop)rmEnterDesktop()
 }
 
+function rmGetMissingPerms(){
+ const isWinTarget=!rmTargetOS||rmTargetOS==='windows'
+ const needWrite=!!rmReadOnly
+ const needDesktop=isWinTarget&&(!rmAllowDesktop||!!rmDesktopViewOnly)
+ const needExec=!!rmFilesOnly
+ return {needWrite,needDesktop,needExec,any:needWrite||needDesktop||needExec}
+}
+
 function rmSyncSessionPermUI(){
  const tags=[]
  if(rmTrustedSession)tags.push('白名单')
@@ -507,10 +879,11 @@ function rmSyncSessionPermUI(){
  if(rmReadOnly)tags.push('只读')
  else tags.push('文件读写')
  if(rmAllowDesktop)tags.push(rmDesktopViewOnly?'桌面仅查看':'桌面操控')
- if(!rmFilesOnly&&!rmReadOnly)tags.push('含命令')
+ if(!rmFilesOnly)tags.push('含命令')
  mobile('rmPeerMeta').textContent=`${rmTargetOS||'PC'} · ${tags.join(' / ')}`
  mobile('rmEnterDesktopBtn')?.classList.toggle('hidden',!rmAllowDesktop)
- const canElev=rmConnected&&(rmReadOnly||!rmAllowDesktop||rmDesktopViewOnly||rmFilesOnly)
+ const miss=rmGetMissingPerms()
+ const canElev=rmConnected&&miss.any
  mobile('rmElevateBtn')?.classList.toggle('hidden',!canElev)
  mobile('rmDrawerElevBtn')?.classList.toggle('hidden',!canElev)
 }
@@ -577,9 +950,17 @@ async function rmConnectBind(inviteRaw){
 
 function rmOpenElevModal(){
  if(!rmConnected)return
- mobile('rmElUnlockWrite').checked=!!rmReadOnly
- mobile('rmElDesktopCtrl').checked=!rmAllowDesktop||!!rmDesktopViewOnly
- mobile('rmElAllowExec').checked=false
+ const miss=rmGetMissingPerms()
+ if(!miss.any){
+  showAlert('ok','当前会话已拥有全部可用权限','',2200)
+  return
+ }
+ mobile('rmElRowUnlockWrite')?.classList.toggle('hidden',!miss.needWrite)
+ mobile('rmElRowDesktopCtrl')?.classList.toggle('hidden',!miss.needDesktop)
+ mobile('rmElRowAllowExec')?.classList.toggle('hidden',!miss.needExec)
+ mobile('rmElUnlockWrite').checked=miss.needWrite
+ mobile('rmElDesktopCtrl').checked=miss.needDesktop
+ mobile('rmElAllowExec').checked=miss.needExec&&!miss.needWrite&&!miss.needDesktop
  mobile('rmElReason').value=''
  mobile('rmElevModal').classList.remove('hidden')
 }
@@ -588,24 +969,27 @@ function rmCloseElevModal(){
 }
 async function rmSubmitElevation(){
  const btn=mobile('rmBtnElevSubmit')
- const permissions={
-  allow_files:true,
-  read_only:!mobile('rmElUnlockWrite').checked&&!!rmReadOnly,
-  allow_desktop:!!mobile('rmElDesktopCtrl').checked||!!rmAllowDesktop,
-  desktop_view_only:!mobile('rmElDesktopCtrl').checked&&!!rmDesktopViewOnly,
-  allow_exec:!!mobile('rmElAllowExec').checked
+ const miss=rmGetMissingPerms()
+ const reqWrite=miss.needWrite&&!!mobile('rmElUnlockWrite').checked
+ const reqDesktop=miss.needDesktop&&!!mobile('rmElDesktopCtrl').checked
+ const reqExec=miss.needExec&&!!mobile('rmElAllowExec').checked
+ if(!reqWrite&&!reqDesktop&&!reqExec){
+  showAlert('warn','请至少勾选一项要申请的权限','',2200)
+  return
  }
+ const permissions={allow_files:reqWrite,read_only:!reqWrite,allow_desktop:reqDesktop,allow_exec:reqExec}
  const reason=(mobile('rmElReason').value||'').trim()
  btn.disabled=true
- btn.textContent='等待电脑端确认...'
+ btn.textContent='等待对方确认...'
  try{
   const res=await rmAPI('/api/elevate',{method:'POST',json:{permissions,reason}})
   rmCloseElevModal()
   if(res.sys_info){
    const info=res.sys_info
-   rmAllowDesktop=info.allow_desktop!==false
+   rmAllowDesktop=!!info.allow_desktop
    rmDesktopViewOnly=!!info.desktop_view_only
-   rmReadOnly=!!info.read_only
+   if(rmDesktopViewOnly&&rmControlMode)rmSyncControlUI()
+   rmReadOnly=!!info.read_only||!!info.permissions?.file_read_only||info.permissions?.allow_files===false
    rmFilesOnly=info.files_only!==false
    rmElevated=!!info.elevated
    rmSyncSessionPermUI()
@@ -633,16 +1017,20 @@ async function rmDisconnect(){
  mobile('rmConnected').classList.add('hidden')
  mobile('rmPairSection').classList.remove('hidden')
  rmRenderRecent()
+ rmProbeDevices(false)
  showAlert('ok','已断开远程连接','',2000)
 }
 
 function rmEnterDesktop(){
  if(!rmConnected)return
  rmDesktopOpen=true
+ rmNativeHeight=0
+ if(rmDesktopViewOnly)rmControlMode=false
  rmDrawerOpen=false
  if(rmStreamCfg.audio_enabled)rmAudioUnlock()
  mobile('rmDrawerBackdrop').classList.add('hidden')
  mobile('rmStage').classList.remove('hidden')
+ rmLayoutDesktop()
  rmSyncImmersive()
  rmSyncStreamUI()
  rmSyncControlUI()
@@ -690,6 +1078,7 @@ function rmToggleOrientation(){
 }
 
 function rmOpenDrawer(){
+ rmCloseKeyboard()
  if(!rmDesktopOpen)return
  rmDrawerOpen=true
  rmDrawerOpenedAt=performance.now()
@@ -712,6 +1101,7 @@ function rmOnDrawerBackdropClick(e){
 }
 
 window.handleMobileRemoteBack=()=>{
+ if(mobile('rmStage').classList.contains('typing')){rmCloseKeyboard();return}
  if(rmDrawerOpen){rmCloseDrawer();return}
  if(rmDesktopOpen){rmExitDesktop();return}
 }
@@ -719,8 +1109,8 @@ window.exitMobileRemoteFullscreen=()=>{if(rmDesktopOpen)rmExitDesktop()}
 
 function rmOnEnterTab(){
  rmSyncRelaySummary()
- rmRenderTrustedHosts()
  rmRenderRecent()
+ if(!rmConnected)rmProbeDevices(false)
  if(rmConnected&&!rmStatusTimer)rmStartStatusPoll()
  if(rmConnected&&!rmDesktopOpen&&!rmEntries.length)rmLoadDir(rmCurDir)
 }
@@ -745,6 +1135,7 @@ function rmShowOverlay(title,desc){
 function rmHideOverlay(){mobile('rmOverlay').classList.add('hidden')}
 
 function rmSend(obj){
+ if(rmDesktopViewOnly&&(obj.type==='key'||obj.type==='mouse'))return false
  if(!rmWS||rmWS.readyState!==WebSocket.OPEN)return false
  try{rmWS.send(JSON.stringify(obj));return true}catch{return false}
 }
@@ -959,8 +1350,48 @@ function rmShowTapRing(clientX,clientY,isRight){
  rmTapRingTimer=setTimeout(()=>{el.classList.remove('show');el.classList.add('hidden')},240)
 }
 
+function rmFitSize(width,height,remoteWidth,remoteHeight){
+ if(Math.min(width,height,remoteWidth,remoteHeight)<=0)return null
+ const scale=Math.min(width/remoteWidth,height/remoteHeight)
+ return {width:remoteWidth*scale,height:remoteHeight*scale}
+}
+
+let rmNativeHeight=0,rmKeyboardPortrait=false
+function rmNeedsPortrait(width,height){
+ return width>height && height<Math.min(215,width*0.32)
+}
+function rmLayoutDesktop(){
+ if(!rmDesktopOpen)return
+ const stage=mobile('rmStage'),vp=mobile('rmViewport'),cv=mobile('rmCanvas'),wrap=mobile('rmCanvasWrap')
+ const visual=window.visualViewport
+ const height=Math.min(window.innerHeight,visual?.height||Infinity,rmNativeHeight||Infinity)
+ if(stage.classList.contains('typing')&&!rmKeyboardPortrait&&rmNeedsPortrait(window.innerWidth,height)){
+  rmKeyboardPortrait=true
+  AndroidBridge.fitKeyboardPortrait?.()
+ }
+ stage.style.height=height+'px'
+ stage.style.top=(visual?.offsetTop||0)+'px'
+ const fit=rmFitSize(vp.clientWidth,vp.clientHeight,cv.width,cv.height)
+ if(!fit)return
+ wrap.style.width=fit.width+'px'
+ wrap.style.height=fit.height+'px'
+ rmUpdateTransform()
+}
+window.rmNativeViewport=pixels=>{
+ rmNativeHeight=pixels/(window.devicePixelRatio||1)
+ rmLayoutDesktop()
+}
+window.visualViewport?.addEventListener('resize',rmLayoutDesktop)
+window.visualViewport?.addEventListener('scroll',rmLayoutDesktop)
+window.addEventListener('resize',rmLayoutDesktop)
 function rmUpdateTransform(){
  const wrap=mobile('rmCanvasWrap'),btn=mobile('rmZoomResetBtn')
+ const vp=mobile('rmViewport')
+ if(wrap&&vp){
+  const bound=(offset,size,view)=>Math.sign(offset)*Math.min(Math.abs(offset),Math.max(0,(size*rmZoom-view)/2))
+  rmPanX=bound(rmPanX,wrap.offsetWidth,vp.clientWidth)
+  rmPanY=bound(rmPanY,wrap.offsetHeight,vp.clientHeight)
+ }
  if(wrap)wrap.style.transform=`translate3d(${rmPanX}px,${rmPanY}px,0) scale(${rmZoom})`
  if(btn){
   const zoomed=rmZoom>1.05||Math.abs(rmPanX)>8||Math.abs(rmPanY)>8
@@ -1010,6 +1441,7 @@ function rmDrainQueue(){
  const ready=()=>{
   if(next.token!==rmStreamToken||!rmWS||rmWS.readyState!==WebSocket.OPEN)return
   rmStreamLive=true
+  if(!rmCurInit)rmLayoutDesktop()
   if(!rmCurInit&&cv.width&&cv.height){rmCurX=Math.round(cv.width/2);rmCurY=Math.round(cv.height/2);rmCurInit=true}
   rmHideOverlay()
   rmSetStatus('ok',rmControlMode?'操控中':'仅查看')
@@ -1040,7 +1472,7 @@ function rmDrainQueue(){
  rmDecodeBlob(blob).then(b=>{
   if(next.token!==rmStreamToken){if(b.close)b.close();done();return}
   const w=b.width||b.naturalWidth,h=b.height||b.naturalHeight
-  if(w&&h&&(cv.width!==w||cv.height!==h)){cv.width=w;cv.height=h;rmCurX=Math.min(rmCurX,w-1);rmCurY=Math.min(rmCurY,h-1)}
+  if(w&&h&&(cv.width!==w||cv.height!==h)){cv.width=w;cv.height=h;rmLayoutDesktop();rmCurX=Math.min(rmCurX,w-1);rmCurY=Math.min(rmCurY,h-1)}
   ctx.drawImage(b,0,0)
   if(b.close)b.close()
   ready();done()
@@ -1124,6 +1556,7 @@ function rmStartStream(){
 }
 
 function rmStopStream(){
+ rmCloseKeyboard(true)
  rmReleaseDragLock()
  rmReleaseHardwareInputs()
  rmAudioStop()
@@ -1148,6 +1581,9 @@ function rmRetryStream(){
 function rmRefresh(){rmRetryStream();rmCloseDrawer()}
 
 function rmSyncControlUI(){
+ if(rmDesktopViewOnly&&rmControlMode){rmControlMode=false;rmReleaseDragLock();rmReleaseHardwareInputs()}
+ mobile('rmKeyboardBtn').disabled=!rmControlMode
+ if(!rmControlMode)rmCloseKeyboard(true)
  const tm=mobile('rmTouchModeBtn')
  if(tm){
   tm.classList.toggle('active',rmTouchMode==='trackpad')
@@ -1180,6 +1616,7 @@ function rmToggleTouchMode(){
 }
 
 function rmToggleControl(){
+ if(rmDesktopViewOnly)return
  rmControlMode=!rmControlMode
  if(!rmControlMode){rmReleaseDragLock();rmReleaseHardwareInputs()}
  rmSyncControlUI()
@@ -1221,11 +1658,38 @@ function rmSendShortcut(combo){
 }
 
 function rmOpenKeyboard(){
- if(!rmControlMode||!rmStreamLive)return
+ if(!rmControlMode||rmDesktopViewOnly||!rmStreamLive)return
  rmCloseDrawer()
+ rmReleaseDragLock()
+ rmReleaseHardwareInputs()
+ mobile('rmKeyDock').classList.remove('hidden')
+ mobile('rmStage').classList.add('typing')
+ rmResetZoom()
+ rmLayoutDesktop()
+ mobile('rmKeyInput').focus({preventScroll:true})
+}
+
+function rmCloseKeyboard(discard=false){
  const inp=mobile('rmKeyInput')
- inp.value=''
- setTimeout(()=>inp.focus(),60)
+ if(discard)inp.value=''
+ if(!mobile('rmStage').classList.contains('typing'))return
+ mobile('rmStage').classList.remove('typing')
+ inp.blur()
+ mobile('rmKeyDock').classList.add('hidden')
+ if(rmKeyboardPortrait&&rmDesktopOpen)rmSyncImmersive()
+ rmKeyboardPortrait=false
+ rmNativeHeight=0
+ rmLayoutDesktop()
+}
+
+function rmCommitText(){
+ const inp=mobile('rmKeyInput')
+ if(!rmDesktopOpen||!rmControlMode||rmDesktopViewOnly||!rmStreamLive||!inp.value)return
+ if(rmSend({type:'key',op:'type',text:inp.value}))inp.value=''
+}
+
+function rmDockKey(key){
+ if(rmDesktopOpen&&rmControlMode&&!rmDesktopViewOnly&&rmStreamLive)rmSend({type:'key',op:'press',key})
 }
 
 // Draggable edge-snapping UU-style floating ball
@@ -1330,6 +1794,7 @@ function rmPlaceFab(){
  const toImg=(cx,cy)=>{
   const r=cv.getBoundingClientRect()
   if(!r.width||!r.height||!cv.width||!cv.height)return null
+  if(cx<r.left||cx>r.right||cy<r.top||cy>r.bottom)return null
   return {
    x:Math.max(0,Math.min(cv.width-1,Math.round((cx-r.left)/r.width*(cv.width-1)))),
    y:Math.max(0,Math.min(cv.height-1,Math.round((cy-r.top)/r.height*(cv.height-1))))
@@ -1426,7 +1891,12 @@ function rmPlaceFab(){
    if(twoIsZoom){
     rmZoom=Math.max(1,Math.min(4,zoom0*(dist/Math.max(10,pinchDist0))))
     if(rmZoom<=1.03){rmZoom=1;rmPanX=0;rmPanY=0}
-    else{rmPanX=panX0+(midX-midX0);rmPanY=panY0+(midY-midY0)}
+    else{
+     const bounds=vp.getBoundingClientRect(),ratio=rmZoom/zoom0
+     const centerX=bounds.left+bounds.width/2,centerY=bounds.top+bounds.height/2
+     rmPanX=midX-centerX-(midX0-centerX-panX0)*ratio
+     rmPanY=midY-centerY-(midY0-centerY-panY0)*ratio
+    }
     rmUpdateTransform()
    }else if(rmControlMode){
     const step=midY-midY0-twoScrollAcc
@@ -1439,6 +1909,12 @@ function rmPlaceFab(){
   }
  },{passive:false})
 
+ vp.addEventListener('touchcancel',()=>{
+  clearTimeout(longTimer)
+  if(mode==='direct_drag'||mode==='tap_drag')rmSend({type:'mouse',op:'up',button:'left',x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
+  mode='';lastTapTime=0
+  mobile('rmCursor')?.classList.toggle('dragging',rmDragLocked)
+ })
  vp.addEventListener('touchend',e=>{
   clearTimeout(longTimer);longTimer=null
   if(!rmStreamLive)return
@@ -1455,8 +1931,8 @@ function rmPlaceFab(){
    if(p){
     rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
     const now=performance.now()
-    const clicks=(now-lastTapTime<310)?2:1
-    lastTapTime=clicks===2?0:now
+    const clicks=1 // Each physical tap contributes one click.
+    lastTapTime=lastTapTime&&now-lastTapTime<310?0:now
     rmSend({type:'mouse',op:'click',button:'left',clicks,x:p.x,y:p.y,ref_w:cv.width,ref_h:cv.height})
     const vis=rmTouchMode==='direct'?{x:t0X,y:t0Y}:cursorClientPos()
     if(vis)rmShowTapRing(vis.x,vis.y,false)
@@ -1470,19 +1946,14 @@ function rmPlaceFab(){
  })
 
  if(inp){
+  // Let the IME finish composition locally. Send the final string exactly once.
   inp.addEventListener('keydown',e=>{
-   if(!rmControlMode||!rmStreamLive)return
-   if(e.key==='Backspace'){e.preventDefault();rmSend({type:'key',op:'press',key:'backspace'})}
-   else if(e.key==='Enter'){e.preventDefault();rmSend({type:'key',op:'press',key:'enter'})}
+   if(e.isComposing||e.keyCode===229)return
+   if(e.key==='Enter'){e.preventDefault();rmCommitText()}
+   if(e.key==='Escape'){e.preventDefault();rmCloseKeyboard()}
   })
-  inp.addEventListener('compositionend',e=>{
-   inp.value=''
-   if(rmControlMode&&rmStreamLive&&e.data)rmSend({type:'key',op:'type',text:e.data})
-  })
-  inp.addEventListener('input',e=>{
-   if(e.isComposing)return
-   const txt=inp.value;inp.value=''
-   if(txt&&rmControlMode&&rmStreamLive)rmSend({type:'key',op:'type',text:txt})
+  mobile('rmKeyDock').addEventListener('mousedown',e=>{
+   if(e.target.tagName==='BUTTON')e.preventDefault()
   })
  }
 
@@ -1819,15 +2290,22 @@ async function rmPollStatus(){
   }
   if(st.sys_info){
    const info=st.sys_info
-   if(info.trusted&&!rmTrustedSession&&rmCurrentHostMeta){
+   const prevElevated=rmElevated
+   const prevTrusted=rmTrustedSession
+   if(info.trusted&&!prevTrusted&&rmCurrentHostMeta){
     rmTrustedSession=true
     rmSaveTrustedHost(rmCurrentHostMeta)
+    showAlert('ok','已加入对方白名单','下次可免验证码直接连接',3000)
    }
-   rmAllowDesktop=info.allow_desktop!==false
+   rmAllowDesktop=!!info.allow_desktop
    rmDesktopViewOnly=!!info.desktop_view_only
-   rmReadOnly=!!info.read_only
+   if(rmDesktopViewOnly&&rmControlMode)rmSyncControlUI()
+   rmReadOnly=!!info.read_only||!!info.permissions?.file_read_only||info.permissions?.allow_files===false
    rmFilesOnly=info.files_only!==false
    rmElevated=!!info.elevated
+   if(prevElevated&&!rmElevated){
+    showAlert('warn','临时提权已被收回','对方已收回本次会话提权，恢复白名单默认权限',3800)
+   }
    rmSyncSessionPermUI()
   }
   rmRenderTransfers(st.transfers)

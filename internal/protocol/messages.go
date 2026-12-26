@@ -141,6 +141,9 @@ type PairOKPayload struct {
 
 // PairConfirmPayload asks the agent user to confirm an incoming pairing request.
 type PairConfirmPayload struct {
+	AuthMode   string `json:"auth_mode,omitempty"`
+	KeyID      string `json:"key_id,omitempty"`
+	BindID     string `json:"bind_id,omitempty"`
 	ClientName string `json:"client_name"`
 	RemoteAddr string `json:"remote_addr"`
 }
@@ -172,26 +175,26 @@ type AuthFailedPayload struct {
 
 // RPC action names handled by the target agent.
 const (
-	ActionSysInfo       = "sys_info"
-	ActionExec          = "exec"
-	ActionListDir       = "list_dir"
-	ActionStatFile      = "stat_file"
-	ActionReadFile      = "read_file"
-	ActionEditFile      = "edit_file" // Older agents must reject conditional saves rather than overwrite.
-	ActionWriteFile     = "write_file"
-	ActionMkdir         = "mkdir"
-	ActionDeletePath    = "delete_path"
-	ActionUploadBegin   = "upload_begin"
-	ActionUploadChunk   = "upload_chunk"
-	ActionUploadCommit  = "upload_commit"
-	ActionUploadAbort   = "upload_abort"
+	ActionSysInfo        = "sys_info"
+	ActionExec           = "exec"
+	ActionListDir        = "list_dir"
+	ActionStatFile       = "stat_file"
+	ActionReadFile       = "read_file"
+	ActionEditFile       = "edit_file" // Older agents must reject conditional saves rather than overwrite.
+	ActionWriteFile      = "write_file"
+	ActionMkdir          = "mkdir"
+	ActionDeletePath     = "delete_path"
+	ActionUploadBegin    = "upload_begin"
+	ActionUploadChunk    = "upload_chunk"
+	ActionUploadCommit   = "upload_commit"
+	ActionUploadAbort    = "upload_abort"
 	ActionDownloadBegin  = "download_begin"
 	ActionDownloadChunk  = "download_chunk"
 	ActionDownloadEnd    = "download_end"
 	ActionScreenList     = "screen_list"
 	ActionScreenCapture  = "screen_capture"
-	ActionMouseInput    = "mouse_input"
-	ActionKeyboardInput = "keyboard_input"
+	ActionMouseInput     = "mouse_input"
+	ActionKeyboardInput  = "keyboard_input"
 	ActionDesktopBatch   = "desktop_batch"
 	ActionDesktopRelease = "desktop_release"
 	ActionAudioPull      = "audio_pull"
@@ -214,6 +217,7 @@ type SysInfoResp struct {
 	Shell           string             `json:"shell"`
 	RootDir         string             `json:"root_dir,omitempty"`
 	ReadOnly        bool               `json:"read_only"`
+	HostInstanceID  string             `json:"host_instance_id,omitempty"` // display history only, never used to grant trust
 	HostDeviceID    string             `json:"host_device_id,omitempty"`
 	AuthMode        string             `json:"auth_mode,omitempty"`
 	Trusted         bool               `json:"trusted,omitempty"`
@@ -603,9 +607,9 @@ type ScreenCaptureReq struct {
 	DisplayID     int         `json:"display_id,omitempty"` // 0 = primary, >0 = secondary, -1 = all monitors
 	Region        *ScreenRect `json:"region,omitempty"`     // optional crop region in virtual screen pixels
 	MaxWidth      int         `json:"max_width,omitempty"`  // default 1280, max 2560
-	Format        string      `json:"format,omitempty"`         // "jpeg" (default) or "png"
-	Quality       int         `json:"quality,omitempty"`        // 30..95 (default 80)
-	MaxBytes      int         `json:"max_bytes,omitempty"`      // optional per-frame byte budget for bitrate control
+	Format        string      `json:"format,omitempty"`     // "jpeg" (default) or "png"
+	Quality       int         `json:"quality,omitempty"`    // 30..95 (default 80)
+	MaxBytes      int         `json:"max_bytes,omitempty"`  // optional per-frame byte budget for bitrate control
 	DrawCursor    *bool       `json:"draw_cursor,omitempty"`
 	Binary        bool        `json:"binary,omitempty"`
 	PrevHash      string      `json:"prev_hash,omitempty"`      // optional previous frame hash to skip encoding unchanged frames

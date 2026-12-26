@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -192,4 +194,105 @@ func TestRelayTrustedKeyAndSingleUseBindAuth(t *testing.T) {
 		t.Fatalf("trusted confirm pair_ok failed: %+v err=%v", c4OK, err)
 	}
 	_ = ctrl4.Close()
+}
+
+func TestRelayProbeTrustedStatus(t *testing.T) {
+	srv := New(Config{})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	aRaw, _, err := websocket.DefaultDialer.Dial(wsBase+"/ws/agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentConn := wsutil.Wrap(aRaw, protocol.MaxFrameBytes)
+	defer agentConn.Close()
+
+	regP, _ := protocol.MarshalPayload(protocol.RegisterPayload{
+		DeviceID: "246208752",
+		Hostname: "HOST-PC",
+		OS:       "windows",
+		Arch:     "amd64",
+	})
+	_ = agentConn.WriteJSON(protocol.Envelope{Type: protocol.TypeRegister, Payload: regP})
+	var regResp protocol.Envelope
+	if err := agentConn.ReadJSON(&regResp); err != nil || regResp.Type != protocol.TypeRegistered {
+		t.Fatalf("register failed: %+v err=%v", regResp, err)
+	}
+
+	seed1, _ := protocol.GenerateIdentitySeed()
+	priv1, pub1, kid1, _ := protocol.IdentityFromSeedHex(seed1)
+	seed2, _ := protocol.GenerateIdentitySeed()
+	priv2, _, kid2, _ := protocol.IdentityFromSeedHex(seed2)
+
+	authP, _ := protocol.MarshalPayload(protocol.SetAuthPayload{
+		CodeHash:    protocol.ComputeCodeHash("246208752", "ABCD-EFGH"),
+		TrustedKeys: []protocol.TrustedKeyEntry{{KeyID: kid1, PubKeyHex: pub1}},
+	})
+	_ = agentConn.WriteJSON(protocol.Envelope{Type: protocol.TypeSetAuth, Payload: authP})
+	var ack protocol.Envelope
+	_ = agentConn.ReadJSON(&ack)
+
+	doProbe := func(priv []byte, kid string, ids []string) protocol.ProbeTrustedResp {
+		now := time.Now().Unix()
+		reqBody, _ := json.Marshal(protocol.ProbeTrustedReq{
+			KeyID:     kid,
+			Timestamp: now,
+			DeviceIDs: ids,
+			Sig:       protocol.SignProbeRequest(priv, kid, now, ids),
+		})
+		resp, err := http.Post(ts.URL+"/api/probe-trusted", "application/json", bytes.NewReader(reqBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("unexpected probe status: %d", resp.StatusCode)
+		}
+		var out protocol.ProbeTrustedResp
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// 1. Whitelisted caller sees online=true, busy=false.
+	p1 := doProbe(priv1, kid1, []string{"246208752", "999999999"})
+	if len(p1.Statuses) != 2 || !p1.Statuses[0].Trusted || !p1.Statuses[0].Online || p1.Statuses[0].Busy {
+		t.Fatalf("expected whitelisted idle device, got %+v", p1.Statuses)
+	}
+	if p1.Statuses[1].Trusted || p1.Statuses[1].Online {
+		t.Fatalf("expected offline device false, got %+v", p1.Statuses[1])
+	}
+
+	// 2. Non-whitelisted caller sees online=false (zero information leak).
+	p2 := doProbe(priv2, kid2, []string{"246208752"})
+	if p2.Statuses[0].Trusted || p2.Statuses[0].Online || p2.Statuses[0].Busy {
+		t.Fatalf("untrusted caller should see nothing, got %+v", p2.Statuses[0])
+	}
+
+	// 3. Connect controller -> whitelisted caller sees busy=true!
+	cRaw, _, _ := websocket.DefaultDialer.Dial(wsBase+"/ws/ctrl", nil)
+	ctrlConn := wsutil.Wrap(cRaw, protocol.MaxFrameBytes)
+	defer ctrlConn.Close()
+	initP, _ := protocol.MarshalPayload(protocol.PairInitPayload{
+		DeviceID: "246208752", ClientName: "Phone", AuthMode: protocol.AuthModeTrusted, KeyID: kid1,
+	})
+	_ = ctrlConn.WriteJSON(protocol.Envelope{Type: protocol.TypePairInit, Payload: initP})
+	var chEnv protocol.Envelope
+	_ = ctrlConn.ReadJSON(&chEnv)
+	var ch protocol.PairChallengePayload
+	_ = json.Unmarshal(chEnv.Payload, &ch)
+	pa, _ := protocol.MarshalPayload(protocol.PairAuthPayload{
+		Proof: protocol.SignTrustChallenge(priv1, protocol.TrustDomainAuth, "246208752", ch.Nonce),
+	})
+	_ = ctrlConn.WriteJSON(protocol.Envelope{Type: protocol.TypePairAuth, Payload: pa})
+	var okEnv protocol.Envelope
+	_ = ctrlConn.ReadJSON(&okEnv)
+
+	p3 := doProbe(priv1, kid1, []string{"246208752"})
+	if !p3.Statuses[0].Trusted || !p3.Statuses[0].Online || !p3.Statuses[0].Busy {
+		t.Fatalf("expected whitelisted busy device, got %+v", p3.Statuses[0])
+	}
 }

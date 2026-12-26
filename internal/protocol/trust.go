@@ -20,9 +20,10 @@ const (
 	// AuthModeBind enrolls a new trusted device using a single-use binding token + Ed25519 key proof.
 	AuthModeBind = "bind"
 
-	TrustDomainAuth = "agentrelay-trust-v1"
-	TrustDomainBind = "agentrelay-bind-v1"
-	TrustDomainPeer = "agentrelay-peer-v1"
+	TrustDomainAuth  = "agentrelay-trust-v1"
+	TrustDomainBind  = "agentrelay-bind-v1"
+	TrustDomainPeer  = "agentrelay-peer-v1"
+	TrustDomainProbe = "agentrelay-probe-v1"
 
 	BindInvitePrefix = "AR-TRUST:"
 )
@@ -30,6 +31,8 @@ const (
 // DevicePermissions defines fine-grained capabilities granted to a whitelisted peer
 // or a one-time session elevation.
 type DevicePermissions struct {
+	FullTrust       bool   `json:"full_trust,omitempty"`
+	FileReadOnly    bool   `json:"file_read_only,omitempty"` // independent of shell and desktop during elevation
 	ReadOnly        bool   `json:"read_only"`
 	AllowFiles      bool   `json:"allow_files"`
 	AllowDesktop    bool   `json:"allow_desktop"`
@@ -39,24 +42,18 @@ type DevicePermissions struct {
 	RootDir         string `json:"root_dir,omitempty"`
 }
 
-// DefaultTrustedPermissions returns the baseline permission set granted when
-// one-click trusting a connected peer: passwordless direct connect without host
-// confirmation, read/write file management, remote desktop control, and no shell exec.
+// Quick trust never grants unattended access or mutation.
 func DefaultTrustedPermissions() DevicePermissions {
-	return NormalizePermissions(DevicePermissions{
-		AllowFiles:      true,
-		ReadOnly:        false,
-		AllowDesktop:    true,
-		DesktopViewOnly: false,
-		AllowExec:       false,
-		RequireConfirm:  false,
-	})
+	return DevicePermissions{AllowFiles: true, ReadOnly: true, RequireConfirm: true}
 }
 
 // NormalizePermissions enforces security invariants:
 // - ReadOnly disables exec and forces desktop into view-only if enabled.
 // - RootDir disables exec (consistent with host directory-jail invariant).
 func NormalizePermissions(p DevicePermissions) DevicePermissions {
+	if p.FullTrust {
+		return DevicePermissions{FullTrust: true, AllowFiles: true, AllowExec: true, AllowDesktop: true, RequireConfirm: p.RequireConfirm}
+	}
 	p.RootDir = strings.TrimSpace(p.RootDir)
 	if p.ReadOnly {
 		p.AllowExec = false
@@ -73,25 +70,30 @@ func NormalizePermissions(p DevicePermissions) DevicePermissions {
 	return p
 }
 
-// MergeElevation combines baseline whitelist permissions with an approved one-time elevation.
-// Elevation can only expand permissions, never drop existing ones, and respects safety invariants.
+func (p DevicePermissions) FilesReadOnly() bool { return p.ReadOnly || p.FileReadOnly }
+
+// Requests only add explicitly selected capabilities. FullTrust is a local setting.
 func MergeElevation(base, req DevicePermissions) DevicePermissions {
 	out := base
-	if !req.ReadOnly {
-		out.ReadOnly = false
-	}
 	if req.AllowFiles {
 		out.AllowFiles = true
-	}
-	if req.AllowDesktop {
-		out.AllowDesktop = true
-		if !req.DesktopViewOnly && !out.ReadOnly {
-			out.DesktopViewOnly = false
+		if !req.FilesReadOnly() {
+			out.ReadOnly = false
+			out.FileReadOnly = false
 		}
 	}
-	if req.AllowExec && !out.ReadOnly {
+	if req.AllowExec || (req.AllowDesktop && !req.DesktopViewOnly) {
+		out.FileReadOnly = out.FilesReadOnly()
+		out.ReadOnly = false
+	}
+	if req.AllowDesktop {
+		if !out.AllowDesktop || !req.DesktopViewOnly {
+			out.DesktopViewOnly = req.DesktopViewOnly
+		}
+		out.AllowDesktop = true
+	}
+	if req.AllowExec {
 		out.AllowExec = true
-		// Unlocking exec explicitly lifts root_dir restriction for this session only.
 		out.RootDir = ""
 	}
 	return NormalizePermissions(out)
@@ -117,9 +119,10 @@ type TrustedKeyEntry struct {
 
 // BindTokenAuth registers a single-use binding token hash on the relay (never plaintext).
 type BindTokenAuth struct {
-	BindID      string `json:"bind_id"`
-	TokenHash   string `json:"token_hash"` // hex(SHA256(deviceID + ":" + bindToken))
-	ExpiresUnix int64  `json:"expires_unix"`
+	RequireConfirm bool   `json:"require_confirm,omitempty"`
+	BindID         string `json:"bind_id"`
+	TokenHash      string `json:"token_hash"` // hex(SHA256(deviceID + ":" + bindToken))
+	ExpiresUnix    int64  `json:"expires_unix"`
 }
 
 // BindInvite is the compact payload encoded inside an AR-TRUST:... single-use enrollment string.
@@ -205,6 +208,60 @@ func VerifyTrustChallenge(pubHex, domain, deviceID, nonce, sigHex string) bool {
 		return false
 	}
 	return ed25519.Verify(ed25519.PublicKey(pub), trustChallengeMessage(domain, deviceID, nonce), sig)
+}
+
+// ProbeTrustedReq queries online/busy status for candidate device IDs using a signed Ed25519 proof.
+// The relay ONLY reveals online/busy status for devices that actually have KeyID in their whitelist.
+type ProbeTrustedReq struct {
+	KeyID     string   `json:"key_id"`
+	Timestamp int64    `json:"timestamp"`
+	DeviceIDs []string `json:"device_ids"`
+	Sig       string   `json:"sig"`
+	ServerKey string   `json:"server_key,omitempty"`
+}
+
+// ProbeDeviceStatus reports the live status of one candidate device for a whitelisted controller.
+type ProbeDeviceStatus struct {
+	DeviceID string `json:"device_id"`
+	Trusted  bool   `json:"trusted"`
+	Online   bool   `json:"online"`
+	Busy     bool   `json:"busy"`
+	Hostname string `json:"hostname,omitempty"`
+	OS       string `json:"os,omitempty"`
+}
+
+// ProbeTrustedResp returns per-device live availability for a probe request.
+type ProbeTrustedResp struct {
+	Statuses []ProbeDeviceStatus `json:"statuses"`
+}
+
+func probeRequestMessage(keyID string, ts int64, deviceIDs []string) []byte {
+	norm := make([]string, 0, len(deviceIDs))
+	for _, id := range deviceIDs {
+		norm = append(norm, NormalizeDeviceID(id))
+	}
+	return []byte(fmt.Sprintf("%s|%s|%d|%s", TrustDomainProbe, strings.ToLower(strings.TrimSpace(keyID)), ts, strings.Join(norm, ",")))
+}
+
+// SignProbeRequest signs a timestamped device-status probe with the controller's Ed25519 private key.
+func SignProbeRequest(priv ed25519.PrivateKey, keyID string, ts int64, deviceIDs []string) string {
+	return hex.EncodeToString(ed25519.Sign(priv, probeRequestMessage(keyID, ts, deviceIDs)))
+}
+
+// VerifyProbeRequest verifies an Ed25519 signature over a timestamped device-status probe.
+func VerifyProbeRequest(pubHex, keyID string, ts int64, deviceIDs []string, sigHex string) bool {
+	pub, err := hex.DecodeString(strings.TrimSpace(pubHex))
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return false
+	}
+	sig, err := hex.DecodeString(strings.TrimSpace(sigHex))
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	if strings.TrimSpace(keyID) == "" || len(deviceIDs) == 0 {
+		return false
+	}
+	return ed25519.Verify(ed25519.PublicKey(pub), probeRequestMessage(keyID, ts, deviceIDs), sig)
 }
 
 // ComputeBindTokenHash returns hex(SHA256(deviceID + ":" + bindToken)).

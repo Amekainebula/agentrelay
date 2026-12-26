@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -27,30 +28,36 @@ import (
 
 // Config configures the target machine agent.
 type Config struct {
-	ServerURL      string
-	ServerKey      string
-	DeviceID       string // optional preferred ID
-	StaticCode     string // optional fixed access code
-	RootDir        string // optional sandbox root
-	ReadOnly       bool
-	RequireConfirm bool
-	Shell          string
-	TLSPin         string
-	FilesOnly      bool
-	AllowDesktop   bool
-	NoInteractive  bool
-	LogFile        string // optional path for persistent audit log
-	ProxyMode        string                       // "" / "default" | "direct" | "custom"
-	ProxyURL         string                       // e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:1080
-	LocalAddr        string                       // optional local outbound bind IP or ip:port
-	TrustedPeers     []protocol.TrustedPeer       // initial host whitelist
-	OnTrustedChanged func([]protocol.TrustedPeer) // called whenever whitelist mutates
+	HostInstanceID   string
+	ServerURL        string
+	ServerKey        string
+	DeviceID         string // optional preferred ID
+	StaticCode       string // optional fixed access code
+	RootDir          string // optional sandbox root
+	ReadOnly         bool
+	RequireConfirm   bool
+	Shell            string
+	TLSPin           string
+	FilesOnly        bool
+	AllowDesktop     bool
+	NoInteractive    bool
+	LogFile          string                             // optional path for persistent audit log
+	ProxyMode        string                             // "" / "default" | "direct" | "custom"
+	ProxyURL         string                             // e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:1080
+	LocalAddr        string                             // optional local outbound bind IP or ip:port
+	TrustedPeers     []protocol.TrustedPeer             // initial host whitelist
+	SaveTrustedPeers func([]protocol.TrustedPeer) error // disk only, called under client lock
+	OnTrustedChanged func([]protocol.TrustedPeer)       // called whenever whitelist mutates
+	ProtectedPaths   []string                           // additional local config paths forbidden to remote file ops
+	OnBindOffer      func(BindOffer)                    // optional callback for stdin bind_offer command
+	OnCmdError       func(string)                       // optional callback for stdin JSON command errors
 }
 
 const maxAuditLogBytes = 5 << 20 // 5 MiB rotation cap
 
 // ConfirmRequest describes a pending interactive pairing approval.
 type ConfirmRequest struct {
+	Scope       string `json:"scope"`
 	ExpiresAt   int64  `json:"expires_at"`
 	ClientName  string `json:"client_name"`
 	RemoteAddr  string `json:"remote_addr"`
@@ -67,25 +74,25 @@ type LogEntry struct {
 
 // Snapshot captures a thread-safe view of the agent state.
 type Snapshot struct {
-	Active         []TransferProgress `json:"active_transfers,omitempty"`
-	Rotations      uint64             `json:"rotations"`
-	Connected      bool               `json:"connected"`
-	Ready          bool               `json:"ready"`
-	DeviceID       string             `json:"device_id"`
-	FormattedID    string             `json:"formatted_id"`
-	AccessCode     string             `json:"access_code"`
-	FormattedCode  string             `json:"formatted_code"`
-	ServerURL      string             `json:"server_url"`
-	Paired         string             `json:"paired"`
-	ReadOnly       bool               `json:"read_only"`
-	FilesOnly      bool               `json:"files_only"`
-	AllowDesktop   bool               `json:"allow_desktop"`
-	DesktopPaused  bool               `json:"desktop_paused,omitempty"`
-	RootDir        string             `json:"root_dir"`
-	Shell          string             `json:"shell"`
-	RequireConfirm bool               `json:"require_confirm"`
-	HasStaticCode  bool               `json:"has_static_code"`
-	LastError      string             `json:"last_error,omitempty"`
+	Active           []TransferProgress          `json:"active_transfers,omitempty"`
+	Rotations        uint64                      `json:"rotations"`
+	Connected        bool                        `json:"connected"`
+	Ready            bool                        `json:"ready"`
+	DeviceID         string                      `json:"device_id"`
+	FormattedID      string                      `json:"formatted_id"`
+	AccessCode       string                      `json:"access_code"`
+	FormattedCode    string                      `json:"formatted_code"`
+	ServerURL        string                      `json:"server_url"`
+	Paired           string                      `json:"paired"`
+	ReadOnly         bool                        `json:"read_only"`
+	FilesOnly        bool                        `json:"files_only"`
+	AllowDesktop     bool                        `json:"allow_desktop"`
+	DesktopPaused    bool                        `json:"desktop_paused,omitempty"`
+	RootDir          string                      `json:"root_dir"`
+	Shell            string                      `json:"shell"`
+	RequireConfirm   bool                        `json:"require_confirm"`
+	HasStaticCode    bool                        `json:"has_static_code"`
+	LastError        string                      `json:"last_error,omitempty"`
 	PendingConfirm   *ConfirmRequest             `json:"pending_confirm,omitempty"`
 	PendingElevation *ElevationRequest           `json:"pending_elevation,omitempty"`
 	TrustedPeers     []protocol.TrustedPeer      `json:"trusted_peers,omitempty"`
@@ -95,6 +102,7 @@ type Snapshot struct {
 	PairedTrusted    bool                        `json:"paired_trusted,omitempty"`
 	PairedCanTrust   bool                        `json:"paired_can_trust,omitempty"`
 	SessionElevated  bool                        `json:"session_elevated,omitempty"`
+	SessionFSError   string                      `json:"session_fs_error,omitempty"`
 	SessionPerms     *protocol.DevicePermissions `json:"session_perms,omitempty"`
 	LogFile          string                      `json:"log_file,omitempty"`
 	Logs             []LogEntry                  `json:"logs"`
@@ -112,21 +120,22 @@ type Client struct {
 	homeDir           string
 	shell             string
 
-	mu             sync.Mutex
-	deviceID       string
-	accessCode     string
-	conn           *wsutil.Conn
-	connected      bool
-	ready          bool
-	relayBinary    bool
-	paired         string
-	lastError      string
-	pendingConfirm *ConfirmRequest
-	logs           []LogEntry
-	onChange       func()
-	cancels        map[string]context.CancelFunc
-	confirmCh      chan bool
-	waitingYes     bool
+	mu                sync.Mutex
+	deviceID          string
+	accessCode        string
+	conn              *wsutil.Conn
+	connected         bool
+	ready             bool
+	relayBinary       bool
+	paired            string
+	lastError         string
+	pendingConfirm    *ConfirmRequest
+	logs              []LogEntry
+	onChange          func()
+	cancels           map[string]context.CancelFunc
+	approvedBind      string
+	confirmCh         chan bool
+	waitingYes        bool
 	overlay           *desktop.Overlay
 	lastCapture       *desktop.CaptureResult
 	desktopPaused     bool
@@ -145,6 +154,7 @@ type Client struct {
 	sessionBasePerms *protocol.DevicePermissions
 	sessionElevation *protocol.DevicePermissions
 	sessionFSObj     *fsutil.Manager
+	sessionFSError   string
 	pendingElevation *ElevationRequest
 	waitingElevate   bool
 	elevateCh        chan bool
@@ -167,7 +177,13 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	host, _ := os.Hostname()
+	if len(cfg.ProtectedPaths) > 0 {
+		fsMgr.AddProtectedPaths(cfg.ProtectedPaths...)
+	}
+	host := strings.TrimSpace(os.Getenv("AGENTRELAY_HOSTNAME"))
+	if host == "" {
+		host, _ = os.Hostname()
+	}
 	if host == "" {
 		host = "unknown"
 	}
@@ -311,9 +327,9 @@ func (c *Client) Snapshot() Snapshot {
 		PairedTrusted:    c.pairedTrusted,
 		PairedCanTrust:   c.paired != "" && c.pairedPubKeyHex != "" && !c.pairedTrusted,
 		SessionElevated:  c.sessionElevation != nil,
-		SessionPerms:     sessPerms,
-		LogFile:          c.cfg.LogFile,
-		Logs:             logs,
+		SessionPerms:     sessPerms, SessionFSError: c.sessionFSError,
+		LogFile: c.cfg.LogFile,
+		Logs:    logs,
 	}
 }
 
@@ -328,9 +344,8 @@ func (c *Client) ClearLogs() {
 // RespondConfirm approves or rejects a pending pairing request.
 func (c *Client) RespondConfirm(allow bool) bool {
 	c.mu.Lock()
-	waiting := c.waitingYes
-	c.mu.Unlock()
-	if !waiting {
+	defer c.mu.Unlock()
+	if !c.waitingYes {
 		return false
 	}
 	select {
@@ -675,8 +690,11 @@ func (c *Client) sendSetAuth(conn *wsutil.Conn, deviceID, code string) error {
 
 func (c *Client) handlePairConfirm(conn *wsutil.Conn, p protocol.PairConfirmPayload) {
 	c.mu.Lock()
+	ch := make(chan bool, 1)
+	c.confirmCh = ch
 	c.waitingYes = true
-	c.pendingConfirm = &ConfirmRequest{
+	scope := c.confirmScopeLocked(p)
+	c.pendingConfirm = &ConfirmRequest{Scope: scope,
 		ClientName:  p.ClientName,
 		RemoteAddr:  p.RemoteAddr,
 		ExpiresAt:   time.Now().Add(28 * time.Second).UnixMilli(),
@@ -684,14 +702,21 @@ func (c *Client) handlePairConfirm(conn *wsutil.Conn, p protocol.PairConfirmPayl
 	}
 	c.mu.Unlock()
 	c.notify()
-	fmt.Fprintf(c.out, "\n[确认] 主控端 %s (%s) 请求连接，输入 y 允许 / n 拒绝\n", p.ClientName, p.RemoteAddr)
+	fmt.Fprintf(c.out, "\n[确认] 主控端 %s (%s) 请求连接，%s，输入 y 允许 / n 拒绝\n", p.ClientName, p.RemoteAddr, scope)
 	allow := false
 	select {
-	case allow = <-c.confirmCh:
+	case allow = <-ch:
 	case <-time.After(28 * time.Second):
 		c.logf("确认超时，已自动拒绝")
 	}
 	c.mu.Lock()
+	if c.confirmCh != ch {
+		c.mu.Unlock()
+		return
+	}
+	if allow {
+		c.approvedBind = p.BindID
+	}
 	c.waitingYes = false
 	c.pendingConfirm = nil
 	c.mu.Unlock()
@@ -724,8 +749,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	c.mu.Lock()
 	relayBin := c.relayBinary
 	c.mu.Unlock()
-	fs := c.activeFS()
-	perms := c.effectivePerms()
+	fs, perms := c.sessionAccess()
 
 	switch msg.Action {
 	case protocol.ActionSysInfo:
@@ -738,26 +762,30 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		elevated := c.sessionElevation != nil
 		c.mu.Unlock()
 		ep := perms
+		cwd := ""
+		if fs != nil {
+			cwd = fs.DefaultCwd()
+		}
 		res = protocol.SysInfoResp{
 			Hostname:        c.hostname,
 			OS:              runtime.GOOS,
 			Arch:            runtime.GOARCH,
 			Username:        c.username,
 			HomeDir:         c.homeDir,
-			Cwd:             fs.DefaultCwd(),
+			Cwd:             cwd,
 			Shell:           c.shell,
-			RootDir:         fs.RootDir(),
+			RootDir:         perms.RootDir,
 			ReadOnly:        perms.ReadOnly,
 			FilesOnly:       !perms.AllowExec,
 			AllowFiles:      perms.AllowFiles,
 			AllowDesktop:    perms.AllowDesktop && !dp,
 			DesktopViewOnly: perms.DesktopViewOnly,
-			HostDeviceID:    devID,
-			AuthMode:        authMode,
-			Trusted:         trusted,
-			PeerKeyID:       keyID,
-			Elevated:        elevated,
-			Permissions:     &ep,
+			HostDeviceID:    devID, HostInstanceID: c.cfg.HostInstanceID,
+			AuthMode:    authMode,
+			Trusted:     trusted,
+			PeerKeyID:   keyID,
+			Elevated:    elevated,
+			Permissions: &ep,
 		}
 
 	case protocol.ActionElevateRequest:
@@ -782,6 +810,9 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		if strings.TrimSpace(req.Command) == "" {
 			err = fmt.Errorf("command is required")
 			break
+		}
+		if fs == nil {
+			fs = c.fs
 		}
 		cwd := fs.DefaultCwd()
 		if strings.TrimSpace(req.Cwd) != "" {
@@ -831,7 +862,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionWriteFile, protocol.ActionEditFile:
-		if !perms.AllowFiles || perms.ReadOnly {
+		if !perms.AllowFiles || perms.FilesReadOnly() {
 			err = fmt.Errorf("当前会话无文件写入权限（可申请单次提权）")
 			break
 		}
@@ -848,7 +879,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionMkdir:
-		if !perms.AllowFiles || perms.ReadOnly {
+		if !perms.AllowFiles || perms.FilesReadOnly() {
 			err = fmt.Errorf("当前会话无新建目录权限（可申请单次提权）")
 			break
 		}
@@ -861,7 +892,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionDeletePath:
-		if !perms.AllowFiles || perms.ReadOnly {
+		if !perms.AllowFiles || perms.FilesReadOnly() {
 			err = fmt.Errorf("当前会话无删除文件权限（可申请单次提权）")
 			break
 		}
@@ -882,7 +913,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionUploadBegin:
-		if !perms.AllowFiles || perms.ReadOnly {
+		if !perms.AllowFiles || perms.FilesReadOnly() {
 			err = fmt.Errorf("当前会话无文件上传权限（可申请单次提权）")
 			break
 		}
@@ -899,6 +930,10 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionUploadChunk:
+		if !perms.AllowFiles || perms.FilesReadOnly() {
+			err = errors.New("当前会话无此文件传输权限")
+			break
+		}
 		var req protocol.UploadChunkReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			if err = c.waitProgress(reqCtx, req.TransferID); err != nil {
@@ -915,6 +950,10 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionUploadCommit:
+		if !perms.AllowFiles || perms.FilesReadOnly() {
+			err = errors.New("当前会话无此文件传输权限")
+			break
+		}
 		var req protocol.UploadCommitReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			var committed protocol.UploadCommitResp
@@ -927,6 +966,10 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionUploadAbort:
+		if !perms.AllowFiles || perms.FilesReadOnly() {
+			err = errors.New("当前会话无此文件传输权限")
+			break
+		}
 		var req protocol.UploadAbortReq
 		_ = json.Unmarshal(msg.Payload, &req)
 		fs.UploadAbort(req)
@@ -951,6 +994,10 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionDownloadChunk:
+		if !perms.AllowFiles {
+			err = errors.New("当前会话无此文件传输权限")
+			break
+		}
 		var req protocol.DownloadChunkReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			if err = c.waitProgress(reqCtx, req.TransferID); err != nil {
@@ -971,6 +1018,10 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		}
 
 	case protocol.ActionDownloadEnd:
+		if !perms.AllowFiles {
+			err = errors.New("当前会话无此文件传输权限")
+			break
+		}
 		var req protocol.DownloadEndReq
 		_ = json.Unmarshal(msg.Payload, &req)
 		fs.DownloadEnd(req)
@@ -1351,8 +1402,13 @@ func (c *Client) cancelAll() {
 
 func (c *Client) readStdinLoop() {
 	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "{") {
+			c.handleStdinJSON(line)
+			continue
+		}
 		if args := strings.Fields(line); len(args) == 2 && (args[0] == "pause" || args[0] == "resume") {
 			c.pauseProgress(args[1], args[0] == "pause")
 			continue
@@ -1363,10 +1419,7 @@ func (c *Client) readStdinLoop() {
 		c.mu.Unlock()
 		if waiting {
 			allow := line == "y" || line == "yes"
-			select {
-			case c.confirmCh <- allow:
-			default:
-			}
+			c.RespondConfirm(allow)
 			continue
 		}
 		switch line {
@@ -1382,6 +1435,61 @@ func (c *Client) readStdinLoop() {
 			c.Stop()
 			return
 		}
+	}
+}
+
+func (c *Client) handleStdinJSON(raw string) {
+	var cmd struct {
+		Cmd         string                     `json:"cmd"`
+		Allow       bool                       `json:"allow"`
+		KeyID       string                     `json:"key_id"`
+		Name        string                     `json:"name"`
+		UseDefault  bool                       `json:"use_default"`
+		Permissions protocol.DevicePermissions `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(raw), &cmd); err != nil {
+		if c.cfg.OnCmdError != nil {
+			c.cfg.OnCmdError("指令解析失败: " + err.Error())
+		}
+		return
+	}
+	reportErr := func(err error) {
+		if err == nil {
+			return
+		}
+		c.logf("[安全] 操作失败: %v", err)
+		if c.cfg.OnCmdError != nil {
+			c.cfg.OnCmdError(err.Error())
+		}
+	}
+	switch cmd.Cmd {
+	case "elevation_respond":
+		c.RespondElevation(cmd.Allow)
+	case "elevation_revoke":
+		c.RevokeElevation()
+	case "trust_current":
+		perms := cmd.Permissions
+		if cmd.UseDefault {
+			perms = protocol.DefaultTrustedPermissions()
+		}
+		_, err := c.TrustCurrentPeer(cmd.Name, perms)
+		reportErr(err)
+	case "whitelist_update":
+		_, err := c.UpdateTrustedPeerPermissions(cmd.KeyID, cmd.Name, cmd.Permissions)
+		reportErr(err)
+	case "whitelist_remove":
+		reportErr(c.RemoveTrustedPeer(cmd.KeyID))
+	case "bind_offer":
+		offer, err := c.CreateBindOffer(cmd.Name, cmd.Permissions)
+		if err != nil {
+			reportErr(err)
+			return
+		}
+		if c.cfg.OnBindOffer != nil {
+			c.cfg.OnBindOffer(offer)
+		}
+	case "bind_clear":
+		c.ClearBindOffers()
 	}
 }
 

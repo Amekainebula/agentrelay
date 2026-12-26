@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -662,4 +664,105 @@ func normalizeCtrlURL(raw string) string {
 		u += "/ws/ctrl"
 	}
 	return u
+}
+
+func relayProbeURL(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if strings.HasPrefix(u, "wss://") {
+		u = "https://" + strings.TrimPrefix(u, "wss://")
+	} else if strings.HasPrefix(u, "ws://") {
+		u = "http://" + strings.TrimPrefix(u, "ws://")
+	} else if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		u = "https://" + u
+	}
+	u = strings.TrimSuffix(u, "/ws/agent")
+	u = strings.TrimSuffix(u, "/ws/ctrl")
+	return u + "/api/probe-trusted"
+}
+
+// ProbeTrustedDevices queries the relay for live online/busy status of candidate device IDs.
+// The relay verifies our Ed25519 signature against each target's whitelist before disclosing status.
+func ProbeTrustedDevices(ctx context.Context, profile Profile, deviceIDs []string) ([]protocol.ProbeDeviceStatus, error) {
+	if strings.TrimSpace(profile.Server) == "" {
+		return nil, errors.New("中继服务器地址不能为空")
+	}
+	if strings.TrimSpace(profile.IdentitySeed) == "" {
+		return nil, errors.New("本机设备身份密钥未初始化")
+	}
+	priv, _, keyID, err := protocol.IdentityFromSeedHex(profile.IdentitySeed)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(deviceIDs))
+	norm := make([]string, 0, len(deviceIDs))
+	for _, raw := range deviceIDs {
+		id := protocol.NormalizeDeviceID(raw)
+		if len(id) != 9 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		norm = append(norm, id)
+		if len(norm) >= 30 {
+			break
+		}
+	}
+	if len(norm) == 0 {
+		return nil, nil
+	}
+	tlsCfg, err := netutil.RelayTLS(profile.Server, profile.TLSPin)
+	if err != nil {
+		return nil, err
+	}
+	tr, err := netutil.NewHTTPTransport(netutil.OutboundOptions{
+		ProxyMode: profile.ProxyMode,
+		ProxyURL:  profile.ProxyURL,
+		LocalAddr: profile.LocalAddr,
+	}, tlsCfg)
+	if err != nil {
+		return nil, err
+	}
+	defer tr.CloseIdleConnections()
+
+	now := time.Now().Unix()
+	payload := protocol.ProbeTrustedReq{
+		KeyID:     keyID,
+		Timestamp: now,
+		DeviceIDs: norm,
+		Sig:       protocol.SignProbeRequest(priv, keyID, now, norm),
+		ServerKey: profile.ServerKey,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, relayProbeURL(profile.Server), bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{
+		Transport:     tr,
+		Timeout:       8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errors.New("中继服务器尚未升级状态探测接口，请更新部署新版 relay-server")
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("中继状态探测失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out protocol.ProbeTrustedResp
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Statuses, nil
 }

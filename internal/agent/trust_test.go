@@ -63,7 +63,24 @@ func TestWhitelistBindDirectConnectAndOneTimeElevation(t *testing.T) {
 		t.Fatalf("DecodeBindInvite failed: %v", err)
 	}
 
-	// 2. Controller generates Ed25519 identity and binds using single-use invite (bypasses require_confirm).
+	// Host confirmation overrides the ordinary whitelist preference on bind and reconnect.
+	scopes := make(chan string, 3)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+				if pending := ag.Snapshot().PendingConfirm; pending != nil && ag.RespondConfirm(true) {
+					select {
+					case scopes <- pending.Scope:
+					default:
+					}
+				}
+			}
+		}
+	}()
+	// 2. Controller generates Ed25519 identity and binds using single-use invite (host confirmation required).
 	seed, _ := protocol.GenerateIdentitySeed()
 	ctrl := controller.New()
 	defer ctrl.Close()
@@ -94,7 +111,7 @@ func TestWhitelistBindDirectConnectAndOneTimeElevation(t *testing.T) {
 	ctrl.Close()
 	time.Sleep(80 * time.Millisecond)
 
-	// 3. Direct passwordless Ed25519 reconnect (no ID/code input, no bind token, bypasses require_confirm!).
+	// 3. Direct passwordless Ed25519 reconnect (no ID/code input, no bind token, host confirmation required!).
 	_, err = ctrl.Connect(ctx, controller.Profile{
 		Server:       wsURL,
 		DeviceID:     "314159265",
@@ -182,12 +199,49 @@ func TestWhitelistBindDirectConnectAndOneTimeElevation(t *testing.T) {
 		t.Fatal("expected WriteFile to be blocked again after reconnect")
 	}
 
+	canonical, err := filepath.EvalSymlinks(sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		select {
+		case scope := <-scopes:
+			if !strings.Contains(scope, "文件只读") || !strings.Contains(scope, canonical) {
+				t.Fatalf("wrong scope %q", scope)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing host approval")
+		}
+	}
 	// 6. Revoking peer from whitelist immediately kicks and blocks future direct connects!
 	peers := ag.ListTrustedPeers()
 	if len(peers) != 1 {
 		t.Fatalf("expected 1 trusted peer, got %d", len(peers))
 	}
-	ag.RemoveTrustedPeer(peers[0].KeyID)
+	kid := peers[0].KeyID
+	if _, err := ag.UpdateTrustedPeerPermissions(kid, "", protocol.DevicePermissions{FullTrust: true}); err != nil {
+		t.Fatal(err)
+	}
+	full, err := ctrl.SysInfo(ctx)
+	if err != nil || full.Permissions == nil || !full.Permissions.FullTrust || full.FilesOnly || full.ReadOnly || full.RootDir != "" {
+		t.Fatalf("full trust: %+v %v", full, err)
+	}
+	if _, err := ag.UpdateTrustedPeerPermissions(kid, "", protocol.DevicePermissions{AllowFiles: true, RootDir: filepath.Join(sandbox, "missing")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.WriteFile(ctx, protocol.WriteFileReq{Path: filepath.Join(sandbox, "denied.txt"), Content: "no"}); err == nil {
+		t.Fatal("invalid root allowed writes")
+	}
+	if _, err := ag.UpdateTrustedPeerPermissions(kid, "", peers[0].Permissions); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := ctrl.SysInfo(ctx)
+	if err != nil || !restored.ReadOnly || !restored.AllowFiles || restored.RootDir != canonical {
+		t.Fatalf("downgrade: %+v %v", restored, err)
+	}
+	if err := ag.RemoveTrustedPeer(kid); err != nil {
+		t.Fatal(err)
+	}
 	time.Sleep(100 * time.Millisecond)
 
 	_, err = ctrl.Connect(ctx, controller.Profile{

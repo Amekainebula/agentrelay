@@ -17,6 +17,7 @@ import (
 	"agentrelay/internal/agent"
 	"agentrelay/internal/mobilebridge"
 	"agentrelay/internal/netutil"
+	"agentrelay/internal/protocol"
 )
 
 type fileConfig struct {
@@ -29,6 +30,8 @@ type fileConfig struct {
 	RequireConfirm bool   `json:"require_confirm,omitempty"`
 	Shell          string `json:"shell,omitempty"`
 	TLSPin         string `json:"tls_pin,omitempty"`
+	AllowExec      bool   `json:"allow_exec,omitempty"`
+	Unattended     bool   `json:"unattended,omitempty"`
 	FilesOnly      bool   `json:"files_only,omitempty"`
 	AllowDesktop   bool   `json:"allow_desktop,omitempty"`
 	LogFile        string `json:"log_file,omitempty"`
@@ -40,10 +43,13 @@ type fileConfig struct {
 func main() {
 	server := flag.String("server", "", "relay server URL (e.g. wss://relay.example.com:9443)")
 	serverKey := flag.String("server-key", "", "optional relay shared key")
+	instanceID := flag.String("host-instance-id", "", "non-secret installation ID for device history")
 	deviceID := flag.String("id", "", "optional preferred 9-digit device ID")
 	staticCode := flag.String("code", "", "optional fixed access code (random if empty)")
 	rootDir := flag.String("root", "", "file root (disables command execution)")
 	readOnly := flag.Bool("readonly", false, "disable exec/write/upload/delete/mkdir")
+	allowExec := flag.Bool("allow-exec", false, "explicitly allow shell commands")
+	unattended := flag.Bool("unattended", false, "explicitly allow unattended pairing")
 	confirm := flag.Bool("confirm", false, "require y/n approval on target before pairing")
 	shell := flag.String("shell", "auto", "default shell: auto, pwsh, powershell, cmd, bash, sh")
 	pin := flag.String("tls-pin", "", "trusted SHA-256 certificate fingerprint")
@@ -58,6 +64,7 @@ func main() {
 	cfgPath := flag.String("config", "", "path to agent.json (defaults to ./agent.json next to exe)")
 	machine := flag.Bool("status-json", false, "emit structured agent state to stdout")
 	secretInput := flag.Bool("credentials-stdin", false, "read first JSON line from stdin for credentials")
+	trustedFile := flag.String("trusted-file", "", "optional JSON file path to persist host device whitelist")
 	ctrlBridge := flag.Bool("ctrl-bridge", false, "run loopback HTTP/WS remote controller bridge (for Android WebView)")
 	flag.Parse()
 	if *ctrlBridge {
@@ -109,7 +116,12 @@ func main() {
 
 	var fc fileConfig
 	if !*noConfig {
-		fc = loadFileConfig(*cfgPath)
+		var err error
+		fc, err = loadFileConfig(*cfgPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "配置加载失败，请检查路径、读取权限及 JSON 格式:", err)
+			os.Exit(2)
+		}
 	}
 	if *server == "" {
 		*server = fc.Server
@@ -131,7 +143,7 @@ func main() {
 	if *serverKey == "" {
 		*serverKey = netutil.EnvServerKey(*server)
 	}
-	*filesOnly = *filesOnly || fc.FilesOnly
+	*filesOnly, *confirm = safeDefaults(fc, *filesOnly, *confirm, *allowExec, *unattended)
 	*allowDesktop = *allowDesktop || fc.AllowDesktop
 	if *rootDir == "" {
 		*rootDir = fc.RootDir
@@ -139,8 +151,9 @@ func main() {
 	if !*readOnly {
 		*readOnly = fc.ReadOnly
 	}
-	if !*confirm {
-		*confirm = fc.RequireConfirm
+	if *noInteractive && *confirm && !*ping {
+		fmt.Fprintln(os.Stderr, "-no-interactive 无法响应本机确认。如确需无人值守，请显式使用 -unattended 并检查确认设置")
+		os.Exit(2)
 	}
 	if *shell == "auto" && fc.Shell != "" {
 		*shell = fc.Shell
@@ -185,10 +198,25 @@ func main() {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return
 	}
+	var (
+		outMu       sync.Mutex
+		enc         *json.Encoder
+		trustedList []protocol.TrustedPeer
+		protPaths   []string
+	)
+	if *machine {
+		enc = json.NewEncoder(os.Stdout)
+	}
+	tf := strings.TrimSpace(*trustedFile)
+	if tf != "" {
+		trustedList = loadTrustedPeersFile(tf)
+		protPaths = append(protPaths, filepath.Dir(tf))
+	}
+
 	client, err := agent.New(agent.Config{
-		ServerURL:      *server,
-		ServerKey:      *serverKey,
-		DeviceID:       *deviceID,
+		ServerURL: *server,
+		ServerKey: *serverKey,
+		DeviceID:  *deviceID, HostInstanceID: *instanceID,
 		StaticCode:     *staticCode,
 		RootDir:        *rootDir,
 		ReadOnly:       *readOnly,
@@ -202,6 +230,30 @@ func main() {
 		ProxyMode:      proxyMode,
 		ProxyURL:       proxyURL,
 		LocalAddr:      *localAddr,
+		TrustedPeers:   trustedList,
+		ProtectedPaths: protPaths,
+		SaveTrustedPeers: func(list []protocol.TrustedPeer) error {
+			if tf != "" {
+				return saveTrustedPeersFile(tf, list)
+			}
+			return nil
+		},
+		OnBindOffer: func(offer agent.BindOffer) {
+			if enc == nil {
+				return
+			}
+			outMu.Lock()
+			_ = enc.Encode(map[string]any{"event": "bind_offer", "offer": offer})
+			outMu.Unlock()
+		},
+		OnCmdError: func(msg string) {
+			if enc == nil {
+				return
+			}
+			outMu.Lock()
+			_ = enc.Encode(map[string]any{"event": "cmd_error", "error": msg})
+			outMu.Unlock()
+		},
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init agent failed: %v\n", err)
@@ -210,12 +262,10 @@ func main() {
 
 	if *machine {
 		client.SetOutput(io.Discard)
-		var mu sync.Mutex
 		var last uint64
-		enc := json.NewEncoder(os.Stdout)
 		client.SetOnChange(func() {
-			mu.Lock()
-			defer mu.Unlock()
+			outMu.Lock()
+			defer outMu.Unlock()
 			snap := client.Snapshot()
 			logs := snap.Logs
 			snap.Logs = nil
@@ -237,7 +287,11 @@ func main() {
 	}
 }
 
-func loadFileConfig(path string) fileConfig {
+func safeDefaults(fc fileConfig, filesOnly, confirm, allowExec, unattended bool) (bool, bool) {
+	return filesOnly || fc.FilesOnly || !(allowExec || fc.AllowExec), confirm || fc.RequireConfirm || !(unattended || fc.Unattended)
+}
+
+func loadFileConfig(path string) (fileConfig, error) {
 	candidates := []string{}
 	if path != "" {
 		candidates = append(candidates, path)
@@ -250,12 +304,67 @@ func loadFileConfig(path string) fileConfig {
 	for _, p := range candidates {
 		data, err := os.ReadFile(p)
 		if err != nil {
-			continue
+			if path == "" && os.IsNotExist(err) {
+				continue
+			}
+			return fileConfig{}, err
 		}
-		var fc fileConfig
-		if json.Unmarshal(data, &fc) == nil {
-			return fc
+		var fc *fileConfig
+		if err := json.Unmarshal(data, &fc); err != nil {
+			return fileConfig{}, fmt.Errorf("%s: %w", p, err)
+		}
+		if fc == nil {
+			return fileConfig{}, fmt.Errorf("%s: 配置必须为 JSON 对象", p)
+		}
+		return *fc, nil
+	}
+	return fileConfig{}, nil
+}
+
+func loadTrustedPeersFile(path string) []protocol.TrustedPeer {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var list []protocol.TrustedPeer
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil
+	}
+	out := make([]protocol.TrustedPeer, 0, len(list))
+	for _, p := range list {
+		pub := strings.ToLower(strings.TrimSpace(p.PubKeyHex))
+		if kid, err := protocol.KeyIDFromPubKeyHex(pub); err == nil {
+			p.KeyID = kid
+			p.PubKeyHex = pub
+			p.Permissions = protocol.NormalizePermissions(p.Permissions)
+			out = append(out, p)
 		}
 	}
-	return fileConfig{}
+	return out
+}
+
+func saveTrustedPeersFile(path string, list []protocol.TrustedPeer) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".trusted-peers-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(raw)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	// Parent dir is app-private (0700); 0644 keeps file readable by app UID even if written under root mode.
+	_ = os.Chmod(f.Name(), 0o644)
+	return os.Rename(f.Name(), path)
 }

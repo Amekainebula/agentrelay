@@ -147,19 +147,31 @@
 <button class="line" id="requireLocal" role="switch" onclick="toggleApproval()"><i data-icon="shield"></i>连接需确认<span class="end switch"></span></button>
 <button class="line" onclick="pingRelay()"><i data-icon="signal"></i>中继延迟<span class="end" id="btnPing">点击测速</span></button></div>
 <button id="btnToggle" class="btn outline" onclick="toggleRun()">启动被控</button>
-<button id="btnKick" class="btn btn-danger hidden" onclick="kickCtrl()">断开主控</button>
+<div class="row host-extra-acts">
+  <button id="btnHostTrustCurrent" class="btn btn-primary hidden" onclick="openHostQuickTrustModal()">一键信任当前设备</button>
+  <button id="btnHostRevokeElev" class="btn btn-danger hidden" onclick="revokeHostElevation()">收回本次提权</button>
+  <button id="btnKick" class="btn btn-danger hidden" onclick="kickCtrl()">断开主控</button>
+</div>
+<div id="hostWhitelistCard" class="card host-wl-card">
+  <div class="line" style="margin-bottom:8px">
+    <b class="grow" style="font-size:15px">信任设备白名单（免密直连）</b>
+    <button id="btnHostBindClear" class="mini-act hidden" onclick="clearHostBindOffers()">作废绑定码</button>
+    <button id="btnHostBindOffer" class="mini-act primary" onclick="openHostWlModal('bind')">生成绑定码</button>
+  </div>
+  <div id="hostBindOfferBox" class="wl-bind-box hidden">
+    <div class="line" style="margin-bottom:6px">
+      <b class="grow" style="font-size:12.5px">一次性绑定码（5 分钟有效，用完即焚）</b>
+      <button class="mini-act primary" onclick="copyHostBindOffer()">复制</button>
+    </div>
+    <code id="hostBindOfferCode" class="wl-bind-code"></code>
+    <small id="hostBindOfferMeta" style="margin-top:5px"></small>
+  </div>
+  <div id="hostWhitelistRows"></div>
+</div>
 </section>
 <section id="remote" class="hidden">
   <h1>远程控制</h1>
   <div id="rmPairSection" style="display:flex;flex-direction:column;gap:12px">
-    <div id="rmTrustedHostsWrap" class="hidden">
-      <div class="line" style="margin-bottom:6px">
-        <h2 style="font-size:16px">免密直连设备</h2>
-        <span class="end" style="font-size:12px">白名单一键连接</span>
-      </div>
-      <div id="rmTrustedHostsList" class="card" style="padding:2px 12px"></div>
-    </div>
-
     <div id="rmPairCard" class="card rm-pair-card">
       <div class="line" style="margin-bottom:12px">
         <b class="grow" style="font-size:15.5px">连接目标设备</b>
@@ -210,8 +222,11 @@
 
     <div id="rmRecentWrap" class="hidden">
       <div class="line" style="margin-bottom:6px">
-        <h2 style="font-size:16px">最近连接</h2>
-        <button class="link end" style="font-size:13px" onclick="rmClearRecent()">清除记录</button>
+        <h2 style="font-size:16px">可直连与最近连接设备</h2>
+        <div class="end" style="display:flex;gap:8px;align-items:center">
+          <button id="rmBtnProbe" class="mini-act" onclick="rmProbeDevices(true)">刷新状态</button>
+          <button class="link" style="font-size:13px" onclick="rmClearRecent()">清除记录</button>
+        </div>
       </div>
       <div id="rmRecentList" class="card" style="padding:2px 12px"></div>
     </div>
@@ -305,9 +320,9 @@
                 <span class="rm-tile-k">横屏</span>
                 <small>切换方向</small>
               </button>
-              <button class="rm-tile" onclick="rmOpenKeyboard()">
+              <button id="rmKeyboardBtn" class="rm-tile" onclick="rmOpenKeyboard()">
                 <span class="rm-tile-k">键盘</span>
-                <small>系统输入法</small>
+                <small>编辑后发送</small>
               </button>
               <button class="rm-tile" onclick="rmRightClick(true)">
                 <span class="rm-tile-k">右键</span>
@@ -423,7 +438,13 @@
       </div>
     </div>
 
-    <input id="rmKeyInput" class="rm-key-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+    <div id="rmKeyDock" class="rm-key-dock hidden" role="group" aria-label="远程输入">
+      <input id="rmKeyInput" class="rm-key-input" type="text" placeholder="输入后发送" enterkeyhint="send" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+      <button class="rm-key-send" onclick="rmCommitText()">发送</button>
+      <button onclick="rmDockKey('backspace')" aria-label="远程退格">退格</button>
+      <button onclick="rmDockKey('enter')" aria-label="远程回车">回车</button>
+      <button onclick="rmCloseKeyboard()" aria-label="收起键盘">收起</button>
+    </div>
   </div>
 </section>
 <section id="tx" class="hidden"><h1>传输</h1>
@@ -484,6 +505,10 @@
         <label class="toggle"><input id="allowExec" type="checkbox" /> 完整控制（允许执行系统命令）</label>
         <label class="toggle"><input id="readOnly" type="checkbox" /> 只读模式</label>
         <label class="toggle"><input id="confirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
+        <div class="title" style="margin:16px 0 6px">自动启动被控</div>
+        <label class="toggle"><input id="startOnBoot" type="checkbox" /> 开机解锁后在后台启动</label>
+        <label class="toggle"><input id="startOnOpen" type="checkbox" /> 打开应用时启动被控</label>
+        <small style="display:block;line-height:1.6">沿用已保存的权限和连接确认设置，运行时保留通知。小米等机型需允许系统自启动及后台运行。</small>
         <div class="row" style="margin-top:10px">
           <button class="btn btn-primary" onclick="saveAndApply()">保存并应用</button>
         </div>
@@ -519,14 +544,75 @@
 <p>仅允许你认识的设备连接。</p>
 <div class="row"><button class="btn" onclick="handleConfirm(false)">拒绝</button><button class="btn btn-primary" id="accept" onclick="handleConfirm(true)">允许本次连接</button></div>
 </div></div>
+
+<div id="elevateBox" class="hidden" role="dialog" aria-modal="true" aria-labelledby="elevTitle">
+<div class="sheet"><div class="grip"></div>
+<h1 id="elevTitle" class="line"><i data-icon="shield"></i>收到单次提权申请</h1>
+<div class="line caller"><i data-icon="devices"></i><b id="elevClientText" class="grow"></b><small id="elevTimer"></small></div>
+<div class="access">
+  <div class="line"><i data-icon="files"></i><div><b>申请临时开启权限</b><small id="elevPermsText"></small></div></div>
+  <div id="elevReasonRow" class="line hidden"><i data-icon="more"></i><div><b>申请说明</b><small id="elevReasonText"></small></div></div>
+</div>
+<p>仅本次连接有效，断开后自动恢复默认权限，也可随时收回。</p>
+<div class="row"><button class="btn" onclick="handleHostElevResp(false)">拒绝</button><button class="btn btn-primary" id="btnElevAccept" onclick="handleHostElevResp(true)">允许本次提权</button></div>
+</div></div>
+
+  <div id="hostQuickTrustModal" class="modal-bg hidden" onclick="if(event.target===this) closeHostQuickTrustModal()">
+    <div class="modal-card rm-del-card">
+      <div class="modal-head">一键信任当前连接设备</div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
+        <div id="hqtPeerMeta" class="rm-del-label"></div>
+        <div class="field" style="margin:0">
+          <label>设备备注名</label>
+          <input id="hqtName" type="text" placeholder="例如：我的电脑" />
+        </div>
+        <div class="wl-perm-summary">
+          <div><b>确认后将自动赋予以下默认权限：</b></div>
+          <div>• 免验证码，连接时仍需本机确认</div>
+          <div>• 仅允许在主机许可范围内浏览和下载文件</div>
+          <div>• 禁止写入、执行命令和桌面操控</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" onclick="closeHostQuickTrustModal()">取消</button>
+        <button id="btnHostQtSubmit" type="button" class="btn btn-primary" onclick="submitHostQuickTrust()" disabled>确认信任 (5s)</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="hostWlPermModal" class="modal-bg hidden" onclick="if(event.target===this) closeHostWlModal()">
+    <div class="modal-card rm-del-card">
+      <div id="hostWlModalTitle" class="modal-head">白名单权限设置</div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
+        <div class="field" style="margin:0">
+          <label>设备备注名</label>
+          <input id="hwlName" type="text" placeholder="例如：我的电脑" />
+        </div>
+        <label class="toggle"><input id="hwlFullTrust" type="checkbox" onchange="syncHostWlToggles()" /> 完全信赖（最高权限）</label>
+          <div style="font-size:12px;color:#b45309">普通设备受主机设置限制。完全信赖允许不限目录读写、执行命令和平台支持的桌面操控，覆盖主机限制。请仅授予本人管理的设备。</div>
+          <label class="toggle"><input id="hwlSkipConfirm" type="checkbox" /> 免确认直连（普通设备仍遵守主机确认设置）</label>
+        <label class="toggle"><input id="hwlAllowFiles" type="checkbox" checked onchange="syncHostWlToggles()" /> 允许文件管理（浏览、下载、上传）</label>
+        <label class="toggle"><input id="hwlReadOnly" type="checkbox" onchange="syncHostWlToggles()" /> 只读模式（禁止写入/删除/命令）</label>
+        <label class="toggle"><input id="hwlAllowExec" type="checkbox" onchange="syncHostWlToggles()" /> 允许执行系统命令（高危，建议按需提权）</label>
+        <div class="field" style="margin:2px 0 0">
+          <label>文件根目录限制（可选，留空不限制）</label>
+          <input id="hwlRootDir" type="text" placeholder="例如 /sdcard/Download" oninput="syncHostWlToggles()" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" onclick="closeHostWlModal()">取消</button>
+        <button id="btnHostWlSubmit" type="button" class="btn btn-primary" onclick="submitHostWlModal()">确定</button>
+      </div>
+    </div>
+  </div>
   <div id="rmElevModal" class="modal-bg hidden" onclick="if(event.target===this) rmCloseElevModal()">
     <div class="modal-card rm-del-card">
       <div class="modal-head">申请单次会话提权</div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
-        <div class="rm-del-label">需电脑端弹窗同意；仅本次连接全程有效，断开后自动恢复白名单默认权限。</div>
-        <label class="toggle"><input id="rmElUnlockWrite" type="checkbox" checked /> 解锁文件写入与删除（解除只读）</label>
-        <label class="toggle"><input id="rmElDesktopCtrl" type="checkbox" checked /> 开启远程桌面操控（画面 + 键鼠）</label>
-        <label class="toggle"><input id="rmElAllowExec" type="checkbox" /> 开启系统命令执行</label>
+        <div class="rm-del-label">需目标设备弹窗同意；仅展示当前尚未拥有的权限，仅本次连接全程有效，断开后自动恢复默认权限。</div>
+        <label id="rmElRowUnlockWrite" class="toggle"><input id="rmElUnlockWrite" type="checkbox" /> 解锁文件写入与删除（解除只读）</label>
+        <label id="rmElRowDesktopCtrl" class="toggle"><input id="rmElDesktopCtrl" type="checkbox" /> 开启远程桌面操控（画面 + 键鼠）</label>
+        <label id="rmElRowAllowExec" class="toggle"><input id="rmElAllowExec" type="checkbox" /> 开启系统命令执行</label>
         <div class="field" style="margin:2px 0 0">
           <label>申请说明（可选）</label>
           <input id="rmElReason" type="text" placeholder="例如：需要临时操作电脑" />
@@ -866,6 +952,14 @@
       );
       if (ok) el.checked = true;
     });
+    for (const id of ['startOnBoot','startOnOpen']) document.getElementById(id).addEventListener('change', async e => {
+      const el = e.target
+      if (!el.checked) return
+      el.checked = false
+      const when = id === 'startOnBoot' ? '开机解锁后' : '打开应用时'
+      const mode = document.getElementById('rootMode').checked ? '将使用 Root 模式。' : ''
+      el.checked = await appConfirm('确认自动启动被控？',when+'会自动启动被控服务并连接中继。'+mode+'保存后生效。')
+    })
     function saveSettingsOnly() {
       syncPermissions();
       const ok = AndroidBridge.saveSettings(JSON.stringify({
@@ -879,6 +973,8 @@
         allow_exec: document.getElementById('allowExec').checked,
         read_only: document.getElementById('readOnly').checked,
         require_confirm: document.getElementById('confirm').checked,
+        start_on_boot: document.getElementById('startOnBoot').checked,
+        start_on_open: document.getElementById('startOnOpen').checked,
       }));
       if (!ok) showAlert('warn', '无法保存', '请核对证书指纹，切换中继时先清空旧密钥、指纹和固定码', 3600);
       return ok;
@@ -964,6 +1060,9 @@
           document.getElementById('readOnly').checked = !!cur.settings.read_only;
           syncPermissions();
           document.getElementById('confirm').checked = !!cur.settings.require_confirm;
+          document.getElementById('startOnBoot').checked = !!cur.settings.start_on_boot;
+          document.getElementById('startOnOpen').checked = !!cur.settings.start_on_open;
+          if (cur.settings.launch_error) showAlert('warn','自动启动失败',cur.settings.launch_error,5000);
           if (cur.settings.server) {
             document.getElementById('settingsBody').classList.add('hidden');
             const txt = document.getElementById('settingsToggleTxt');
