@@ -4,7 +4,11 @@
 
 ## [Unreleased]
 
-### 2026-12-26 · `feat/android-shizuku` → `main`（Shizuku 模式、移动/平板远控适配、悬浮提示窗与后台保活）
+---
+
+## [v0.5.0] - 2026-12-26
+
+### 2026-12-26 · `feat/android-shizuku` → `main`（`ee388ff`）
 - **Android 零 Gradle Shizuku 模式**：
   - 新增纯 Java Binder 客户端（`BinderContainer`、`ShizukuProvider`、`ShizukuClient`），完整实现 Shizuku v13 握手、权限请求与 `newProcess` 提权启动，无需 Gradle 依赖。
   - 运行模式升级为三选一：**普通模式（免 Root） / Shizuku 模式（免 Root ADB 权限） / Root 模式**，支持实时状态展示与一键授权。
