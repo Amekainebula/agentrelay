@@ -35,6 +35,9 @@ var DefaultServerURL = ""
 
 // Settings stores user-editable preferences in %APPDATA%\AgentRelay\settings.json.
 type Settings struct {
+	LoginStart     bool   `json:"login_start"`
+	SilentStart    bool   `json:"silent_start"`
+	MinimizeTray   bool   `json:"minimize_tray"`
 	Server         string `json:"server"`
 	ServerKey      string `json:"server_key,omitempty"`
 	TLSPin         string `json:"tls_pin,omitempty"`
@@ -285,41 +288,50 @@ type App struct {
 	settingsWarning string
 	grant           *handoff
 	lastConfirmKey  string
+	lastElevateKey  string
+	identitySeed    string
+	identityKeyID   string
+	trustedPeers    []protocol.TrustedPeer
+	trustedHosts    []SavedTrustedHost
 	token           string
 	exePath         string
 
-	lifecycle      sync.Mutex // serialize host settings, pause and start
-	mu             sync.Mutex
-	settings       Settings
-	agentClient    *agent.Client
-	agentCancel    context.CancelFunc
-	agentRunning   bool
-	ctrlClient     *controller.Client
-	ctrlNotice     *DisconnectNotice
-	ctrlLastID     string
-	ctrlInfo       protocol.SysInfoResp
-	waitingConfirm bool
-	history        []controller.MCPEvent
-	ctrlLastHost   string
-	execCancel          context.CancelFunc
-	desktopStreamCancel context.CancelFunc
-	desktopStreamID     uint64
-	uploads             []*uploadEntry
-	uploadBusy     bool
-	downloads      []*downloadEntry
-	downloadBusy   bool
-	sseClients     map[chan struct{}]struct{}
-	activeSSE      int
-	shuttingDown   bool
-	shutdownCh     chan struct{}
-	shutdownOnce   sync.Once
-	exitTimer      *time.Timer
-	noAutoExit     bool
-	nativeMode     bool
+	lifecycle        sync.Mutex // serialize host settings, pause and start
+	mu               sync.Mutex
+	settings         Settings
+	agentClient      *agent.Client
+	agentCancel      context.CancelFunc
+	agentRunning     bool
+	ctrlClient       *controller.Client
+	ctrlNotice       *DisconnectNotice
+	ctrlLastID       string
+	ctrlInfo         protocol.SysInfoResp
+	ctrlSyncCancel   context.CancelFunc
+	ctrlPermEventSeq uint64
+	ctrlPermEventMsg string
+	ctrlPermEventKnd string
+	waitingConfirm   bool
+	history          []controller.MCPEvent
+	ctrlLastHost     string
+	execCancel       context.CancelFunc
+	desktopStream    *controller.DesktopStreamManager
+	uploads          []*uploadEntry
+	uploadBusy       bool
+	downloads        []*downloadEntry
+	downloadBusy     bool
+	sseClients       map[chan struct{}]struct{}
+	activeSSE        int
+	shuttingDown     bool
+	shutdownCh       chan struct{}
+	shutdownOnce     sync.Once
+	exitTimer        *time.Timer
+	noAutoExit       bool
+	nativeMode       bool
 }
 
 // Options configures GUI runtime behavior.
 type Options struct {
+	Login      bool
 	NoOpen     bool // do not auto-open window (for headless testing)
 	NoAutoExit bool // do not exit when UI SSE clients disconnect
 	ListenAddr string
@@ -335,15 +347,21 @@ func New(opts Options) *App {
 	}
 	settings, loadErr := readSettings()
 	host, _ := os.Hostname()
+	idSeed, idKeyID := loadOrCreateIdentitySeed()
 	app := &App{prefs: readPreferences(), hostname: host,
-		token:      hex.EncodeToString(buf),
-		exePath:    exe,
-		settings:   settings,
-		history:    controller.LoadMCPEvents(40),
-		ctrlClient: controller.New(),
-		sseClients: make(map[chan struct{}]struct{}),
-		shutdownCh: make(chan struct{}),
-		noAutoExit: opts.NoAutoExit,
+		identitySeed:  idSeed,
+		identityKeyID: idKeyID,
+		trustedPeers:  loadTrustedPeers(),
+		trustedHosts:  loadTrustedHosts(),
+		token:         hex.EncodeToString(buf),
+		exePath:       exe,
+		settings:      settings,
+		history:       controller.LoadMCPEvents(40),
+		ctrlClient:    controller.New(),
+		desktopStream: controller.NewDesktopStreamManager(false),
+		sseClients:    make(map[chan struct{}]struct{}),
+		shutdownCh:    make(chan struct{}),
+		noAutoExit:    opts.NoAutoExit,
 	}
 	if loadErr != nil {
 		app.settingsWarning = "无法读取本机配置或解锁凭据，未启动被控。请检查系统账户，重新保存将替换原配置。"
@@ -396,7 +414,15 @@ func resolveListenAddr(explicit string, savedPort int) string {
 func (a *App) Run(ctx context.Context, opts Options) error {
 	a.mu.Lock()
 	p := a.settings.UIPort
+	startup := a.settings
 	a.mu.Unlock()
+	if opts.Login && !startup.LoginStart {
+		return nil
+	}
+	if !opts.NoOpen && activateExisting(opts.Login) {
+		return nil
+	}
+	setMinimizeTray(startup.MinimizeTray)
 	addr := resolveListenAddr(opts.ListenAddr, p)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -438,7 +464,7 @@ func (a *App) Run(ctx context.Context, opts Options) error {
 		a.mu.Lock()
 		a.nativeMode = true
 		a.mu.Unlock()
-		usedNative := runNativeWindow(url, a.shutdownCh, a.requestShutdown)
+		usedNative := runNativeWindow(url, a.shutdownCh, a.requestShutdown, startup.SilentStart)
 		if !usedNative {
 			a.mu.Lock()
 			a.nativeMode = false
@@ -495,27 +521,44 @@ func (a *App) startAgent() error {
 		logFile = defaultAuditLogPath()
 	}
 	ag, err := agent.New(agent.Config{
-		ServerURL:      s.Server,
-		ServerKey:      s.ServerKey,
-		StaticCode:     s.StaticCode,
-		RootDir:        s.RootDir,
-		ReadOnly:       s.ReadOnly,
-		RequireConfirm: s.RequireConfirm,
-		Shell:          s.Shell,
-		TLSPin:         s.TLSPin,
-		FilesOnly:      !s.AllowExec,
-		AllowDesktop:   s.AllowDesktop && !s.ReadOnly && s.RootDir == "",
-		NoInteractive:  true,
-		LogFile:        logFile,
-		ProxyMode:      s.ProxyMode,
-		ProxyURL:       s.ProxyURL,
-		LocalAddr:      s.LocalAddr,
+		ServerURL: s.Server,
+		ServerKey: s.ServerKey,
+		DeviceID:  loadHostDeviceID(), HostInstanceID: a.identityKeyID,
+		StaticCode:       s.StaticCode,
+		RootDir:          s.RootDir,
+		ReadOnly:         s.ReadOnly,
+		RequireConfirm:   s.RequireConfirm,
+		Shell:            s.Shell,
+		TLSPin:           s.TLSPin,
+		FilesOnly:        !s.AllowExec,
+		AllowDesktop:     s.AllowDesktop && !s.ReadOnly && s.RootDir == "",
+		NoInteractive:    true,
+		LogFile:          logFile,
+		ProxyMode:        s.ProxyMode,
+		ProxyURL:         s.ProxyURL,
+		LocalAddr:        s.LocalAddr,
+		TrustedPeers:     append([]protocol.TrustedPeer(nil), a.trustedPeers...),
+		SaveTrustedPeers: saveTrustedPeers,
+		OnTrustedChanged: func(list []protocol.TrustedPeer) {
+			a.mu.Lock()
+			a.trustedPeers = append([]protocol.TrustedPeer(nil), list...)
+			a.mu.Unlock()
+
+			a.broadcastState()
+		},
 	})
 	if err != nil {
 		return err
 	}
 	ag.SetOutput(io.Discard)
+	var savedHostID string
 	ag.SetOnChange(func() {
+		snap := ag.Snapshot()
+		if snap.Ready && len(snap.DeviceID) == 9 && snap.DeviceID != savedHostID {
+			savedHostID = snap.DeviceID
+			saveHostDeviceID(snap.DeviceID)
+		}
+		winSetCaptureProtected(snap.Paired != "")
 		a.broadcastState()
 	})
 
@@ -550,6 +593,7 @@ func (a *App) stopAgent() {
 	if ag != nil {
 		ag.Stop()
 	}
+	winSetCaptureProtected(false)
 	a.broadcastState()
 }
 
@@ -592,18 +636,42 @@ func (a *App) buildState() map[string]any {
 	if ag != nil && running {
 		snap = ag.Snapshot()
 	} else {
+		a.mu.Lock()
+		tp := append([]protocol.TrustedPeer(nil), a.trustedPeers...)
+		a.mu.Unlock()
 		snap = agent.Snapshot{
-			ServerURL: s.Server,
+			ServerURL:    s.Server,
 			ReadOnly:     s.ReadOnly,
 			FilesOnly:    !s.AllowExec || s.ReadOnly || s.RootDir != "",
 			AllowDesktop: s.AllowDesktop && !s.ReadOnly && s.RootDir == "",
 			RootDir:      s.RootDir,
-			Shell:     s.Shell,
-			Logs:      []agent.LogEntry{},
+			Shell:        s.Shell,
+			TrustedPeers: tp,
+			Logs:         []agent.LogEntry{},
 		}
 	}
 	winSetTrayStatus(formatTrayStatus(running, s.Server, snap))
 	a.maybeNotifyConfirm(snap.PendingConfirm)
+	if snap.PendingElevation != nil {
+		key := fmt.Sprintf("%s|%d", snap.PendingElevation.ClientName, snap.PendingElevation.ExpiresAt)
+		a.mu.Lock()
+		first := key != a.lastElevateKey
+		if first {
+			a.lastElevateKey = key
+		}
+		a.mu.Unlock()
+		if first {
+			who := strings.TrimSpace(snap.PendingElevation.ClientName)
+			if who == "" {
+				who = "远端设备"
+			}
+			winNotifyConfirm("单次提权申请", who+" 申请提升本次会话权限")
+		}
+	} else {
+		a.mu.Lock()
+		a.lastElevateKey = ""
+		a.mu.Unlock()
+	}
 
 	var ctrlInfo map[string]any
 	connected := a.ctrlClient.Connected()
@@ -619,11 +687,18 @@ func (a *App) buildState() map[string]any {
 	}
 	notice := a.ctrlNotice
 	info, history, waiting := a.ctrlInfo, a.history, a.waitingConfirm
+	permSeq, permMsg, permKnd := a.ctrlPermEventSeq, a.ctrlPermEventMsg, a.ctrlPermEventKnd
+	trustedHosts := append([]SavedTrustedHost(nil), a.trustedHosts...)
+	idKeyID := a.identityKeyID
 	a.mu.Unlock()
 	if connected {
 		ctrlInfo = map[string]any{
-			"connected": true, "sys_info": info,
-			"target": a.ctrlClient.Target(),
+			"connected":      true,
+			"sys_info":       info,
+			"target":         a.ctrlClient.Target(),
+			"perm_event_seq": permSeq,
+			"perm_event_msg": permMsg,
+			"perm_event_knd": permKnd,
 		}
 	} else {
 		ctrlInfo = map[string]any{
@@ -638,6 +713,8 @@ func (a *App) buildState() map[string]any {
 	s.KeepBackground = s.CloseBehavior == "tray"
 	return map[string]any{
 		"hostname": host, "theme": theme, "recent": recent, "relay_scope": configuredScope, "ctrl_scope": scope,
+		"identity_key_id":   idKeyID,
+		"trusted_hosts":     trustedHosts,
 		"settings_warning":  warning,
 		"agent_running":     running,
 		"agent":             snap,
@@ -899,8 +976,19 @@ func (a *App) handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, a.buildState())
 	}))
+	mux.HandleFunc("/api/agent/whitelist", api(a.handleWhitelist))
+	mux.HandleFunc("/api/agent/whitelist/remove", api(a.handleWhitelistRemove))
+	mux.HandleFunc("/api/agent/whitelist/trust-current", api(a.handleWhitelistTrustCurrent))
+	mux.HandleFunc("/api/agent/whitelist/bind-offer", api(a.handleWhitelistBindOffer))
+	mux.HandleFunc("/api/agent/whitelist/bind-clear", api(a.handleWhitelistBindClear))
+	mux.HandleFunc("/api/agent/elevation/respond", api(a.handleElevationRespond))
+	mux.HandleFunc("/api/agent/elevation/revoke", api(a.handleElevationRevoke))
 
 	mux.HandleFunc("/api/agent/settings", api(func(w http.ResponseWriter, r *http.Request) {
+		if err := a.requireLocalPhysicalWhenPaired(); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+			return
+		}
 		a.lifecycle.Lock()
 		defer a.lifecycle.Unlock()
 		var s Settings
@@ -962,7 +1050,7 @@ func (a *App) handler() http.Handler {
 			s.AllowExec = false
 			s.AllowDesktop = false
 		}
-		if err := saveSettings(s); err != nil {
+		if err := saveLaunchSettings(prev, s); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -974,6 +1062,7 @@ func (a *App) handler() http.Handler {
 		a.settings = s
 		a.mu.Unlock()
 		winSetCloseBehavior(s.CloseBehavior)
+		setMinimizeTray(s.MinimizeTray)
 		a.ctrlClient.SetTransferWindow(s.effectiveWindow())
 		needRestart := prev.Server != s.Server ||
 			prev.ServerKey != s.ServerKey ||
@@ -1055,41 +1144,17 @@ func (a *App) handler() http.Handler {
 		profile := s.profileFor(srv)
 		profile.DeviceID = body.ID
 		profile.AccessCode = body.Code
-		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
-		defer cancel()
-		await := func(wait bool) { a.mu.Lock(); a.waitingConfirm = wait; a.broadcastStateLocked(); a.mu.Unlock() }
-		target, err := a.ctrlClient.ConnectWithStatus(ctx, profile, await)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		a.mu.Lock()
-		a.ctrlNotice = nil
-		a.ctrlInfo = protocol.SysInfoResp{ReadOnly: true, FilesOnly: true}
-		a.ctrlLastID = target.DeviceID
-		a.ctrlLastHost = target.Hostname
-		a.ctrlScope = relayScope(srv)
-		prefErr := a.rememberLocked(srv, target)
-		a.mu.Unlock()
-		infoCtx, icancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer icancel()
-		info, infoErr := a.ctrlClient.SysInfo(infoCtx)
-		if infoErr != nil {
-			info.ReadOnly = true
-			info.FilesOnly = true
-		}
-		a.mu.Lock()
-		a.ctrlInfo = info
-		a.mu.Unlock()
-		a.broadcastState()
-		writeJSON(w, http.StatusOK, map[string]any{
-			"target":   target,
-			"sys_info": info, "recent_saved": prefErr == nil,
-		})
+		a.completeCtrlConnect(w, r, srv, profile, false)
 	}))
+	mux.HandleFunc("/api/ctrl/connect-trusted", api(a.handleCtrlConnectTrusted))
+	mux.HandleFunc("/api/ctrl/connect-bind", api(a.handleCtrlConnectBind))
+	mux.HandleFunc("/api/ctrl/trusted-hosts/remove", api(a.handleCtrlTrustedHostsRemove))
+	mux.HandleFunc("/api/ctrl/probe-devices", api(a.handleCtrlProbeDevices))
+	mux.HandleFunc("/api/ctrl/elevate", api(a.handleCtrlElevate))
 
 	mux.HandleFunc("/api/ctrl/disconnect", api(func(w http.ResponseWriter, r *http.Request) {
 		a.cancelDesktopStream()
+		a.stopCtrlSysInfoSync()
 		a.mu.Lock()
 		a.ctrlNotice = nil
 		if a.execCancel != nil {

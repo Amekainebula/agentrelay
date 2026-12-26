@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -20,8 +21,9 @@ import (
 
 // Manager handles sandboxed filesystem operations and chunked transfers.
 type Manager struct {
-	rootDir  string
-	readOnly bool
+	rootDir       string
+	readOnly      bool
+	protectedDirs []string
 
 	commitMu  sync.Mutex // serialize edits, replacement and deletion by this agent
 	mu        sync.Mutex
@@ -75,11 +77,98 @@ func New(rootDir string, readOnly bool) (*Manager, error) {
 		cleanRoot = filepath.Clean(abs)
 	}
 	return &Manager{
-		rootDir:   cleanRoot,
-		readOnly:  readOnly,
-		uploads:   make(map[string]*uploadSession),
-		downloads: make(map[string]*downloadSession),
+		rootDir:       cleanRoot,
+		readOnly:      readOnly,
+		protectedDirs: defaultProtectedDirs(),
+		uploads:       make(map[string]*uploadSession),
+		downloads:     make(map[string]*downloadSession),
 	}, nil
+}
+
+func defaultProtectedDirs() []string {
+	var dirs []string
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		for _, sub := range []string{"AgentRelay", "agentrelay"} {
+			p := filepath.Clean(filepath.Join(cfgDir, sub))
+			if res, rerr := resolveWithExistingAncestor(p); rerr == nil {
+				p = res
+			}
+			dirs = append(dirs, p)
+		}
+	}
+	return dirs
+}
+
+// AddProtectedPaths registers additional directories or files that remote
+// filesystem operations are forbidden to read, modify, or delete.
+func (m *Manager) AddProtectedPaths(paths ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, raw := range paths {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		abs, err := filepath.Abs(raw)
+		if err != nil {
+			continue
+		}
+		if res, rerr := resolveWithExistingAncestor(abs); rerr == nil {
+			abs = res
+		}
+		m.protectedDirs = append(m.protectedDirs, filepath.Clean(abs))
+	}
+}
+
+func stripWindowsDevicePrefix(p string) string {
+	if runtime.GOOS != "windows" {
+		return p
+	}
+	if strings.HasPrefix(p, `\\?\UNC\`) || strings.HasPrefix(p, `\\?\unc\`) {
+		return `\\` + p[len(`\\?\UNC\`):]
+	}
+	if strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\.\`) {
+		return p[4:]
+	}
+	return p
+}
+
+func sameOrChildPath(parent, target string) bool {
+	parent = filepath.Clean(stripWindowsDevicePrefix(parent))
+	target = filepath.Clean(stripWindowsDevicePrefix(target))
+	if runtime.GOOS == "windows" {
+		parent = strings.ToLower(parent)
+		target = strings.ToLower(target)
+	}
+	rel, err := filepath.Rel(parent, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func (m *Manager) isProtected(resolved string) bool {
+	m.mu.Lock()
+	dirs := append([]string(nil), m.protectedDirs...)
+	m.mu.Unlock()
+	for _, pd := range dirs {
+		if pd != "" && sameOrChildPath(pd, resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) containsProtected(resolved string) bool {
+	m.mu.Lock()
+	dirs := append([]string(nil), m.protectedDirs...)
+	m.mu.Unlock()
+	for _, pd := range dirs {
+		if pd != "" && sameOrChildPath(resolved, pd) {
+			return true
+		}
+	}
+	return false
 }
 
 // RootDir returns the configured sandbox root directory, or empty string.
@@ -102,25 +191,27 @@ func (m *Manager) DefaultCwd() string {
 // Resolve validates and resolves a user-supplied path against the sandbox root.
 func (m *Manager) Resolve(p string) (string, error) {
 	p = strings.TrimSpace(p)
-	if p == "" || p == "." {
-		return m.DefaultCwd(), nil
-	}
 
 	var candidate string
-	if filepath.IsAbs(p) {
+	if p == "" || p == "." {
+		candidate = filepath.Clean(m.DefaultCwd())
+	} else if filepath.IsAbs(p) {
 		candidate = filepath.Clean(p)
 	} else {
 		candidate = filepath.Clean(filepath.Join(m.DefaultCwd(), p))
-	}
-
-	if m.rootDir == "" {
-		return candidate, nil
 	}
 
 	// Evaluate symlinks for the deepest existing ancestor so non-existent targets stay checked.
 	resolved, err := resolveWithExistingAncestor(candidate)
 	if err != nil {
 		return "", err
+	}
+	if m.isProtected(resolved) || m.isProtected(candidate) {
+		return "", errors.New("安全拦截：禁止远程访问 AgentRelay 安全配置目录")
+	}
+
+	if m.rootDir == "" {
+		return candidate, nil
 	}
 
 	rel, err := filepath.Rel(m.rootDir, resolved)
@@ -418,6 +509,13 @@ func (m *Manager) Delete(req protocol.DeleteReq) (protocol.DeleteResp, error) {
 	}
 	if m.rootDir != "" && clean == m.rootDir {
 		return protocol.DeleteResp{}, errors.New("refusing to delete sandbox root directory")
+	}
+	resolved, rerr := resolveWithExistingAncestor(clean)
+	if rerr != nil {
+		return protocol.DeleteResp{}, rerr
+	}
+	if m.containsProtected(resolved) || m.containsProtected(clean) {
+		return protocol.DeleteResp{}, errors.New("安全拦截：禁止删除包含 AgentRelay 安全配置目录的路径")
 	}
 	info, err := os.Lstat(clean)
 	if err != nil {

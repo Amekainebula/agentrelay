@@ -97,9 +97,12 @@ type RegisteredPayload struct {
 	BinaryFrames bool   `json:"binary_frames,omitempty"`
 }
 
-// SetAuthPayload registers the SHA-256 hash of "device_id:normalized_code".
+// SetAuthPayload registers the SHA-256 hash of "device_id:normalized_code",
+// plus optional whitelisted controller public keys and single-use binding token hashes.
 type SetAuthPayload struct {
-	CodeHash string `json:"code_hash"`
+	CodeHash    string            `json:"code_hash"`
+	TrustedKeys []TrustedKeyEntry `json:"trusted_keys,omitempty"`
+	BindTokens  []BindTokenAuth   `json:"bind_tokens,omitempty"`
 }
 
 // PairInitPayload starts pairing from a controller.
@@ -107,6 +110,9 @@ type PairInitPayload struct {
 	DeviceID   string `json:"device_id"`
 	ClientName string `json:"client_name,omitempty"`
 	ServerKey  string `json:"server_key,omitempty"`
+	AuthMode   string `json:"auth_mode,omitempty"` // "" (code) | "trusted" | "bind"
+	KeyID      string `json:"key_id,omitempty"`
+	PubKeyHex  string `json:"pub_key_hex,omitempty"`
 }
 
 // PairChallengePayload returns a random one-time nonce to the controller.
@@ -114,11 +120,13 @@ type PairChallengePayload struct {
 	RequireConfirm bool   `json:"require_confirm,omitempty"`
 	DeviceID       string `json:"device_id"`
 	Nonce          string `json:"nonce"`
+	AuthMode       string `json:"auth_mode,omitempty"`
 }
 
-// PairAuthPayload proves possession of the access code without sending it in plaintext.
+// PairAuthPayload proves possession of the access code, trusted Ed25519 key, or single-use bind token.
 type PairAuthPayload struct {
-	Proof string `json:"proof"`
+	Proof   string `json:"proof"`
+	PeerSig string `json:"peer_sig,omitempty"` // Ed25519 signature proving ownership of PubKeyHex
 }
 
 // PairOKPayload confirms pairing succeeded.
@@ -128,10 +136,14 @@ type PairOKPayload struct {
 	OS           string `json:"os"`
 	Arch         string `json:"arch"`
 	BinaryFrames bool   `json:"binary_frames,omitempty"`
+	AuthMode     string `json:"auth_mode,omitempty"`
 }
 
 // PairConfirmPayload asks the agent user to confirm an incoming pairing request.
 type PairConfirmPayload struct {
+	AuthMode   string `json:"auth_mode,omitempty"`
+	KeyID      string `json:"key_id,omitempty"`
+	BindID     string `json:"bind_id,omitempty"`
 	ClientName string `json:"client_name"`
 	RemoteAddr string `json:"remote_addr"`
 }
@@ -146,6 +158,12 @@ type PairDecisionPayload struct {
 type PairedPayload struct {
 	ClientName string `json:"client_name"`
 	RemoteAddr string `json:"remote_addr"`
+	AuthMode   string `json:"auth_mode,omitempty"`
+	KeyID      string `json:"key_id,omitempty"`
+	PubKeyHex  string `json:"pub_key_hex,omitempty"`
+	Nonce      string `json:"nonce,omitempty"`
+	PeerSig    string `json:"peer_sig,omitempty"`
+	BindID     string `json:"bind_id,omitempty"`
 }
 
 // AuthFailedPayload notifies the agent of a failed pairing attempt.
@@ -157,44 +175,55 @@ type AuthFailedPayload struct {
 
 // RPC action names handled by the target agent.
 const (
-	ActionSysInfo       = "sys_info"
-	ActionExec          = "exec"
-	ActionListDir       = "list_dir"
-	ActionStatFile      = "stat_file"
-	ActionReadFile      = "read_file"
-	ActionEditFile      = "edit_file" // Older agents must reject conditional saves rather than overwrite.
-	ActionWriteFile     = "write_file"
-	ActionMkdir         = "mkdir"
-	ActionDeletePath    = "delete_path"
-	ActionUploadBegin   = "upload_begin"
-	ActionUploadChunk   = "upload_chunk"
-	ActionUploadCommit  = "upload_commit"
-	ActionUploadAbort   = "upload_abort"
+	ActionSysInfo        = "sys_info"
+	ActionExec           = "exec"
+	ActionListDir        = "list_dir"
+	ActionStatFile       = "stat_file"
+	ActionReadFile       = "read_file"
+	ActionEditFile       = "edit_file" // Older agents must reject conditional saves rather than overwrite.
+	ActionWriteFile      = "write_file"
+	ActionMkdir          = "mkdir"
+	ActionDeletePath     = "delete_path"
+	ActionUploadBegin    = "upload_begin"
+	ActionUploadChunk    = "upload_chunk"
+	ActionUploadCommit   = "upload_commit"
+	ActionUploadAbort    = "upload_abort"
 	ActionDownloadBegin  = "download_begin"
 	ActionDownloadChunk  = "download_chunk"
 	ActionDownloadEnd    = "download_end"
 	ActionScreenList     = "screen_list"
 	ActionScreenCapture  = "screen_capture"
-	ActionMouseInput    = "mouse_input"
-	ActionKeyboardInput = "keyboard_input"
+	ActionMouseInput     = "mouse_input"
+	ActionKeyboardInput  = "keyboard_input"
 	ActionDesktopBatch   = "desktop_batch"
 	ActionDesktopRelease = "desktop_release"
+	ActionAudioPull      = "audio_pull"
+	ActionElevateRequest = "elevate_request"
 	ActionUITree         = "ui_tree"
 )
 
-// SysInfoResp describes the target machine environment.
+// SysInfoResp describes the target machine environment and effective session permissions.
 type SysInfoResp struct {
-	FilesOnly    bool   `json:"files_only"`
-	AllowDesktop bool   `json:"allow_desktop,omitempty"`
-	Hostname     string `json:"hostname"`
-	OS        string `json:"os"`
-	Arch      string `json:"arch"`
-	Username  string `json:"username"`
-	HomeDir   string `json:"home_dir"`
-	Cwd       string `json:"cwd"`
-	Shell     string `json:"shell"`
-	RootDir   string `json:"root_dir,omitempty"`
-	ReadOnly  bool   `json:"read_only"`
+	FilesOnly       bool               `json:"files_only"`
+	AllowDesktop    bool               `json:"allow_desktop,omitempty"`
+	DesktopViewOnly bool               `json:"desktop_view_only,omitempty"`
+	AllowFiles      bool               `json:"allow_files,omitempty"`
+	Hostname        string             `json:"hostname"`
+	OS              string             `json:"os"`
+	Arch            string             `json:"arch"`
+	Username        string             `json:"username"`
+	HomeDir         string             `json:"home_dir"`
+	Cwd             string             `json:"cwd"`
+	Shell           string             `json:"shell"`
+	RootDir         string             `json:"root_dir,omitempty"`
+	ReadOnly        bool               `json:"read_only"`
+	HostInstanceID  string             `json:"host_instance_id,omitempty"` // display history only, never used to grant trust
+	HostDeviceID    string             `json:"host_device_id,omitempty"`
+	AuthMode        string             `json:"auth_mode,omitempty"`
+	Trusted         bool               `json:"trusted,omitempty"`
+	PeerKeyID       string             `json:"peer_key_id,omitempty"`
+	Elevated        bool               `json:"elevated,omitempty"`
+	Permissions     *DevicePermissions `json:"permissions,omitempty"`
 }
 
 // ExecReq requests remote command execution.
@@ -580,6 +609,7 @@ type ScreenCaptureReq struct {
 	MaxWidth      int         `json:"max_width,omitempty"`  // default 1280, max 2560
 	Format        string      `json:"format,omitempty"`     // "jpeg" (default) or "png"
 	Quality       int         `json:"quality,omitempty"`    // 30..95 (default 80)
+	MaxBytes      int         `json:"max_bytes,omitempty"`  // optional per-frame byte budget for bitrate control
 	DrawCursor    *bool       `json:"draw_cursor,omitempty"`
 	Binary        bool        `json:"binary,omitempty"`
 	PrevHash      string      `json:"prev_hash,omitempty"`      // optional previous frame hash to skip encoding unchanged frames
@@ -677,6 +707,27 @@ type DesktopBatchResp struct {
 	CursorX    int                `json:"cursor_x"`
 	CursorY    int                `json:"cursor_y"`
 	Screenshot *ScreenCaptureResp `json:"screenshot,omitempty"`
+}
+
+// AudioPullReq requests the next system audio chunk (or stops audio capture when Enable is false).
+type AudioPullReq struct {
+	Enable   bool `json:"enable"`
+	MuteHost bool `json:"mute_host,omitempty"`
+	Binary   bool `json:"binary,omitempty"`
+	MaxBytes int  `json:"max_bytes,omitempty"`
+}
+
+// AudioPullResp returns PCM16 stereo audio chunk metadata (binary payload in Envelope.Binary or base64 fallback).
+type AudioPullResp struct {
+	SampleRate int    `json:"sample_rate"`
+	Channels   int    `json:"channels"`
+	Seq        uint64 `json:"seq,omitempty"`
+	Silent     bool   `json:"silent,omitempty"`
+	HostMuted  bool   `json:"host_muted,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	Bytes      int    `json:"bytes,omitempty"`
+	Binary     bool   `json:"binary,omitempty"`
+	DataBase64 string `json:"data_base64,omitempty"`
 }
 
 // WindowInfo describes one visible top-level window on the target machine.

@@ -91,13 +91,14 @@ func main() {
 
 func runGUI(args []string) {
 	fs := flag.NewFlagSet("gui", flag.ExitOnError)
+	login := fs.Bool("login", false, "started at Windows login")
 	noOpen := fs.Bool("no-open", false, "do not auto-open app window")
 	noAutoExit := fs.Bool("no-auto-exit", false, "keep running when window closes")
 	addr := fs.String("listen", "", "local UI listen address (overrides saved ui_port)")
 	_ = fs.Parse(args)
 
 	opts := gui.Options{
-		NoOpen:     *noOpen,
+		Login: *login, NoOpen: *noOpen,
 		NoAutoExit: *noAutoExit,
 		ListenAddr: *addr,
 	}
@@ -117,6 +118,8 @@ func runHeadlessAgent(args []string) {
 	staticCode := fs.String("code", "", "optional fixed access code")
 	rootDir := fs.String("root", "", "file root (disables command execution)")
 	readOnly := fs.Bool("readonly", false, "read-only mode")
+	allowExec := fs.Bool("allow-exec", false, "explicitly allow shell commands")
+	unattended := fs.Bool("unattended", false, "explicitly allow unattended pairing")
 	confirm := fs.Bool("confirm", false, "require confirmation on target")
 	shell := fs.String("shell", "auto", "default shell")
 	pin := fs.String("tls-pin", "", "trusted SHA-256 certificate fingerprint")
@@ -134,10 +137,10 @@ func runHeadlessAgent(args []string) {
 		StaticCode:     *staticCode,
 		RootDir:        *rootDir,
 		ReadOnly:       *readOnly,
-		RequireConfirm: *confirm,
+		RequireConfirm: *confirm || !*unattended,
 		Shell:          *shell,
 		TLSPin:         *pin,
-		FilesOnly:      *filesOnly,
+		FilesOnly:      *filesOnly || !*allowExec,
 		AllowDesktop:   *allowDesktop,
 		NoInteractive:  false,
 	})

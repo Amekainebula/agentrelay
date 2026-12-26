@@ -41,6 +41,22 @@ Written in pure Go as a single binary with zero runtime dependencies. No OpenSSH
 
 ---
 
+## Autostart & Mobile Remote Control
+
+- **Windows**: Configure login autostart (`HKCU\...\Run`), silent start, minimize to tray, and auto-start host mode separately in Settings. Login autostart records the current `.exe` path — if you move the binary, toggle it off and back on. Click the tray icon or reopen the app to restore a silent-started instance. Pausing host mode cancels auto-start on the next launch.
+- **Android**: In **Settings → Connection & Security**, optionally enable starting host mode after boot unlock or on app open, then tap **Save & Apply**. The foreground service keeps its system notification; vendor ROMs may require allowing autostart/background execution. Manually stopping the service preserves saved options.
+- All new autostart toggles default to **off**. Verify permissions, connection confirmation, and Android Root mode before enabling; autostart never auto-approves incoming pairings.
+- **Mobile Remote Desktop Input**: Open the floating ball → **Keyboard** to compose text locally (including Chinese IME) in a bottom single-line bar, then tap **Send**; **Backspace** and **Enter** act directly on the remote host. If a landscape soft keyboard leaves too little vertical space on a phone, it temporarily switches to portrait while typing and restores landscape on dismiss. Two-finger pinch zooms around the pinch midpoint.
+
+## Whitelist & Temporary Elevation
+
+- Existing whitelisted peers default to ordinary devices capped by host settings. One-click trust defaults to read-only file access with per-connection local confirmation.
+- Ordinary peers can only access the intersection of host and per-device root directories; temporary elevations also obey host caps and reset on disconnect or permission edits.
+- **Full Trust** explicitly grants unrestricted file read/write, command execution, and supported desktop control (OS permissions and protected config paths still apply). Skipping confirmation is toggled separately.
+- Upgrade both the relay server and clients together so full authorization scopes and confirmed bind invites work properly.
+
+---
+
 ## Build from Source
 
 Requires Go 1.26.4 (no CGO needed).
@@ -172,11 +188,11 @@ The same `AgentRelay.exe` binary also provides a headless CLI:
 
 Only fully loaded, versioned text can be saved. Download larger files (over 1 MiB) and files from older hosts. Reopen the file if its contents changed.
 
-Pass `write` options before the path, with exactly one of `--content` and `--stdin`. Use `--content=` for intentional truncation. Headless hosts allow commands unless `-root`, `-files-only` or `-readonly` is set. Clients only read `AGENTRELAY_SERVER_KEY` for the relay specified by `AGENTRELAY_SERVER`.
+Pass `write` options before the path, with exactly one of `--content` and `--stdin`. Use `--content=` for intentional truncation. Command-line hosts default to file management with local confirmation. Opt into commands with `-allow-exec` and unattended access with `-unattended`. Restrictions take priority. Ordinary whitelist permissions and temporary elevations are capped by the host. Full trust explicitly grants all available capabilities, including shell and unrestricted file scope. Skipping confirmation is separate. Upgrade the relay and clients together. Clients only read `AGENTRELAY_SERVER_KEY` for the relay specified by `AGENTRELAY_SERVER`.
 
 ### Android (ARM64)
 
-- **App (recommended)**: Install `AgentRelay-android-arm64.apk` from Releases for the redesigned bottom-tab GUI, Light/Dark/System themes, masked pairing code, bottom-sheet incoming connection approval, transfer pause/resume, customizable transfer directory (default `/sdcard/Download/`), deleted-file status tracking, and optional Root mode.
+- **App (recommended)**: Install `AgentRelay-android-arm64.apk` from Releases for the bottom-tab GUI, Light/Dark/System themes, masked pairing code, bottom-sheet incoming connection approval, customizable transfer directory (default `/sdcard/Download/`), optional Root mode, plus the **Remote** tab to control another device's desktop (switchable Trackpad / Direct Touch, pinch-zoom, landscape fullscreen, IME & shortcuts) and browse/download/upload remote files.
 - **CLI (Termux / `/data/local/tmp`)**:
   ```bash
   chmod +x agentrelay-agent-linux-arm64

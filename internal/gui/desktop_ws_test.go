@@ -15,53 +15,63 @@ import (
 
 func TestDesktopInputQueueCoalescingAndOrder(t *testing.T) {
 	q := newDesktopInputQueue()
-	defer q.close()
+	defer q.Close()
 
 	intPtr := func(v int) *int { return &v }
 	for i := 1; i <= 5; i++ {
-		q.pushMove(protocol.MouseInputReq{Op: "move", X: intPtr(i * 10), Y: intPtr(i * 20)})
+		q.PushMove(protocol.MouseInputReq{Op: "move", X: intPtr(i * 10), Y: intPtr(i * 20)})
 	}
-	item, ok := q.pop()
-	if !ok || item.mouse == nil || *item.mouse.X != 50 || *item.mouse.Y != 100 {
+	item, ok := q.Pop()
+	if !ok || item.Mouse == nil || *item.Mouse.X != 50 || *item.Mouse.Y != 100 {
 		t.Fatalf("expected coalesced latest move (50,100), got ok=%v item=%+v", ok, item)
 	}
 
 	// Discrete down/up events stay ordered and supersede stale move when carrying coords.
-	q.pushMove(protocol.MouseInputReq{Op: "move", X: intPtr(1), Y: intPtr(2)})
-	q.pushEvent(desktopInputItem{mouse: &protocol.MouseInputReq{Op: "down", X: intPtr(80), Y: intPtr(90), Button: "left"}})
-	q.pushEvent(desktopInputItem{key: &protocol.KeyboardInputReq{Op: "press", Key: "enter"}})
+	q.PushMove(protocol.MouseInputReq{Op: "move", X: intPtr(1), Y: intPtr(2)})
+	q.PushEvent(desktopInputItem{Mouse: &protocol.MouseInputReq{Op: "down", X: intPtr(80), Y: intPtr(90), Button: "left"}})
+	q.PushEvent(desktopInputItem{Key: &protocol.KeyboardInputReq{Op: "press", Key: "enter"}})
 
-	first, ok := q.pop()
-	if !ok || first.mouse == nil || first.mouse.Op != "down" || *first.mouse.X != 80 {
+	first, ok := q.Pop()
+	if !ok || first.Mouse == nil || first.Mouse.Op != "down" || *first.Mouse.X != 80 {
 		t.Fatalf("expected down first, got %+v", first)
 	}
-	second, ok := q.pop()
-	if !ok || second.key == nil || second.key.Key != "enter" {
+	second, ok := q.Pop()
+	if !ok || second.Key == nil || second.Key.Key != "enter" {
 		t.Fatalf("expected enter second, got %+v", second)
 	}
 
 	// A drag move arriving AFTER mouse down must NOT be wiped when popping down.
-	q.pushEvent(desktopInputItem{mouse: &protocol.MouseInputReq{Op: "down", X: intPtr(10), Y: intPtr(10), Button: "left"}})
-	q.pushMove(protocol.MouseInputReq{Op: "move", X: intPtr(120), Y: intPtr(140)})
-	evDown, ok := q.pop()
-	if !ok || evDown.mouse == nil || evDown.mouse.Op != "down" {
+	q.PushEvent(desktopInputItem{Mouse: &protocol.MouseInputReq{Op: "down", X: intPtr(10), Y: intPtr(10), Button: "left"}})
+	q.PushMove(protocol.MouseInputReq{Op: "move", X: intPtr(120), Y: intPtr(140)})
+	evDown, ok := q.Pop()
+	if !ok || evDown.Mouse == nil || evDown.Mouse.Op != "down" {
 		t.Fatalf("expected down, got %+v", evDown)
 	}
-	evDrag, ok := q.pop()
-	if !ok || evDrag.mouse == nil || evDrag.mouse.Op != "move" || *evDrag.mouse.X != 120 {
+	evDrag, ok := q.Pop()
+	if !ok || evDrag.Mouse == nil || evDrag.Mouse.Op != "move" || *evDrag.Mouse.X != 120 {
 		t.Fatalf("expected post-down drag move (120,140) preserved, got ok=%v item=%+v", ok, evDrag)
 	}
 }
 
 func TestNormalizeDesktopStreamConfig(t *testing.T) {
 	cfg := normalizeDesktopStreamConfig(desktopStreamConfig{
-		DisplayID: -5,
-		MaxWidth:  100,
-		Quality:   10,
-		FPS:       99,
+		DisplayID:      -5,
+		MaxWidth:       100,
+		Quality:        10,
+		FPS:            99,
+		MaxBitrateKbps: 100,
 	})
-	if cfg.DisplayID != 0 || cfg.MaxWidth != 640 || cfg.Quality != 35 || cfg.FPS != 30 {
+	if cfg.DisplayID != 0 || cfg.MaxWidth != 480 || cfg.Quality != 35 || cfg.FPS != 60 || cfg.MaxBitrateKbps != 300 {
 		t.Fatalf("unexpected clamped config: %+v", cfg)
+	}
+	hi := normalizeDesktopStreamConfig(desktopStreamConfig{
+		MaxWidth:       4096,
+		Quality:        99,
+		FPS:            60,
+		MaxBitrateKbps: 99999,
+	})
+	if hi.MaxWidth != 2560 || hi.Quality != 92 || hi.FPS != 60 || hi.MaxBitrateKbps != 20000 {
+		t.Fatalf("unexpected upper clamped config: %+v", hi)
 	}
 }
 

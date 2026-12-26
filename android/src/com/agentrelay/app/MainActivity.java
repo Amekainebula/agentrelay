@@ -7,11 +7,20 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.graphics.Rect;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Toast;
@@ -20,29 +29,98 @@ import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private static final int REQ_PICK_DIR = 2001;
+    private static final int REQ_PICK_FILES = 2002;
     private WebView webView;
     private String pendingPickTarget = "";
+    private ValueCallback<Uri[]> filePathCallback;
+    private final RemoteBridgeManager remoteBridge = new RemoteBridgeManager();
+    private boolean immersiveFullscreen = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        webView = new WebView(this);
+        webView = new WebView(this) {
+            @Override
+            public InputConnection onCreateInputConnection(EditorInfo info) {
+                InputConnection connection = super.onCreateInputConnection(info);
+                if (immersiveFullscreen) {
+                    info.imeOptions |= EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+                }
+                return connection;
+            }
+        };
+        // Immersive WebViews may retain their full height when the IME opens.
+        webView.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            int previous = -1;
+            final Rect bounds = new Rect();
+            final int[] location = new int[2];
+            public void onGlobalLayout() {
+                if (!immersiveFullscreen) { previous = -1; return; }
+                webView.getWindowVisibleDisplayFrame(bounds);
+                webView.getLocationOnScreen(location);
+                int height = Math.min(webView.getHeight(), bounds.bottom - location[1]);
+                if (height > 0 && height != previous) {
+                    previous = height;
+                    webView.evaluateJavascript("window.rmNativeViewport && window.rmNativeViewport(" + height + ")", null);
+                }
+            }
+        });
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
-        webView.setWebChromeClient(new android.webkit.WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                }
+                filePathCallback = callback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    startActivityForResult(Intent.createChooser(intent, "选择要上传的文件"), REQ_PICK_FILES);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    Toast.makeText(MainActivity.this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+            }
+        });
         applyTheme(getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getString("theme", "system"));
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         setContentView(webView);
         webView.loadUrl("file:///android_asset/index.html");
+        if (savedInstanceState == null) BootReceiver.startIfEnabled(this, "start_on_open");
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_FILES) {
+            if (filePathCallback != null) {
+                Uri[] uris = null;
+                if (resultCode == RESULT_OK && data != null) {
+                    if (data.getClipData() != null) {
+                        ClipData clip = data.getClipData();
+                        uris = new Uri[clip.getItemCount()];
+                        for (int i = 0; i < clip.getItemCount(); i++) {
+                            uris[i] = clip.getItemAt(i).getUri();
+                        }
+                    } else if (data.getData() != null) {
+                        uris = new Uri[]{ data.getData() };
+                    }
+                }
+                filePathCallback.onReceiveValue(uris);
+                filePathCallback = null;
+            }
+            return;
+        }
         if (requestCode == REQ_PICK_DIR && resultCode == RESULT_OK && data != null) {
             Uri tree = data.getData();
             String resolved = treeUriToPath(tree);
@@ -75,7 +153,22 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onBackPressed() {
+        if (immersiveFullscreen && webView != null) {
+            webView.post(() -> webView.evaluateJavascript(
+                    "(window.handleMobileRemoteBack ? window.handleMobileRemoteBack() : (window.exitMobileRemoteFullscreen && window.exitMobileRemoteFullscreen()))", null));
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
     protected void onDestroy() {
+        remoteBridge.stop();
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
         if (webView != null) {
             webView.destroy();
         }
@@ -151,8 +244,13 @@ public class MainActivity extends Activity {
                 ed.putBoolean("allow_exec", o.optBoolean("allow_exec", false) && !o.optBoolean("read_only", false) && o.optString("root_dir", "").trim().isEmpty());
                 ed.putBoolean("read_only", o.optBoolean("read_only", false));
                 ed.putBoolean("require_confirm", o.optBoolean("require_confirm", false));
+                ed.putBoolean("start_on_boot", o.optBoolean("start_on_boot", false));
+                ed.putBoolean("start_on_open", o.optBoolean("start_on_open", false));
+                ed.remove("launch_error");
                 ed.putBoolean("root_mode", o.optBoolean("root_mode", false));
-                return ed.commit();
+                boolean ok = ed.commit();
+                if (ok) remoteBridge.stop();
+                return ok;
             } catch (Exception ignored) { return false; }
         }
 
@@ -187,6 +285,41 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void respondConfirm(boolean allow, long expected) {
             AgentRelayService.respondConfirm(allow, expected);
+        }
+
+        @JavascriptInterface
+        public void respondElevation(boolean allow, long expectedExpires) {
+            AgentRelayService.respondElevation(allow, expectedExpires);
+        }
+
+        @JavascriptInterface
+        public void revokeElevation() {
+            AgentRelayService.revokeElevation();
+        }
+
+        @JavascriptInterface
+        public void trustCurrentPeer(String name) {
+            AgentRelayService.trustCurrentPeer(name);
+        }
+
+        @JavascriptInterface
+        public void createBindOffer(String json) {
+            AgentRelayService.createBindOffer(json);
+        }
+
+        @JavascriptInterface
+        public void clearBindOffers() {
+            AgentRelayService.clearBindOffers();
+        }
+
+        @JavascriptInterface
+        public void updateWhitelistPeer(String json) {
+            AgentRelayService.updateWhitelistPeer(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public void removeWhitelistPeer(String keyId) {
+            AgentRelayService.removeWhitelistPeer(MainActivity.this, keyId);
         }
 
         @JavascriptInterface
@@ -243,6 +376,92 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, label, Toast.LENGTH_SHORT).show();
                 }
             });
+        }
+
+        @JavascriptInterface
+        public String ensureRemoteBridge() {
+            return remoteBridge.ensureStarted(MainActivity.this).toString();
+        }
+
+        @JavascriptInterface
+        public void stopRemoteBridge() {
+            remoteBridge.stop();
+        }
+
+        @JavascriptInterface
+        public void fitKeyboardPortrait() {
+            runOnUiThread(() -> {
+                if (immersiveFullscreen && getResources().getConfiguration().smallestScreenWidthDp < 600) {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setImmersiveMode(final boolean enabled, final boolean landscape) {
+            immersiveFullscreen = enabled;
+            runOnUiThread(() -> {
+                boolean isTablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
+                if (enabled) {
+                    if (landscape) {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                    } else if (isTablet) {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+                    } else {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    }
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                        getWindow().setAttributes(lp);
+                    }
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    getWindow().getDecorView().setSystemUiVisibility(
+                            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    applyTheme(getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getString("theme", "system"));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setLandscapeFullscreen(final boolean enabled) {
+            setImmersiveMode(enabled, enabled);
+        }
+
+        @JavascriptInterface
+        public String readClipboard() {
+            final String[] res = {""};
+            final Object lock = new Object();
+            runOnUiThread(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                        CharSequence txt = cm.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this);
+                        if (txt != null) res[0] = txt.toString();
+                    }
+                } catch (Exception ignored) {}
+                synchronized (lock) { lock.notifyAll(); }
+            });
+            synchronized (lock) {
+                try { lock.wait(800); } catch (InterruptedException ignored) {}
+            }
+            return res[0];
+        }
+
+        @JavascriptInterface
+        public void scanMediaFile(String path) {
+            if (path == null || path.trim().isEmpty()) return;
+            try {
+                MediaScannerConnection.scanFile(MainActivity.this, new String[]{ path.trim() }, null, null);
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface

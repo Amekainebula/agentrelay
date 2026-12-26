@@ -67,3 +67,57 @@ func TestReadWriteAndReadOnly(t *testing.T) {
 		t.Fatal("x.txt should not exist")
 	}
 }
+
+func TestProtectedConfigPathsBlocked(t *testing.T) {
+	base := t.TempDir()
+	cfgDir := filepath.Join(base, "AgentRelayCfg")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(cfgDir, "trusted_peers.json")
+	if err := os.WriteFile(secretFile, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := New("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.AddProtectedPaths(cfgDir)
+
+	if _, err := mgr.ReadFile(protocol.ReadFileReq{Path: secretFile}); err == nil {
+		t.Fatal("expected read of protected trusted_peers.json to be blocked")
+	}
+	if _, err := mgr.WriteFile(protocol.WriteFileReq{Path: secretFile, Content: "hacked"}); err == nil {
+		t.Fatal("expected write to protected trusted_peers.json to be blocked")
+	}
+	if _, err := mgr.ListDir(protocol.ListDirReq{Path: cfgDir}); err == nil {
+		t.Fatal("expected listing protected config dir to be blocked")
+	}
+	if _, err := mgr.Delete(protocol.DeleteReq{Path: base, Recursive: true, Permanent: true}); err == nil {
+		t.Fatal("expected recursive delete of ancestor containing protected dir to be blocked")
+	}
+	if _, err := os.Stat(secretFile); err != nil {
+		t.Fatalf("protected file should remain untouched: %v", err)
+	}
+
+	// Empty path "." when cwd/root is protected must also be blocked.
+	protMgr, err := New(cfgDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protMgr.AddProtectedPaths(cfgDir)
+	if _, err := protMgr.Resolve(""); err == nil {
+		t.Fatal("expected Resolve(\"\") inside protected dir to be blocked")
+	}
+	if _, err := protMgr.Resolve("."); err == nil {
+		t.Fatal("expected Resolve(\".\") inside protected dir to be blocked")
+	}
+
+	// Windows extended-length device path prefix must not bypass protection.
+	if filepath.VolumeName(secretFile) != "" {
+		extPath := `\\?\` + secretFile
+		if _, err := mgr.ReadFile(protocol.ReadFileReq{Path: extPath}); err == nil {
+			t.Fatalf("expected extended-length path %q to be blocked", extPath)
+		}
+	}
+}

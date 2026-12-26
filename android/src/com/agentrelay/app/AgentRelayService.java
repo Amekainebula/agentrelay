@@ -28,8 +28,11 @@ import java.util.regex.Pattern;
 
 public class AgentRelayService extends Service {
     public static final String CHANNEL_ID = "agentrelay_channel";
+    public static final String CHANNEL_ALERT_ID = "agentrelay_alert_channel";
     public static final int NOTIF_ID = 1001;
+    public static final int ALERT_NOTIF_ID = 1002;
     public static final String PREFS = "agentrelay_prefs";
+    private static final String TRUSTED_PEERS_FILE = "trusted_peers.json";
 
     public static final String ACTION_START = "com.agentrelay.app.START";
     public static final String ACTION_STOP = "com.agentrelay.app.STOP";
@@ -53,6 +56,19 @@ public class AgentRelayService extends Service {
     private static long sDeadline;
     private static boolean sReadOnly, sFilesOnly, sRequireConfirm;
     private static JSONArray sActive;
+    private static JSONArray sTrustedPeers = new JSONArray();
+    private static volatile String sPairedKeyId = "";
+    private static volatile boolean sPairedTrusted = false;
+    private static volatile boolean sPairedCanTrust = false;
+    private static volatile JSONObject sSessionPerms;
+    private static volatile String sSessionFsError = "";
+    private static volatile boolean sSessionElevated = false;
+    private static volatile int sActiveBindCount = 0;
+    private static JSONObject sPendingElevation = null;
+    private static volatile String sLastElevKey = "";
+    private static JSONObject sLastBindOffer = null;
+    private static volatile String sLastCmdError = "";
+    private static volatile long sLastCmdErrorSeq = 0;
     private static volatile String sLastError = "";
     private static final List<JSONObject> sLogs = new ArrayList<>();
     private static final List<JSONObject> sTransfers = new ArrayList<>();
@@ -141,13 +157,28 @@ public class AgentRelayService extends Service {
             }
 
             final String binPath = new File(getApplicationInfo().nativeLibraryDir, "libagentrelay.so").getAbsolutePath();
+            final String trustedPath = new File(getFilesDir(), TRUSTED_PEERS_FILE).getAbsolutePath();
+            final String savedDeviceId = sp.getString("device_id", "").trim();
             final List<String> args = new ArrayList<>();
             args.add(binPath);
             args.add("-no-config");
+            String instance = sp.getString("host_instance_id", "");
+            if (instance.isEmpty()) {
+                instance = java.util.UUID.randomUUID().toString();
+                sp.edit().putString("host_instance_id", instance).apply();
+            }
+            args.add("-host-instance-id");
+            args.add(instance);
             args.add("-server");
             args.add(server);
             args.add("-status-json");
             args.add("-credentials-stdin");
+            args.add("-trusted-file");
+            args.add(trustedPath);
+            if (savedDeviceId.matches("\\d{9}")) {
+                args.add("-id");
+                args.add(savedDeviceId);
+            }
             if (!rootDir.isEmpty()) {
                 args.add("-root");
                 args.add(rootDir);
@@ -156,9 +187,9 @@ public class AgentRelayService extends Service {
                 args.add("-tls-pin");
                 args.add(pin);
             }
-            if (!allowExec) args.add("-files-only");
+            args.add(allowExec ? "-allow-exec" : "-files-only");
             if (readOnly) args.add("-readonly");
-            if (confirm) args.add("-confirm");
+            args.add(confirm ? "-confirm" : "-unattended");
 
             final long myGen = ++sRunGen;
             final Process prevProc = sProcess;
@@ -173,6 +204,16 @@ public class AgentRelayService extends Service {
             sAccessCode = "";
             sPaired = "";
             sPendingConfirm = "";
+            sPairedKeyId = "";
+            sPairedTrusted = false;
+            sPairedCanTrust = false;
+            sSessionElevated = false;
+            sActiveBindCount = 0;
+            sSessionPerms = null;
+            sSessionFsError = "";
+            sPendingElevation = null;
+            sLastElevKey = "";
+            sLastBindOffer = null;
             sLastError = "";
             appendLog("INFO", "启动 AgentRelay (" + (rootMode ? "Root" : "普通") + "模式)...");
 
@@ -192,10 +233,12 @@ public class AgentRelayService extends Service {
                 }
                 try {
                     File defaultWorkDir = resolveDefaultDir(defaultDir, rootDir, rootMode);
+                    final String hostModel = (Build.MODEL != null && !Build.MODEL.trim().isEmpty()) ? Build.MODEL.trim() : "Android";
                     ProcessBuilder pb;
                     if (rootMode) {
                         StringBuilder cmd = new StringBuilder();
-                        cmd.append("cd ").append(shellQuote(defaultWorkDir.getAbsolutePath())).append(" && ");
+                        cmd.append("cd ").append(shellQuote(defaultWorkDir.getAbsolutePath()))
+                           .append(" && AGENTRELAY_HOSTNAME=").append(shellQuote(hostModel)).append(' ');
                         for (int i = 0; i < args.size(); i++) {
                             if (i > 0) cmd.append(' ');
                             cmd.append(shellQuote(args.get(i)));
@@ -206,6 +249,7 @@ public class AgentRelayService extends Service {
                     }
                     pb.environment().put("HOME", defaultWorkDir.getAbsolutePath());
                     pb.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
+                    pb.environment().put("AGENTRELAY_HOSTNAME", hostModel);
                     pb.directory(defaultWorkDir);
                     pb.redirectErrorStream(true);
                     Process p = pb.start();
@@ -259,6 +303,16 @@ public class AgentRelayService extends Service {
                             sStdin = null;
                             sPaired = "";
                             sPendingConfirm = "";
+                            sPairedKeyId = "";
+                            sPairedTrusted = false;
+                            sPairedCanTrust = false;
+                            sSessionElevated = false;
+                            sActiveBindCount = 0;
+                            sSessionPerms = null;
+                            sSessionFsError = "";
+                            sPendingElevation = null;
+                            sLastElevKey = "";
+                            sLastBindOffer = null;
                             shouldClear = true;
                         }
                     }
@@ -277,6 +331,19 @@ public class AgentRelayService extends Service {
     private void parseLine(String raw) {
         try {
             JSONObject state = new JSONObject(raw);
+            String evt = state.optString("event", "");
+            if ("bind_offer".equals(evt)) {
+                sLastBindOffer = state.optJSONObject("offer");
+                return;
+            }
+            if ("cmd_error".equals(evt)) {
+                sLastCmdError = state.optString("error", "");
+                sLastCmdErrorSeq++;
+                if (!sLastCmdError.isEmpty()) {
+                    appendLog("SAFE", sLastCmdError);
+                }
+                return;
+            }
             if (!state.has("ready")) return;
             sReady = state.getBoolean("ready");
             sActive = state.optJSONArray("active_transfers");
@@ -286,11 +353,49 @@ public class AgentRelayService extends Service {
             sRotations = state.optLong("rotations");
             sDeviceId = sReady ? state.optString("formatted_id") : "";
             sAccessCode = sReady ? state.optString("formatted_code") : "";
+            if (sReady) {
+                String rawId = state.optString("device_id", "").replaceAll("\\D", "");
+                if (rawId.length() == 9) {
+                    SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                    if (!rawId.equals(sp.getString("device_id", ""))) {
+                        sp.edit().putString("device_id", rawId).apply();
+                    }
+                }
+            }
             sPaired = state.optString("paired");
             sLastError = state.optString("last_error");
+            JSONArray tp = state.optJSONArray("trusted_peers");
+            sTrustedPeers = tp != null ? tp : new JSONArray();
+            sPairedKeyId = state.optString("paired_key_id", "");
+            sPairedTrusted = state.optBoolean("paired_trusted", false);
+            sPairedCanTrust = state.optBoolean("paired_can_trust", false);
+            sSessionPerms = state.optJSONObject("session_perms");
+            sSessionFsError = state.optString("session_fs_error", "");
+            sSessionElevated = state.optBoolean("session_elevated", false);
+            sActiveBindCount = state.optInt("active_bind_count", 0);
+            if (sActiveBindCount == 0 && sLastBindOffer != null && System.currentTimeMillis() > sLastBindOffer.optLong("expires_at", 0)) {
+                sLastBindOffer = null;
+            }
             JSONObject pending = state.optJSONObject("pending_confirm");
             sDeadline = pending == null ? 0 : pending.optLong("expires_at");
-            sPendingConfirm = pending == null ? "" : pending.optString("client_name") + " (" + pending.optString("remote_addr") + ")";
+            sPendingConfirm = pending == null ? "" : pending.optString("client_name") + " (" + pending.optString("remote_addr") + ") " + pending.optString("scope", "");
+
+            JSONObject pendElev = state.optJSONObject("pending_elevation");
+            sPendingElevation = pendElev;
+            if (pendElev != null) {
+                String ekey = pendElev.optLong("expires_at") + "|" + pendElev.optString("client_name") + "|" + pendElev.optString("requested_at");
+                if (!ekey.equals(sLastElevKey)) {
+                    sLastElevKey = ekey;
+                    postAlertNotification("收到单次提权申请",
+                            pendElev.optString("client_name", "主控端") + " 申请临时提升本次会话权限，请点击处理");
+                }
+            } else {
+                if (!sLastElevKey.isEmpty()) {
+                    sLastElevKey = "";
+                    cancelAlertNotification();
+                }
+            }
+
             JSONArray logs = state.optJSONArray("logs");
             if (logs != null) for (int i = 0; i < logs.length(); i++) {
                 JSONObject entry = logs.getJSONObject(i);
@@ -340,8 +445,19 @@ public class AgentRelayService extends Service {
             sStdin = null;
             sPaired = "";
             sPendingConfirm = "";
+            sPairedKeyId = "";
+            sPairedTrusted = false;
+            sPairedCanTrust = false;
+            sSessionElevated = false;
+            sActiveBindCount = 0;
+            sSessionPerms = null;
+            sSessionFsError = "";
+            sPendingElevation = null;
+            sLastElevKey = "";
+            sLastBindOffer = null;
             sLastError = "";
         }
+        cancelAlertNotification();
         if (oldIn != null || oldProc != null) {
             new Thread(() -> terminatePair(oldIn, oldProc, wasRoot), "AgentRelayStopper").start();
         }
@@ -379,6 +495,164 @@ public class AgentRelayService extends Service {
             sendLineLocked(allow ? "y" : "n");
         }
         appendLog("INFO", allow ? "已允许本次连接请求" : "已拒绝本次连接请求");
+    }
+
+    public static void respondElevation(boolean allow, long expectedExpires) {
+        synchronized (LOCK) {
+            if (sPendingElevation == null) return;
+            long exp = sPendingElevation.optLong("expires_at", 0);
+            if (expectedExpires > 0 && exp != expectedExpires) return;
+            sPendingElevation = null;
+            sLastElevKey = "";
+            try {
+                sendLineLocked(new JSONObject().put("cmd", "elevation_respond").put("allow", allow).toString());
+            } catch (Exception ignored) {}
+        }
+        AgentRelayService inst = sInstance;
+        if (inst != null) inst.cancelAlertNotification();
+        appendLog("SAFE", allow ? "已批准本次会话临时提权" : "已拒绝本次会话提权申请");
+    }
+
+    public static void revokeElevation() {
+        synchronized (LOCK) {
+            try {
+                sendLineLocked(new JSONObject().put("cmd", "elevation_revoke").toString());
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public static void trustCurrentPeer(String name) {
+        synchronized (LOCK) {
+            try {
+                sendLineLocked(new JSONObject()
+                        .put("cmd", "trust_current")
+                        .put("name", name == null ? "" : name.trim())
+                        .put("use_default", true)
+                        .toString());
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public static void createBindOffer(String json) {
+        synchronized (LOCK) {
+            sLastBindOffer = null;
+            try {
+                JSONObject o = new JSONObject(json == null ? "{}" : json);
+                o.put("cmd", "bind_offer");
+                sendLineLocked(o.toString());
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public static void clearBindOffers() {
+        synchronized (LOCK) {
+            sLastBindOffer = null;
+            try {
+                sendLineLocked(new JSONObject().put("cmd", "bind_clear").toString());
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public static void updateWhitelistPeer(Context ctx, String json) {
+        try {
+            JSONObject o = new JSONObject(json == null ? "{}" : json);
+            synchronized (LOCK) {
+                if (sRunning && sStdin != null) {
+                    o.put("cmd", "whitelist_update");
+                    sendLineLocked(o.toString());
+                    return;
+                }
+            }
+            String kid = o.optString("key_id", "").trim().toLowerCase(java.util.Locale.US);
+            String name = o.optString("name", "").trim();
+            JSONObject perms = o.optJSONObject("permissions");
+            JSONArray list = readTrustedPeersDiskStrict(ctx);
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject p = list.getJSONObject(i);
+                if (kid.equalsIgnoreCase(p.optString("key_id", ""))) {
+                    if (!name.isEmpty()) p.put("name", name);
+                    if (perms != null) p.put("permissions", perms);
+                    writeTrustedPeersDisk(ctx, list);
+                    synchronized (LOCK) { sTrustedPeers = list; }
+                    break;
+                }
+            }
+        } catch (Exception error) { reportWhitelistError(error); }
+    }
+
+    public static void removeWhitelistPeer(Context ctx, String keyId) {
+        String kid = keyId == null ? "" : keyId.trim().toLowerCase(java.util.Locale.US);
+        if (kid.isEmpty()) return;
+        synchronized (LOCK) {
+            if (sRunning && sStdin != null) {
+                try {
+                    sendLineLocked(new JSONObject().put("cmd", "whitelist_remove").put("key_id", kid).toString());
+                } catch (Exception error) { reportWhitelistError(error); }
+                return;
+            }
+        }
+        try {
+            JSONArray list = readTrustedPeersDiskStrict(ctx);
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject p = list.getJSONObject(i);
+                if (!kid.equalsIgnoreCase(p.optString("key_id", ""))) {
+                    next.put(p);
+                }
+            }
+            writeTrustedPeersDisk(ctx, next);
+            synchronized (LOCK) { sTrustedPeers = next; }
+        } catch (Exception error) { reportWhitelistError(error); }
+    }
+
+    private static JSONArray readTrustedPeersDiskStrict(Context ctx) throws Exception {
+        File f = new File(ctx.getFilesDir(), TRUSTED_PEERS_FILE);
+        if (!f.exists()) return new JSONArray();
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(f);
+             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            int total = 0;
+            while ((n = fis.read(buf)) > 0) {
+                total += n;
+                if (total > 1024 * 1024) {
+                    throw new java.io.IOException("trusted_peers.json exceeds 1 MiB limit");
+                }
+                bos.write(buf, 0, n);
+            }
+            String text = bos.toString("UTF-8").trim();
+            if (text.isEmpty()) return new JSONArray();
+            return new JSONArray(text);
+        }
+    }
+
+    private static JSONArray readTrustedPeersDisk(Context ctx) {
+        try {
+            return readTrustedPeersDiskStrict(ctx);
+        } catch (Exception ignored) {
+            return new JSONArray();
+        }
+    }
+
+    private static void reportWhitelistError(Exception error) {
+        synchronized (LOCK) {
+            sLastCmdError = "白名单保存失败，请检查存储空间和权限: " + error.getMessage();
+            sLastCmdErrorSeq++;
+        }
+    }
+
+    private static void writeTrustedPeersDisk(Context ctx, JSONArray list) throws Exception {
+        File target = new File(ctx.getFilesDir(), TRUSTED_PEERS_FILE);
+        File tmp = File.createTempFile(".peers-", ".tmp", ctx.getFilesDir());
+        try {
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                fos.write(list.toString(2).getBytes("UTF-8"));
+                fos.getFD().sync();
+            }
+            android.system.Os.rename(tmp.getAbsolutePath(), target.getAbsolutePath());
+        } finally {
+            tmp.delete();
+        }
     }
 
     public static void sendCommand(String cmd) {
@@ -422,6 +696,20 @@ public class AgentRelayService extends Service {
                 out.put("access_code", sAccessCode);
                 out.put("paired", sPaired);
                 out.put("pending_confirm", sPendingConfirm);
+                out.put("pending_elevation", sPendingElevation != null ? sPendingElevation : JSONObject.NULL);
+                out.put("paired_key_id", sPairedKeyId);
+                out.put("paired_trusted", sPairedTrusted);
+                out.put("paired_can_trust", sPairedCanTrust);
+                if (!sPaired.isEmpty()) {
+                    out.put("session_perms", sSessionPerms);
+                    out.put("session_fs_error", sSessionFsError);
+                }
+                out.put("session_elevated", sSessionElevated);
+                out.put("active_bind_count", sActiveBindCount);
+                out.put("trusted_peers", sRunning ? sTrustedPeers : readTrustedPeersDisk(ctx));
+                out.put("last_bind_offer", sLastBindOffer != null ? sLastBindOffer : JSONObject.NULL);
+                out.put("last_cmd_error", sLastCmdError);
+                out.put("last_cmd_error_seq", sLastCmdErrorSeq);
                 out.put("last_error", sLastError);
 
                 JSONArray arr = new JSONArray();
@@ -460,6 +748,9 @@ public class AgentRelayService extends Service {
                 st.put("root_dir", sp.getString("root_dir", ""));
                 st.put("default_dir", sp.getString("default_dir", DEFAULT_ANDROID_DIR));
                 st.put("tls_pin", sp.getString("tls_pin", ""));
+                st.put("start_on_boot", sp.getBoolean("start_on_boot", false));
+                st.put("start_on_open", sp.getBoolean("start_on_open", false));
+                st.put("launch_error", sp.getString("launch_error", ""));
                 st.put("allow_exec", sp.getBoolean("allow_exec", false));
                 st.put("read_only", sp.getBoolean("read_only", false));
                 st.put("require_confirm", sp.getBoolean("require_confirm", true));
@@ -472,8 +763,42 @@ public class AgentRelayService extends Service {
 
     private void updateNotification() {
         String text = !sReady ? (sLastError.isEmpty() ? "正在连接中继..." : "重连中...")
-                : !sPaired.isEmpty() ? "已连接主控" : !sPendingConfirm.isEmpty() ? "等待本机确认" : "已上线，等待配对";
+                : sPendingElevation != null ? "收到单次提权申请"
+                : !sPaired.isEmpty() ? "已连接主控"
+                : !sPendingConfirm.isEmpty() ? "等待本机确认" : "已上线，等待配对";
         updateNotification(text);
+    }
+
+    private void postAlertNotification(String title, String text) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            Intent open = new Intent(this, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent pi = PendingIntent.getActivity(this, 2, open, piFlags);
+
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(this, CHANNEL_ALERT_ID)
+                    : new Notification.Builder(this);
+            b.setContentTitle(title)
+                    .setContentText(text)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true);
+            if (Build.VERSION.SDK_INT < 26) {
+                b.setPriority(Notification.PRIORITY_HIGH);
+            }
+            nm.notify(ALERT_NOTIF_ID, b.build());
+        } catch (Exception ignored) {}
+    }
+
+    private void cancelAlertNotification() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(ALERT_NOTIF_ID);
+        } catch (Exception ignored) {}
     }
 
     private void updateNotification(String text) {
@@ -503,10 +828,14 @@ public class AgentRelayService extends Service {
 
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID, "AgentRelay 服务", NotificationManager.IMPORTANCE_LOW);
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.createNotificationChannel(ch);
+            nm.createNotificationChannel(ch);
+            NotificationChannel alert = new NotificationChannel(
+                    CHANNEL_ALERT_ID, "AgentRelay 安全确认", NotificationManager.IMPORTANCE_HIGH);
+            nm.createNotificationChannel(alert);
         }
     }
 

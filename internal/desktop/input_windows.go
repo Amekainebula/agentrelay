@@ -6,13 +6,68 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf16"
 	"unsafe"
 )
 
-var procSendInput = modUser32.NewProc("SendInput")
+var (
+	procSendInput       = modUser32.NewProc("SendInput")
+	procWindowFromPoint = modUser32.NewProc("WindowFromPoint")
+	procGetAncestor     = modUser32.NewProc("GetAncestor")
+)
+
+const (
+	gaRoot      = 2
+	gaRootOwner = 3
+
+	errSelfWindowBlocked = "安全拦截：禁止通过远控操作 AgentRelay 自身窗口"
+)
+
+func hwndBelongsToSelf(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	selfPID := uint32(os.Getpid())
+	check := func(h uintptr) bool {
+		if h == 0 {
+			return false
+		}
+		var pid uint32
+		_, _, _ = procGetWindowThreadPID.Call(h, uintptr(unsafe.Pointer(&pid)))
+		return pid != 0 && pid == selfPID
+	}
+	if check(hwnd) {
+		return true
+	}
+	if root, _, _ := procGetAncestor.Call(hwnd, gaRoot); check(root) {
+		return true
+	}
+	if owner, _, _ := procGetAncestor.Call(hwnd, gaRootOwner); check(owner) {
+		return true
+	}
+	return false
+}
+
+func pointHitsSelfWindow(x, y int) bool {
+	var hwnd uintptr
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		// Win64 ABI passes 8-byte POINT{X, Y} by value packed into a single 64-bit register.
+		packed := uint64(uint32(int32(x))) | (uint64(uint32(int32(y))) << 32)
+		hwnd, _, _ = procWindowFromPoint.Call(uintptr(packed))
+	} else {
+		// Win32 ABI passes POINT{X, Y} as two 32-bit stack arguments.
+		hwnd, _, _ = procWindowFromPoint.Call(uintptr(uint32(int32(x))), uintptr(uint32(int32(y))))
+	}
+	return hwndBelongsToSelf(hwnd)
+}
+
+func foregroundIsSelfWindow() bool {
+	fg, _, _ := procGetForegroundWin.Call()
+	return hwndBelongsToSelf(fg)
+}
 
 const (
 	inputMouse    = 0
@@ -155,6 +210,9 @@ func MouseAction(opts MouseOptions) (MouseResult, error) {
 		}
 
 	case "click":
+		if pointHitsSelfWindow(mappedX, mappedY) {
+			return MouseResult{}, errors.New(errSelfWindowBlocked)
+		}
 		downF, upF, err := buttonFlags(opts.Button)
 		if err != nil {
 			return MouseResult{}, err
@@ -181,6 +239,9 @@ func MouseAction(opts MouseOptions) (MouseResult, error) {
 		}
 
 	case "down":
+		if pointHitsSelfWindow(mappedX, mappedY) {
+			return MouseResult{}, errors.New(errSelfWindowBlocked)
+		}
 		downF, _, err := buttonFlags(opts.Button)
 		if err != nil {
 			return MouseResult{}, err
@@ -217,6 +278,9 @@ func MouseAction(opts MouseOptions) (MouseResult, error) {
 		if err != nil {
 			return MouseResult{}, err
 		}
+		if pointHitsSelfWindow(mappedX, mappedY) || pointHitsSelfWindow(endX, endY) {
+			return MouseResult{}, errors.New(errSelfWindowBlocked)
+		}
 		steps := opts.Steps
 		if steps <= 0 {
 			steps = 12
@@ -246,6 +310,9 @@ func MouseAction(opts MouseOptions) (MouseResult, error) {
 		mappedX, mappedY = endX, endY
 
 	case "scroll":
+		if pointHitsSelfWindow(mappedX, mappedY) {
+			return MouseResult{}, errors.New(errSelfWindowBlocked)
+		}
 		if opts.HasPos {
 			if err := moveTo(mappedX, mappedY); err != nil {
 				return MouseResult{}, err
@@ -300,6 +367,10 @@ func KeyboardAction(opts KeyboardOptions) (KeyboardResult, error) {
 		} else {
 			op = "press"
 		}
+	}
+
+	if op != "up" && foregroundIsSelfWindow() {
+		return KeyboardResult{}, errors.New("安全拦截：禁止通过远控向 AgentRelay 自身窗口输入键盘指令")
 	}
 
 	switch op {

@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -9,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -67,9 +70,38 @@ func (c *Client) ConnectWithStatus(ctx context.Context, p Profile, await func(bo
 	if err := protocol.ValidateDeviceID(id); err != nil {
 		return protocol.PairOKPayload{}, fmt.Errorf("invalid pairing ID: %w", err)
 	}
+	authMode := strings.ToLower(strings.TrimSpace(p.AuthMode))
 	code := protocol.NormalizeAccessCode(p.AccessCode)
-	if code == "" && p.grant == "" {
-		return protocol.PairOKPayload{}, errors.New("access code is required")
+	var (
+		privKey ed25519.PrivateKey
+		pubHex  string
+		keyID   string
+	)
+	if strings.TrimSpace(p.IdentitySeed) != "" {
+		var kerr error
+		privKey, pubHex, keyID, kerr = protocol.IdentityFromSeedHex(p.IdentitySeed)
+		if kerr != nil {
+			return protocol.PairOKPayload{}, fmt.Errorf("invalid controller identity key: %w", kerr)
+		}
+	}
+	switch authMode {
+	case protocol.AuthModeTrusted:
+		if len(privKey) == 0 {
+			return protocol.PairOKPayload{}, errors.New("trusted direct connect requires controller identity key")
+		}
+	case protocol.AuthModeBind:
+		if len(privKey) == 0 {
+			return protocol.PairOKPayload{}, errors.New("device binding requires controller identity key")
+		}
+		if strings.TrimSpace(p.BindToken) == "" {
+			return protocol.PairOKPayload{}, errors.New("binding token is required")
+		}
+	case protocol.AuthModeCode:
+		if code == "" && p.grant == "" {
+			return protocol.PairOKPayload{}, errors.New("access code is required")
+		}
+	default:
+		return protocol.PairOKPayload{}, fmt.Errorf("unsupported auth mode: %q", authMode)
 	}
 	if p.ClientName == "" {
 		if h, err := os.Hostname(); err == nil && h != "" {
@@ -106,6 +138,9 @@ func (c *Client) ConnectWithStatus(ctx context.Context, p Profile, await func(bo
 		DeviceID:   id,
 		ClientName: p.ClientName,
 		ServerKey:  p.ServerKey,
+		AuthMode:   authMode,
+		KeyID:      keyID,
+		PubKeyHex:  pubHex,
 	})
 	if err := conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypePairInit,
@@ -135,18 +170,32 @@ func (c *Client) ConnectWithStatus(ctx context.Context, p Profile, await func(bo
 		return protocol.PairOKPayload{}, err
 	}
 
-	// Step 3: HMAC auth proof
-	codeHash := protocol.ComputeCodeHash(id, code)
-	proof := protocol.ComputeAuthProof(codeHash, ch.Nonce)
-	if p.grant != "" {
-		proof, err = p.redeem(ctx, ch.Nonce)
-		if err != nil {
-			_ = conn.Close()
-			return protocol.PairOKPayload{}, err
+	// Step 3: auth proof (code HMAC, Ed25519 trusted signature, or single-use bind token + Ed25519 signature)
+	var authMsg protocol.PairAuthPayload
+	switch authMode {
+	case protocol.AuthModeTrusted:
+		authMsg.Proof = protocol.SignTrustChallenge(privKey, protocol.TrustDomainAuth, id, ch.Nonce)
+	case protocol.AuthModeBind:
+		bindHash := protocol.ComputeBindTokenHash(id, p.BindToken)
+		authMsg.Proof = protocol.ComputeAuthProof(bindHash, ch.Nonce)
+		authMsg.PeerSig = protocol.SignTrustChallenge(privKey, protocol.TrustDomainBind, id, ch.Nonce)
+	default:
+		codeHash := protocol.ComputeCodeHash(id, code)
+		proof := protocol.ComputeAuthProof(codeHash, ch.Nonce)
+		if p.grant != "" {
+			proof, err = p.redeem(ctx, ch.Nonce)
+			if err != nil {
+				_ = conn.Close()
+				return protocol.PairOKPayload{}, err
+			}
+			p.grant = ""
 		}
-		p.grant = ""
+		authMsg.Proof = proof
+		if len(privKey) > 0 {
+			authMsg.PeerSig = protocol.SignTrustChallenge(privKey, protocol.TrustDomainPeer, id, ch.Nonce)
+		}
 	}
-	authPayload, _ := protocol.MarshalPayload(protocol.PairAuthPayload{Proof: proof})
+	authPayload, _ := protocol.MarshalPayload(authMsg)
 	if err := conn.WriteJSON(protocol.Envelope{
 		Type:    protocol.TypePairAuth,
 		Payload: authPayload,
@@ -522,6 +571,41 @@ func (c *Client) UITree(ctx context.Context, req protocol.UITreeReq) (protocol.U
 	return resp, err
 }
 
+// RequestElevation requests temporary one-time elevated permissions for the active session.
+// Blocks until the host user approves, rejects, or times out.
+func (c *Client) RequestElevation(ctx context.Context, req protocol.ElevateReq) (protocol.ElevateResp, error) {
+	var resp protocol.ElevateResp
+	err := c.Call(ctx, protocol.ActionElevateRequest, req, &resp)
+	return resp, err
+}
+
+// AudioPull pulls the next PCM16 stereo audio chunk (or disables host audio capture when Enable is false).
+func (c *Client) AudioPull(ctx context.Context, req protocol.AudioPullReq) (protocol.AudioPullResp, []byte, error) {
+	c.mu.Lock()
+	req.Binary = c.target.BinaryFrames
+	c.mu.Unlock()
+	var resp protocol.AudioPullResp
+	bin, err := c.callBinary(ctx, protocol.ActionAudioPull, req, nil, &resp)
+	if err != nil {
+		return protocol.AudioPullResp{}, nil, err
+	}
+	if resp.Silent || !req.Enable {
+		return resp, nil, nil
+	}
+	if resp.Binary && len(bin) > 0 {
+		return resp, bin, nil
+	}
+	if resp.DataBase64 != "" {
+		raw, decErr := base64.StdEncoding.DecodeString(resp.DataBase64)
+		if decErr != nil {
+			return protocol.AudioPullResp{}, nil, fmt.Errorf("invalid base64 audio data: %w", decErr)
+		}
+		resp.DataBase64 = ""
+		return resp, raw, nil
+	}
+	return resp, nil, nil
+}
+
 // DownloadFile transfers a remote file to localPath with chunking and SHA-256 verification.
 func (c *Client) DownloadFile(ctx context.Context, remotePath, localPath string) (protocol.UploadCommitResp, error) {
 	return c.DownloadFileWithProgress(ctx, remotePath, localPath, nil)
@@ -580,4 +664,105 @@ func normalizeCtrlURL(raw string) string {
 		u += "/ws/ctrl"
 	}
 	return u
+}
+
+func relayProbeURL(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if strings.HasPrefix(u, "wss://") {
+		u = "https://" + strings.TrimPrefix(u, "wss://")
+	} else if strings.HasPrefix(u, "ws://") {
+		u = "http://" + strings.TrimPrefix(u, "ws://")
+	} else if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		u = "https://" + u
+	}
+	u = strings.TrimSuffix(u, "/ws/agent")
+	u = strings.TrimSuffix(u, "/ws/ctrl")
+	return u + "/api/probe-trusted"
+}
+
+// ProbeTrustedDevices queries the relay for live online/busy status of candidate device IDs.
+// The relay verifies our Ed25519 signature against each target's whitelist before disclosing status.
+func ProbeTrustedDevices(ctx context.Context, profile Profile, deviceIDs []string) ([]protocol.ProbeDeviceStatus, error) {
+	if strings.TrimSpace(profile.Server) == "" {
+		return nil, errors.New("中继服务器地址不能为空")
+	}
+	if strings.TrimSpace(profile.IdentitySeed) == "" {
+		return nil, errors.New("本机设备身份密钥未初始化")
+	}
+	priv, _, keyID, err := protocol.IdentityFromSeedHex(profile.IdentitySeed)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(deviceIDs))
+	norm := make([]string, 0, len(deviceIDs))
+	for _, raw := range deviceIDs {
+		id := protocol.NormalizeDeviceID(raw)
+		if len(id) != 9 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		norm = append(norm, id)
+		if len(norm) >= 30 {
+			break
+		}
+	}
+	if len(norm) == 0 {
+		return nil, nil
+	}
+	tlsCfg, err := netutil.RelayTLS(profile.Server, profile.TLSPin)
+	if err != nil {
+		return nil, err
+	}
+	tr, err := netutil.NewHTTPTransport(netutil.OutboundOptions{
+		ProxyMode: profile.ProxyMode,
+		ProxyURL:  profile.ProxyURL,
+		LocalAddr: profile.LocalAddr,
+	}, tlsCfg)
+	if err != nil {
+		return nil, err
+	}
+	defer tr.CloseIdleConnections()
+
+	now := time.Now().Unix()
+	payload := protocol.ProbeTrustedReq{
+		KeyID:     keyID,
+		Timestamp: now,
+		DeviceIDs: norm,
+		Sig:       protocol.SignProbeRequest(priv, keyID, now, norm),
+		ServerKey: profile.ServerKey,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, relayProbeURL(profile.Server), bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{
+		Transport:     tr,
+		Timeout:       8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errors.New("中继服务器尚未升级状态探测接口，请更新部署新版 relay-server")
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("中继状态探测失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out protocol.ProbeTrustedResp
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Statuses, nil
 }
