@@ -210,6 +210,8 @@
     .tx-badge.del { background: #f1f5f9; color: #64748b; }
     .tx-item.del .tx-name { text-decoration: line-through; color: #64748b; }
     .tx-main { min-width: 0; flex: 1; }
+    .tx-main.clickable, .up-main.clickable { cursor: pointer; }
+    .tx-main.clickable:hover .tx-name, .up-main.clickable:hover .up-name { color: var(--accent); text-decoration: underline; }
     .tx-name { font-size: 13px; font-weight: 600; color: var(--text); word-break: break-all; }
     .tx-meta { font-size: 12px; color: var(--muted); font-family: var(--mono); margin-top: 2px; word-break: break-all; }
     .input-with-btn { display: flex; gap: 6px; align-items: center; }
@@ -786,7 +788,7 @@
             <div class="set-sec-title"><span>自启动与托盘管理</span></div>
             <div class="toggles">
               <label class="toggle"><input id="setLoginStart" type="checkbox" /> 登录 Windows 后自动启动 AgentRelay</label>
-              <label class="toggle"><input id="setSilentStart" type="checkbox" /> 静默启动到系统托盘（再次打开可显示窗口）</label>
+              <label class="toggle"><input id="setSilentStart" type="checkbox" /> 开机自启时静默启动到系统托盘（手动双击直接打开窗口）</label>
               <label class="toggle"><input id="setMinimizeTray" type="checkbox" /> 最小化时收进系统托盘</label>
               <label class="toggle"><input id="setAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
               <div class="field" style="min-width:220px"><label>点击关闭按钮时</label>
@@ -1076,14 +1078,33 @@
         <div class="rd-keys-wrap">
           <button id="rdKeysBtn" class="btn btn-sm" title="发送常用组合键" onclick="rdToggleKeysMenu(event)"><i data-icon="keyboard"></i><span>快捷键</span></button>
           <div id="rdKeysMenu" class="rd-keys-menu hidden">
-            <button onclick="rdSendShortcut('win')"><span>开始菜单</span><kbd>Win</kbd></button>
-            <button onclick="rdSendShortcut('alt+tab')"><span>切换窗口</span><kbd>Alt+Tab</kbd></button>
-            <button onclick="rdSendShortcut('ctrl+shift+esc')"><span>任务管理器</span><kbd>Ctrl+Shift+Esc</kbd></button>
-            <button onclick="rdSendShortcut('win+d')"><span>显示桌面</span><kbd>Win+D</kbd></button>
-            <button onclick="rdSendShortcut('ctrl+c')"><span>复制</span><kbd>Ctrl+C</kbd></button>
-            <button onclick="rdSendShortcut('ctrl+v')"><span>粘贴</span><kbd>Ctrl+V</kbd></button>
-            <button onclick="rdSendShortcut('esc')"><span>取消 / Esc</span><kbd>Esc</kbd></button>
-            <button onclick="rdSendShortcut('win+l')"><span>锁定屏幕</span><kbd>Win+L</kbd></button>
+            <div id="rdAndroidKeys" class="hidden">
+              <div class="rd-km-sec">Android 导航</div>
+              <button onclick="rdSendShortcut('android_back')"><span>返回</span><kbd>Back</kbd></button>
+              <button onclick="rdSendShortcut('android_home')"><span>主页</span><kbd>Home</kbd></button>
+              <button onclick="rdSendShortcut('android_recent')"><span>多任务</span><kbd>Recent</kbd></button>
+              <button onclick="rdSendShortcut('android_notifications')"><span>下拉通知栏</span><kbd>通知</kbd></button>
+              <div class="rd-km-sec">设备按键</div>
+              <button onclick="rdSendShortcut('android_power')"><span>亮屏 / 锁屏</span><kbd>Power</kbd></button>
+              <button onclick="rdSendShortcut('android_volup')"><span>音量 +</span><kbd>Vol+</kbd></button>
+              <button onclick="rdSendShortcut('android_voldown')"><span>音量 -</span><kbd>Vol-</kbd></button>
+            </div>
+            <div id="rdWinKeys">
+              <div class="rd-km-sec">窗口与系统</div>
+              <button onclick="rdSendShortcut('win')"><span>开始菜单</span><kbd>Win</kbd></button>
+              <button onclick="rdSendShortcut('alt+tab')"><span>切换窗口</span><kbd>Alt+Tab</kbd></button>
+              <button onclick="rdSendShortcut('win+d')"><span>显示桌面</span><kbd>Win+D</kbd></button>
+              <button onclick="rdSendShortcut('alt+f4')"><span>关闭窗口</span><kbd>Alt+F4</kbd></button>
+              <button onclick="rdSendShortcut('ctrl+shift+esc')"><span>任务管理器</span><kbd>Ctrl+Shift+Esc</kbd></button>
+              <button onclick="rdSendShortcut('win+l')"><span>锁定屏幕</span><kbd>Win+L</kbd></button>
+              <div class="rd-km-sec">常用编辑</div>
+              <button onclick="rdSendShortcut('ctrl+c')"><span>复制</span><kbd>Ctrl+C</kbd></button>
+              <button onclick="rdSendShortcut('ctrl+v')"><span>粘贴</span><kbd>Ctrl+V</kbd></button>
+              <button onclick="rdSendShortcut('ctrl+x')"><span>剪切</span><kbd>Ctrl+X</kbd></button>
+              <button onclick="rdSendShortcut('ctrl+a')"><span>全选</span><kbd>Ctrl+A</kbd></button>
+              <button onclick="rdSendShortcut('ctrl+z')"><span>撤销</span><kbd>Ctrl+Z</kbd></button>
+              <button onclick="rdSendShortcut('esc')"><span>取消 / Esc</span><kbd>Esc</kbd></button>
+            </div>
           </div>
         </div>
         <button class="btn btn-sm" title="刷新画面与显示器列表" onclick="rdRefresh()"><i data-icon="refresh"></i><span>刷新</span></button>
@@ -2360,6 +2381,20 @@
       } catch (e) {}
     }
 
+    let uiReadySent = false;
+    function notifyNativeUIReady() {
+      if (uiReadySent) return;
+      uiReadySent = true;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        try { window.chrome?.webview?.postMessage('ui_ready'); } catch {}
+      }));
+    }
+    window.notifyNativePaintReady = function() {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        try { window.chrome?.webview?.postMessage('paint_ready'); } catch {}
+      }));
+    };
+
     function render(next) {
       if(next.agent?.paired && next.agent.paired!==state.agent?.paired) showAlert('ok','已被远程连接',next.agent.paired,3000);
       const ctrl = document.getElementById('ctrlServer');
@@ -2533,6 +2568,7 @@
         lastMCPEventsKey = mcpKey;
         renderTranscript();
       }
+      notifyNativeUIReady();
     }
 
     // ---- Latency test (relay /healthz + end-to-end target RTT when connected) ----
@@ -2624,8 +2660,10 @@
         }
         const sz = t.size >= 0 ? ' · ' + fmtSize(t.size) : '';
         const parent = t.path.replace(/[\\/][^\\/]+$/, '');
+        const openFileBtn = t.deleted ? '' : `<button class="btn btn-sm btn-primary" onclick="openLocalFile(${jq(t.path)}, ${jq(t.name)})">打开</button>`;
         const openBtn = t.deleted ? '' : `<button class="btn btn-sm" onclick="openLocalDir(${jq(parent || t.path)})">打开目录</button>`;
-        return `<div class="tx-item ${t.deleted ? 'del' : ''}">${badge}<div class="tx-main"><div class="tx-name">${esc(t.name)}</div><div class="tx-meta">${esc(t.time)}${sz} · ${esc(t.path)}</div></div>${openBtn}<button class="btn btn-sm" onclick="copyText(${jq(t.path)}, '已复制路径')">复制</button></div>`;
+        const clickAttr = t.deleted ? '' : ` class="tx-main clickable" title="点击直接打开文件" onclick="openLocalFile(${jq(t.path)}, ${jq(t.name)})"`;
+        return `<div class="tx-item ${t.deleted ? 'del' : ''}">${badge}<div${clickAttr || ' class="tx-main"'}><div class="tx-name">${esc(t.name)}</div><div class="tx-meta">${esc(t.time)}${sz} · ${esc(t.path)}</div></div>${openFileBtn}${openBtn}<button class="btn btn-sm" onclick="copyText(${jq(t.path)}, '已复制路径')">复制</button></div>`;
       }).join('');
     }
     function clearAgentTx() {
@@ -2646,6 +2684,21 @@
     }
     async function openLocalDir(p) {
       try { await api('/api/local/open-folder', { method: 'POST', json: { path: p } }); }
+      catch (e) { toast(e.message, true); }
+    }
+    const DANGEROUS_OPEN_EXT = /\.(exe|bat|cmd|ps1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|com|pif|lnk|reg|hta|cpl|jar)$/i;
+    async function openLocalFile(p, name) {
+      const label = name || pathBaseName(p) || p;
+      if (DANGEROUS_OPEN_EXT.test(p || '')) {
+        const ok = await appConfirm({
+          title: '确认打开可执行文件？',
+          message: `「${label}」属于可执行或脚本文件，直接打开将会运行它。请确认文件来源可信后再继续。`,
+          okText: '确认打开',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      try { await api('/api/local/open-file', { method: 'POST', json: { path: p } }); }
       catch (e) { toast(e.message, true); }
     }
     function openAuditLogDir() {
@@ -3861,17 +3914,22 @@
             : `<span>${fmtSize(d.received || 0)} / ${fmtSize(d.size || 0)} · ${pct}%${spdTag}${eta(d,d.received)}</span>`);
         const metaRight = `<span>${esc(d.finished_at || d.started_at || '')}</span>`;
         const parent = parentOfPath(d.local_path);
+        const canOpen = d.status === 'done' && !!d.local_path;
         const actBtns = canCancel
           ? `<button class="btn btn-sm btn-danger" onclick="cancelDownload(${jq(d.id)})">取消</button>`
           : `<div style="display:flex;gap:6px;flex-shrink:0">`
             + (d.retryable ? `<button class="btn btn-sm" onclick="retryTransfer(${jq(d.id)})">重试 / 续传</button>` : '')
+            + (canOpen ? `<button class="btn btn-sm btn-primary" onclick="openLocalFile(${jq(d.local_path)}, ${jq(d.name)})">打开文件</button>` : '')
             + (d.status === 'done' ? `<button class="btn btn-sm" onclick="openLocalDir(${jq(parent || state.download_dir)})">打开目录</button>` : '')
             + `<button class="btn btn-sm" title="移除记录并丢弃本机断点" onclick="removeDownloadRecord(${jq(d.id)})">删除记录</button>`
             + `</div>`;
+        const mainAttrs = canOpen
+          ? `class="up-main clickable" title="点击直接打开文件" onclick="openLocalFile(${jq(d.local_path)}, ${jq(d.name)})"`
+          : `class="up-main"`;
         return `<div class="up-item ${d.status === 'canceled' ? 'canceled' : ''}">
           <div class="up-row-top">
             <span class="up-badge ${esc(d.status)}">${d.paused?'已暂停':labels[d.status] || d.status}</span>
-            <div class="up-main">
+            <div ${mainAttrs}>
               <div class="up-name">${esc(d.name)}</div>
               <div class="up-dest">${esc(d.remote_path)} → ${esc(d.local_path)}</div>
             </div>

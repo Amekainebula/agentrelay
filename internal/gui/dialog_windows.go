@@ -3,6 +3,9 @@
 package gui
 
 import (
+	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -12,9 +15,10 @@ import (
 )
 
 var (
-	procSHBrowseForFolderW  = shell32.NewProc("SHBrowseForFolderW")
+	procSHBrowseForFolderW   = shell32.NewProc("SHBrowseForFolderW")
 	procSHGetPathFromIDListW = shell32.NewProc("SHGetPathFromIDListW")
-	procCoTaskMemFree       = ole32.NewProc("CoTaskMemFree")
+	procShellExecuteW        = shell32.NewProc("ShellExecuteW")
+	procCoTaskMemFree        = ole32.NewProc("CoTaskMemFree")
 )
 
 const (
@@ -79,4 +83,47 @@ func openLocalFolder(p string) error {
 		return nil
 	}
 	return exec.Command("explorer.exe", clean).Start()
+}
+
+// openLocalFile opens an existing local file with the system default application via ShellExecuteW.
+func openLocalFile(p string) error {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "" || clean == "." {
+		return errors.New("文件路径为空")
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		return errors.New("本地文件不存在或已被移动")
+	}
+	if info.IsDir() {
+		return openLocalFolder(clean)
+	}
+	verb, err := syscall.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	filePtr, err := syscall.UTF16PtrFromString(clean)
+	if err != nil {
+		return err
+	}
+	dirPtr, err := syscall.UTF16PtrFromString(filepath.Dir(clean))
+	if err != nil {
+		return err
+	}
+	const swShowNormal = 1
+	ret, _, _ := procShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(verb)),
+		uintptr(unsafe.Pointer(filePtr)),
+		0,
+		uintptr(unsafe.Pointer(dirPtr)),
+		swShowNormal,
+	)
+	if ret <= 32 {
+		if ret == 31 {
+			return errors.New("系统未设置打开该类型文件的默认程序，请先「打开目录」手动选择打开方式")
+		}
+		return fmt.Errorf("打开文件失败 (code=%d)", ret)
+	}
+	return nil
 }

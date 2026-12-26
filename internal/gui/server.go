@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -280,6 +281,21 @@ const (
 	maxScanDepth       = 12
 )
 
+type trayState struct {
+	Status        string
+	AgentRunning  bool
+	HasServer     bool
+	AgentPaired   string
+	CtrlConnected bool
+	CtrlTarget    string
+}
+
+type trayCallbacks struct {
+	OnToggleAgent    func()
+	OnDisconnectHost func()
+	OnDisconnectCtrl func()
+}
+
 // App coordinates the local loopback UI server, target agent, and remote controller.
 type App struct {
 	prefs           preferences
@@ -461,10 +477,16 @@ func (a *App) Run(ctx context.Context, opts Options) error {
 	}()
 
 	if !opts.NoOpen {
+		winSetTrayCallbacks(trayCallbacks{
+			OnToggleAgent:    a.toggleAgentFromTray,
+			OnDisconnectHost: a.disconnectHostFromTray,
+			OnDisconnectCtrl: a.disconnectController,
+		})
+		a.syncTrayState()
 		a.mu.Lock()
 		a.nativeMode = true
 		a.mu.Unlock()
-		usedNative := runNativeWindow(url, a.shutdownCh, a.requestShutdown, startup.SilentStart)
+		usedNative := runNativeWindow(url, a.shutdownCh, a.requestShutdown, opts.Login && startup.SilentStart)
 		if !usedNative {
 			a.mu.Lock()
 			a.nativeMode = false
@@ -688,6 +710,22 @@ func (a *App) buildState() map[string]any {
 
 	var ctrlInfo map[string]any
 	connected := a.ctrlClient.Connected()
+	var ctrlTargetName string
+	if connected {
+		t := a.ctrlClient.Target()
+		ctrlTargetName = t.Hostname
+		if ctrlTargetName == "" {
+			ctrlTargetName = t.DeviceID
+		}
+	}
+	winSetTrayState(trayState{
+		Status:        formatTrayStatus(running, s.Server, snap),
+		AgentRunning:  running,
+		HasServer:     strings.TrimSpace(s.Server) != "",
+		AgentPaired:   snap.Paired,
+		CtrlConnected: connected,
+		CtrlTarget:    ctrlTargetName,
+	})
 	a.mu.Lock()
 	warning := a.settingsWarning
 	theme, host, scope := a.prefs.Theme, a.hostname, a.ctrlScope
@@ -765,7 +803,90 @@ func formatTrayStatus(running bool, server string, snap agent.Snapshot) string {
 	}
 }
 
+func (a *App) syncTrayState() {
+	a.mu.Lock()
+	running := a.agentRunning
+	ag := a.agentClient
+	s := a.settings
+	a.mu.Unlock()
+	var snap agent.Snapshot
+	if ag != nil {
+		snap = ag.Snapshot()
+	}
+	connected := a.ctrlClient.Connected()
+	var ctrlTargetName string
+	if connected {
+		t := a.ctrlClient.Target()
+		ctrlTargetName = t.Hostname
+		if ctrlTargetName == "" {
+			ctrlTargetName = t.DeviceID
+		}
+	}
+	winSetTrayState(trayState{
+		Status:        formatTrayStatus(running, s.Server, snap),
+		AgentRunning:  running,
+		HasServer:     strings.TrimSpace(s.Server) != "",
+		AgentPaired:   snap.Paired,
+		CtrlConnected: connected,
+		CtrlTarget:    ctrlTargetName,
+	})
+}
+
+func (a *App) toggleAgentFromTray() {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	a.mu.Lock()
+	running := a.agentRunning
+	hasServer := strings.TrimSpace(a.settings.Server) != ""
+	a.mu.Unlock()
+	if running {
+		a.stopAgent()
+		a.mu.Lock()
+		if a.settings.AutoStart {
+			a.settings.AutoStart = false
+			_ = saveSettings(a.settings)
+		}
+		a.mu.Unlock()
+	} else if hasServer {
+		_ = a.startAgent()
+	}
+	a.syncTrayState()
+	a.broadcastState()
+}
+
+func (a *App) disconnectHostFromTray() {
+	a.mu.Lock()
+	ag := a.agentClient
+	a.mu.Unlock()
+	if ag != nil {
+		_ = ag.Kick()
+	}
+	a.syncTrayState()
+	a.broadcastState()
+}
+
+func (a *App) disconnectController() {
+	a.cancelDesktopStream()
+	a.stopCtrlSysInfoSync()
+	a.mu.Lock()
+	a.ctrlNotice = nil
+	if a.execCancel != nil {
+		a.execCancel()
+		a.execCancel = nil
+	}
+	cancels := a.cancelAllUploadsLocked("已断开连接")
+	cancels = append(cancels, a.cancelAllDownloadsLocked("已断开连接")...)
+	a.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+	a.ctrlClient.Close()
+	a.syncTrayState()
+	a.broadcastState()
+}
+
 func (a *App) broadcastState() {
+	go a.syncTrayState()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.broadcastStateLocked()
@@ -1166,22 +1287,7 @@ func (a *App) handler() http.Handler {
 	mux.HandleFunc("/api/ctrl/elevate", api(a.handleCtrlElevate))
 
 	mux.HandleFunc("/api/ctrl/disconnect", api(func(w http.ResponseWriter, r *http.Request) {
-		a.cancelDesktopStream()
-		a.stopCtrlSysInfoSync()
-		a.mu.Lock()
-		a.ctrlNotice = nil
-		if a.execCancel != nil {
-			a.execCancel()
-			a.execCancel = nil
-		}
-		cancels := a.cancelAllUploadsLocked("已断开连接")
-		cancels = append(cancels, a.cancelAllDownloadsLocked("已断开连接")...)
-		a.mu.Unlock()
-		for _, fn := range cancels {
-			fn()
-		}
-		a.ctrlClient.Close()
-		a.broadcastState()
+		a.disconnectController()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
@@ -1756,6 +1862,32 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		if err := openLocalFolder(body.Path); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/local/open-file", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		var body struct {
+			Path string `json:"path"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+		target := strings.TrimSpace(body.Path)
+		if target == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path is required"})
+			return
+		}
+		allowedPath, ok := a.resolveAllowedLocalOpenFile(target)
+		if !ok {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "仅允许直接打开本次下载或传输记录中的本地文件"})
+			return
+		}
+		if err := openLocalFile(allowedPath); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -2815,6 +2947,48 @@ func (a *App) clearFinishedDownloads() {
 	a.downloads = active
 	a.mu.Unlock()
 	a.broadcastState()
+}
+
+func (a *App) resolveAllowedLocalOpenFile(raw string) (string, bool) {
+	want := normalizeLocalPathKey(raw)
+	if want == "" {
+		return "", false
+	}
+	a.mu.Lock()
+	for _, e := range a.downloads {
+		if e.task.Status == "done" && normalizeLocalPathKey(e.task.LocalPath) == want {
+			p := e.task.LocalPath
+			a.mu.Unlock()
+			return p, true
+		}
+	}
+	ag := a.agentClient
+	a.mu.Unlock()
+
+	if ag != nil {
+		for _, t := range buildAgentTransfers(ag.Snapshot().Logs) {
+			if !t.Deleted && normalizeLocalPathKey(t.Path) == want {
+				return t.Path, true
+			}
+		}
+	}
+	return "", false
+}
+
+func normalizeLocalPathKey(p string) string {
+	s := strings.TrimSpace(p)
+	if s == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(s)
+	if err == nil {
+		s = abs
+	}
+	s = filepath.Clean(s)
+	if runtime.GOOS == "windows" {
+		s = strings.ToLower(s)
+	}
+	return s
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

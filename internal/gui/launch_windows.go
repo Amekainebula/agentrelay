@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -42,6 +43,7 @@ var (
 	procUpdateWindow                     = user32.NewProc("UpdateWindow")
 	procSetForegroundWindow              = user32.NewProc("SetForegroundWindow")
 	procIsIconic                         = user32.NewProc("IsIconic")
+	procIsWindowVisible                  = user32.NewProc("IsWindowVisible")
 	procGetCursorPos                     = user32.NewProc("GetCursorPos")
 	procCreatePopupMenu                  = user32.NewProc("CreatePopupMenu")
 	procAppendMenuW                      = user32.NewProc("AppendMenuW")
@@ -132,6 +134,8 @@ const (
 	coinitApartmentThreaded   = 0x2
 	dpiAwarenessPerMonitorV2  = ^uintptr(3)
 	wsOverlappedWindow        = 0x00CF0000
+	wsPopup                   = 0x80000000
+	wsExToolWindow            = 0x00000080
 	swHide                    = 0
 	swShow                    = 5
 	swMaximize                = 3
@@ -149,6 +153,7 @@ const (
 	colorWindow               = 5
 	navyColorRef              = uint32(0x002a170f) // #0f172a in BGR COLORREF
 	lightTextColorRef         = uint32(0x00fcfaf8) // #f8fafc in BGR COLORREF
+	dwmwaCloak                = uintptr(13)
 	dwmwaUseImmersiveDarkMode = uintptr(20)
 	dwmwaWindowCornerPref     = uintptr(33)
 	dwmwaBorderColor          = uintptr(34)
@@ -166,6 +171,8 @@ const (
 	wmLButtonDblClk       = 0x0203
 	wmRButtonUp           = 0x0205
 	wmAppRestore          = 0x8008
+	wmAppReveal           = 0x8009
+	wmAppUncloak          = 0x800A
 	wmAppStartDrag        = 0x8001
 	wmAppForceClose       = 0x8002
 	wmAppTray             = 0x8003
@@ -209,9 +216,12 @@ const (
 	tpmRightButton      = 0x0002
 	tpmBottomAlign      = 0x0020
 	tpmReturnCmd        = 0x0100
-	trayIconID          = 1
-	idTrayShow          = 1001
-	idTrayQuit          = 1002
+	trayIconID           = 1
+	idTrayShow           = 1001
+	idTrayQuit           = 1002
+	idTrayToggleAgent    = 1003
+	idTrayDisconnectHost = 1004
+	idTrayDisconnectCtrl = 1005
 )
 
 type wndClassExW struct {
@@ -294,6 +304,7 @@ var (
 	winMu             sync.Mutex
 	activeChrom       *edge.Chromium
 	activeHwnd        uintptr
+	trayMenuHwnd      uintptr
 	activeTrayIcon    uintptr
 	trayCloseBehavior = "ask"
 	trayStatusText    = "AgentRelay"
@@ -301,7 +312,64 @@ var (
 	trayNotifyBody    string
 	trayAdded         bool
 	wmTaskbarCreated  uint32
+	trayCurrentState  trayState
+	trayActionCbs     trayCallbacks
+	chromReady        atomic.Bool
+	uiEverReady       atomic.Bool
+	pendingRestore    atomic.Bool
+	windowCloaked     atomic.Bool
+	uncloakGen        atomic.Uint64
 )
+
+func setWindowCloaked(hwnd uintptr, cloak bool) {
+	if hwnd == 0 || procDwmSetWindowAttribute.Find() != nil {
+		windowCloaked.Store(false)
+		return
+	}
+	var v uint32
+	if cloak {
+		v = 1
+	}
+	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaCloak, uintptr(unsafe.Pointer(&v)), unsafe.Sizeof(v))
+	windowCloaked.Store(cloak)
+}
+
+func winSetTrayCallbacks(cbs trayCallbacks) {
+	winMu.Lock()
+	trayActionCbs = cbs
+	winMu.Unlock()
+}
+
+func winSetTrayState(st trayState) {
+	winMu.Lock()
+	changed := trayStatusText != st.Status
+	trayCurrentState = st
+	if st.Status != "" {
+		trayStatusText = st.Status
+	}
+	hwnd := activeHwnd
+	winMu.Unlock()
+	if changed && hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(hwnd, wmAppTrayUpdate, 0, 0)
+	}
+}
+
+func preferredWindowDark() bool {
+	switch readPreferences().Theme {
+	case "dark":
+		return true
+	case "light":
+		return false
+	default:
+		k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE)
+		if err != nil {
+			return false
+		}
+		defer k.Close()
+		v, _, err := k.GetIntegerValue("AppsUseLightTheme")
+		return err == nil && v == 0
+	}
+}
 
 func copyUTF16(dst []uint16, s string) {
 	if len(dst) == 0 {
@@ -390,25 +458,88 @@ func restoreWindowFromTray(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
-	if z, _, _ := procIsIconic.Call(hwnd); z != 0 {
+	if !chromReady.Load() {
+		pendingRestore.Store(true)
+		return
+	}
+	pendingRestore.Store(false)
+	winMu.Lock()
+	ch := activeChrom
+	winMu.Unlock()
+
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if vis != 0 && iconic == 0 && !windowCloaked.Load() {
+		_, _, _ = procSetForegroundWindow.Call(hwnd)
+		if ch != nil {
+			_ = ch.Show()
+			ch.Resize()
+			ch.Focus()
+		}
+		return
+	}
+
+	// Cloak with DWMWA_CLOAK before showing so Chromium's GPU compositor can wake up
+	// and commit a real painted frame before a single pixel appears on screen.
+	setWindowCloaked(hwnd, true)
+	gen := uncloakGen.Add(1)
+
+	if iconic != 0 {
 		_, _, _ = procShowWindow.Call(hwnd, swRestore)
 	} else {
 		// ShowWindow can ignore its first argument when the launcher supplied SW_HIDE.
 		const swpShowWindow = 0x0040
 		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpShowWindow)
 	}
+	if ch != nil {
+		_ = ch.Show()
+		ch.Resize()
+		_ = ch.NotifyParentWindowPositionChanged()
+		if uiEverReady.Load() {
+			ch.Eval("window.notifyNativePaintReady && window.notifyNativePaintReady()")
+		}
+	}
+	fallbackWait := 2500 * time.Millisecond
+	if uiEverReady.Load() {
+		fallbackWait = 600 * time.Millisecond
+	}
+	time.AfterFunc(fallbackWait, func() {
+		if uncloakGen.Load() == gen && windowCloaked.Load() {
+			_, _, _ = procPostMessageW.Call(hwnd, wmAppUncloak, uintptr(gen), 0)
+		}
+	})
+}
+
+func finishWindowUncloak(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	if !windowCloaked.Load() {
+		return
+	}
+	setWindowCloaked(hwnd, false)
 	_, _, _ = procSetForegroundWindow.Call(hwnd)
 	winMu.Lock()
 	ch := activeChrom
 	winMu.Unlock()
 	if ch != nil {
 		ch.Resize()
+		ch.Focus()
 	}
 }
 
 func hideWindowToTray(hwnd uintptr) {
 	if hwnd == 0 {
 		return
+	}
+	uncloakGen.Add(1)
+	pendingRestore.Store(false)
+	setWindowCloaked(hwnd, false)
+	winMu.Lock()
+	ch := activeChrom
+	winMu.Unlock()
+	if ch != nil {
+		_ = ch.Hide()
 	}
 	_, _, _ = procShowWindow.Call(hwnd, swHide)
 }
@@ -421,7 +552,9 @@ func showTrayContextMenu(hwnd uintptr) {
 	defer procDestroyMenu.Call(hmenu)
 
 	winMu.Lock()
+	st := trayCurrentState
 	status := trayStatusText
+	cbs := trayActionCbs
 	winMu.Unlock()
 	if status == "" {
 		status = "AgentRelay"
@@ -433,23 +566,83 @@ func showTrayContextMenu(hwnd uintptr) {
 	if p, err := syscall.UTF16PtrFromString("显示主窗口"); err == nil {
 		_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayShow, uintptr(unsafe.Pointer(p)))
 	}
+
+	// Pause / Start host agent
+	if st.AgentRunning {
+		if p, err := syscall.UTF16PtrFromString("暂停被控"); err == nil {
+			_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayToggleAgent, uintptr(unsafe.Pointer(p)))
+		}
+	} else if st.HasServer {
+		if p, err := syscall.UTF16PtrFromString("启动被控"); err == nil {
+			_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayToggleAgent, uintptr(unsafe.Pointer(p)))
+		}
+	} else {
+		if p, err := syscall.UTF16PtrFromString("启动被控（未配置中继）"); err == nil {
+			_, _, _ = procAppendMenuW.Call(hmenu, mfString|mfGrayed, 0, uintptr(unsafe.Pointer(p)))
+		}
+	}
+
+	// Disconnect active control session(s)
+	hasHostPaired := st.AgentPaired != ""
+	hasCtrl := st.CtrlConnected
+	switch {
+	case hasHostPaired && hasCtrl:
+		if p, err := syscall.UTF16PtrFromString("断开控制（断开当前主控）"); err == nil {
+			_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayDisconnectHost, uintptr(unsafe.Pointer(p)))
+		}
+		if p, err := syscall.UTF16PtrFromString("断开控制（断开远程连接）"); err == nil {
+			_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayDisconnectCtrl, uintptr(unsafe.Pointer(p)))
+		}
+	case hasHostPaired:
+		if p, err := syscall.UTF16PtrFromString("断开控制"); err == nil {
+			_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayDisconnectHost, uintptr(unsafe.Pointer(p)))
+		}
+	case hasCtrl:
+		if p, err := syscall.UTF16PtrFromString("断开控制"); err == nil {
+			_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayDisconnectCtrl, uintptr(unsafe.Pointer(p)))
+		}
+	default:
+		if p, err := syscall.UTF16PtrFromString("断开控制（当前无连接）"); err == nil {
+			_, _, _ = procAppendMenuW.Call(hmenu, mfString|mfGrayed, 0, uintptr(unsafe.Pointer(p)))
+		}
+	}
+
+	_, _, _ = procAppendMenuW.Call(hmenu, mfSeparator, 0, 0)
 	if p, err := syscall.UTF16PtrFromString("退出 AgentRelay"); err == nil {
 		_, _, _ = procAppendMenuW.Call(hmenu, mfString, idTrayQuit, uintptr(unsafe.Pointer(p)))
 	}
 
 	var pt point
 	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	_, _, _ = procSetForegroundWindow.Call(hwnd)
+	winMu.Lock()
+	menuOwner := trayMenuHwnd
+	winMu.Unlock()
+	if menuOwner == 0 {
+		menuOwner = hwnd
+	}
+	_, _, _ = procSetForegroundWindow.Call(menuOwner)
 	cmd, _, _ := procTrackPopupMenu.Call(
 		hmenu,
 		tpmRightButton|tpmBottomAlign|tpmReturnCmd,
 		uintptr(pt.x), uintptr(pt.y),
-		0, hwnd, 0,
+		0, menuOwner, 0,
 	)
-	_, _, _ = procPostMessageW.Call(hwnd, 0, 0, 0)
+	_, _, _ = procPostMessageW.Call(menuOwner, 0, 0, 0)
 	switch cmd {
 	case idTrayShow:
 		restoreWindowFromTray(hwnd)
+	case idTrayToggleAgent:
+		if cbs.OnToggleAgent != nil {
+			go cbs.OnToggleAgent()
+		}
+	case idTrayDisconnectHost:
+		if cbs.OnDisconnectHost != nil {
+			go cbs.OnDisconnectHost()
+		}
+	case idTrayDisconnectCtrl:
+		if cbs.OnDisconnectCtrl != nil {
+			go cbs.OnDisconnectCtrl()
+		}
 	case idTrayQuit:
 		_, _, _ = procPostMessageW.Call(hwnd, wmAppForceClose, 0, 0)
 	}
@@ -523,6 +716,14 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	case wmAppRestore:
 		restoreWindowFromTray(hwnd)
 		return 0
+	case wmAppReveal:
+		finishWindowUncloak(hwnd)
+		return 0
+	case wmAppUncloak:
+		if wParam == 0 || uint64(wParam) == uncloakGen.Load() {
+			finishWindowUncloak(hwnd)
+		}
+		return 0
 	case wmAppTray:
 		switch lParam & 0xFFFF {
 		case wmLButtonUp, wmLButtonDblClk, ninBalloonUserClick:
@@ -544,6 +745,8 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		hideWindowToTray(hwnd)
 		return 0
 	case wmAppForceClose:
+		uncloakGen.Add(1)
+		setWindowCloaked(hwnd, false)
 		destroyMainWindow(hwnd)
 		return 0
 	case wmSize:
@@ -620,9 +823,14 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func(), sil
 	}
 	hcursor, _, _ := procLoadCursorW.Call(0, idcArrow)
 
+	darkTheme := preferredWindowDark()
+	bgColorRef := uint32(0x00fbf6f2) // #f2f6fb in BGR COLORREF
+	if darkTheme {
+		bgColorRef = uint32(0x001a1411) // #11141a in BGR COLORREF
+	}
 	var bgBrush uintptr = colorWindow + 1
 	if procCreateSolidBrush.Find() == nil {
-		if b, _, _ := procCreateSolidBrush.Call(uintptr(navyColorRef)); b != 0 {
+		if b, _, _ := procCreateSolidBrush.Call(uintptr(bgColorRef)); b != 0 {
 			bgBrush = b
 		}
 	}
@@ -717,9 +925,29 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func(), sil
 		wmTaskbarCreated = uint32(msgID)
 	}
 
+	// Dedicated 0x0 invisible tool window solely to own TrackPopupMenu so right-clicking
+	// the tray icon never activates or surfaces the hidden frameless main window.
+	menuClassName, _ := syscall.UTF16PtrFromString("AgentRelayTrayMenuHost")
+	menuWC := wndClassExW{
+		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		lpfnWndProc:   procDefWindowProcW.Addr(),
+		hInstance:     hinst,
+		lpszClassName: menuClassName,
+	}
+	_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&menuWC)))
+	menuHwnd, _, _ := procCreateWindowExW.Call(
+		wsExToolWindow,
+		uintptr(unsafe.Pointer(menuClassName)),
+		0,
+		wsPopup,
+		0, 0, 0, 0,
+		0, 0, hinst, 0,
+	)
+
 	winMu.Lock()
 	activeChrom = chrom
 	activeHwnd = hwnd
+	trayMenuHwnd = menuHwnd
 	activeTrayIcon = hicon
 	winMu.Unlock()
 	applyCaptureProtect(hwnd)
@@ -728,18 +956,42 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func(), sil
 	winMu.Lock()
 	hidden := silent && trayAdded
 	winMu.Unlock()
-	if !hidden {
-		procShowWindow.Call(hwnd, swShow)
-		procUpdateWindow.Call(hwnd)
+	chromReady.Store(false)
+	uiEverReady.Store(false)
+	pendingRestore.Store(false)
+	windowCloaked.Store(false)
+
+	postUncloak := func() {
+		if windowCloaked.Load() {
+			g := uncloakGen.Load()
+			_, _, _ = procPostMessageW.Call(hwnd, wmAppUncloak, uintptr(g), 0)
+		}
+	}
+	chrom.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+		if message == "ui_ready" {
+			uiEverReady.Store(true)
+			postUncloak()
+		} else if message == "paint_ready" {
+			postUncloak()
+		}
 	}
 	defer func() {
+		chromReady.Store(false)
+		uiEverReady.Store(false)
+		pendingRestore.Store(false)
+		setWindowCloaked(hwnd, false)
 		stopInputHooks()
 		removeTrayIcon(hwnd)
 		winMu.Lock()
 		activeChrom = nil
 		activeHwnd = 0
+		mHwnd := trayMenuHwnd
+		trayMenuHwnd = 0
 		activeTrayIcon = 0
 		winMu.Unlock()
+		if mHwnd != 0 {
+			_, _, _ = procDestroyWindow.Call(mHwnd)
+		}
 	}()
 
 	if !chrom.Embed(hwnd) {
@@ -749,16 +1001,44 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func(), sil
 		return false
 	}
 
-	chrom.SetBackgroundColour(15, 23, 42, 255)
-	_ = chrom.Show()
-	chrom.Resize()
-	chrom.Navigate(url)
-	if !hidden {
-		chrom.Focus()
+	if darkTheme {
+		chrom.SetBackgroundColour(17, 20, 26, 255)
+	} else {
+		chrom.SetBackgroundColour(242, 246, 251, 255)
 	}
+	chromReady.Store(true)
 
 	done := make(chan struct{})
 	defer close(done)
+
+	showNow := !hidden || pendingRestore.Swap(false)
+	if showNow {
+		// Cloak with DWMWA_CLOAK=1 while making the window visible so WebView2 runs
+		// full GPU compositing + rAF invisibly, then uncloak once the first frame paints.
+		setWindowCloaked(hwnd, true)
+		g := uncloakGen.Add(1)
+		const swpShowWindow = 0x0040
+		const swpNoActivate = 0x0010
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpShowWindow|swpNoActivate)
+		_ = chrom.Show()
+		chrom.Resize()
+		chrom.Navigate(url)
+		go func() {
+			select {
+			case <-time.After(2500 * time.Millisecond):
+				if uncloakGen.Load() == g && windowCloaked.Load() {
+					_, _, _ = procPostMessageW.Call(hwnd, wmAppUncloak, uintptr(g), 0)
+				}
+			case <-done:
+			}
+		}()
+	} else {
+		// Silent tray launch: load DOM/SSE in background with WebView2 hidden;
+		// restoreWindowFromTray will cloak -> show -> wait 2 rAFs -> uncloak on first open.
+		_ = chrom.Hide()
+		chrom.Resize()
+		chrom.Navigate(url)
+	}
 	go func() {
 		select {
 		case <-shutdownCh:

@@ -279,6 +279,13 @@
       <div id="rmTapRing" class="rm-tap-ring hidden"></div>
       <button id="rmZoomResetBtn" class="rm-zoom-pill hidden" onclick="rmResetZoom()">1×</button>
 
+      <!-- Floating one-hand virtual scroll wheel strip -->
+      <div id="rmScrollRail" class="rm-scroll-rail hidden" aria-label="虚拟滚轮">
+        <button type="button" class="rm-scroll-btn" onclick="rmWheelStep(3)" aria-label="向上滚动">▲</button>
+        <div id="rmScrollPad" class="rm-scroll-pad" title="上下拖动滚轮"><span>⇅</span><small>滚轮</small></div>
+        <button type="button" class="rm-scroll-btn" onclick="rmWheelStep(-3)" aria-label="向下滚动">▼</button>
+      </div>
+
       <div id="rmOverlay" class="rm-overlay">
         <b id="rmOvTitle">正在连接远程桌面…</b>
         <small id="rmOvDesc">请确保目标电脑已开启「桌面画面与键鼠操控」</small>
@@ -340,26 +347,59 @@
                 <span class="rm-tile-k">刷新</span>
                 <small>重载画面</small>
               </button>
-              <button class="rm-tile" onclick="rmResetZoom();rmCloseDrawer()">
-                <span class="rm-tile-k">1× 复位</span>
-                <small>恢复缩放</small>
+              <button id="rmScrollRailBtn" class="rm-tile" onclick="rmToggleScrollRail()">
+                <span class="rm-tile-k">滚轮条</span>
+                <small id="rmScrollRailSub">单手滚动</small>
               </button>
             </div>
 
-            <div class="rm-sec-label">组合快捷键</div>
-            <div class="rm-shortcuts">
-              <button onclick="rmSendShortcut('esc')">Esc</button>
-              <button onclick="rmSendShortcut('win')">Win</button>
-              <button onclick="rmSendShortcut('alt+tab')">Alt+Tab</button>
-              <button onclick="rmSendShortcut('ctrl+c')">Ctrl+C</button>
-              <button onclick="rmSendShortcut('ctrl+v')">Ctrl+V</button>
-              <button onclick="rmSendShortcut('ctrl+a')">Ctrl+A</button>
-              <button onclick="rmSendShortcut('ctrl+z')">Ctrl+Z</button>
-              <button onclick="rmSendShortcut('win+d')">显桌面</button>
-              <button onclick="rmSendShortcut('ctrl+shift+esc')">任务管理器</button>
-              <button onclick="rmSendShortcut('alt+f4')">Alt+F4</button>
-              <button onclick="rmSendShortcut('delete')">Del</button>
-              <button onclick="rmSendShortcut('enter')">Enter</button>
+            <div id="rmWinShortcuts" class="rm-sc-wrap">
+              <div class="rm-sec-label">编辑与输入</div>
+              <div class="rm-sc-grid">
+                <button onclick="rmSendShortcut('ctrl+c')"><b>复制</b><span>Ctrl+C</span></button>
+                <button onclick="rmSendShortcut('ctrl+v')"><b>粘贴</b><span>Ctrl+V</span></button>
+                <button onclick="rmSendShortcut('ctrl+x')"><b>剪切</b><span>Ctrl+X</span></button>
+                <button onclick="rmSendShortcut('ctrl+a')"><b>全选</b><span>Ctrl+A</span></button>
+                <button onclick="rmSendShortcut('ctrl+z',true)"><b>撤销</b><span>Ctrl+Z</span></button>
+                <button onclick="rmSendShortcut('ctrl+s')"><b>保存</b><span>Ctrl+S</span></button>
+                <button onclick="rmSendShortcut('delete',true)"><b>删除</b><span>Del</span></button>
+                <button onclick="rmSendShortcut('enter',true)"><b>回车</b><span>Enter</span></button>
+              </div>
+              <div class="rm-sec-label">窗口与系统</div>
+              <div class="rm-sc-grid">
+                <button onclick="rmSendShortcut('win')"><b>开始</b><span>Win</span></button>
+                <button onclick="rmSendShortcut('alt+tab')"><b>切窗</b><span>Alt+Tab</span></button>
+                <button onclick="rmSendShortcut('win+d')"><b>显桌面</b><span>Win+D</span></button>
+                <button onclick="rmSendShortcut('ctrl+w')"><b>关标签</b><span>Ctrl+W</span></button>
+                <button onclick="rmSendShortcut('alt+f4')"><b>关窗口</b><span>Alt+F4</span></button>
+                <button onclick="rmSendShortcut('ctrl+shift+esc')"><b>任务管理</b><span>Esc</span></button>
+                <button onclick="rmSendShortcut('win+l')"><b>锁屏</b><span>Win+L</span></button>
+                <button onclick="rmSendShortcut('esc',true)"><b>取消</b><span>Esc</span></button>
+              </div>
+              <div class="rm-sec-label">方向与翻页（可连按）</div>
+              <div class="rm-sc-grid">
+                <button onclick="rmSendShortcut('up',true)"><b>↑</b><span>上</span></button>
+                <button onclick="rmSendShortcut('down',true)"><b>↓</b><span>下</span></button>
+                <button onclick="rmSendShortcut('left',true)"><b>←</b><span>左</span></button>
+                <button onclick="rmSendShortcut('right',true)"><b>→</b><span>右</span></button>
+                <button onclick="rmSendShortcut('pageup',true)"><b>上翻</b><span>PgUp</span></button>
+                <button onclick="rmSendShortcut('pagedown',true)"><b>下翻</b><span>PgDn</span></button>
+                <button onclick="rmSendShortcut('tab',true)"><b>切换</b><span>Tab</span></button>
+                <button onclick="rmSendShortcut('backspace',true)"><b>退格</b><span>BS</span></button>
+              </div>
+            </div>
+            <div id="rmAndroidShortcuts" class="rm-sc-wrap hidden">
+              <div class="rm-sec-label">Android 快捷导航</div>
+              <div class="rm-sc-grid">
+                <button onclick="rmSendShortcut('android_back',true)"><b>返回</b><span>Back</span></button>
+                <button onclick="rmSendShortcut('android_home')"><b>主页</b><span>Home</span></button>
+                <button onclick="rmSendShortcut('android_recent')"><b>多任务</b><span>Recent</span></button>
+                <button onclick="rmSendShortcut('android_notifications')"><b>通知栏</b><span>下拉</span></button>
+                <button onclick="rmSendShortcut('android_power')"><b>电源</b><span>亮/锁屏</span></button>
+                <button onclick="rmSendShortcut('android_volup',true)"><b>音量 +</b><span>Vol+</span></button>
+                <button onclick="rmSendShortcut('android_voldown',true)"><b>音量 -</b><span>Vol-</span></button>
+                <button onclick="rmSendShortcut('enter',true)"><b>回车</b><span>Enter</span></button>
+              </div>
             </div>
             <div class="rm-gesture-tip" id="rmGestureTip">触控板：单指移光标 · 轻点左键 · 轻点按住拖动 · 双指轻点右键 · 双指滑动滚轮 · 捏合缩放</div>
           </div>
@@ -503,6 +543,7 @@
           <input id="tlsPin" type="text" autocomplete="off" placeholder="请通过管理员核对指纹" />
         </div>
         <label class="toggle"><input id="allowExec" type="checkbox" /> 完整控制（允许执行系统命令）</label>
+        <label class="toggle"><input id="allowDesktop" type="checkbox" /> 远程屏幕画面与触控（仅 Root 模式生效）</label>
         <label class="toggle"><input id="readOnly" type="checkbox" /> 只读模式</label>
         <label class="toggle"><input id="confirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
         <div class="title" style="margin:16px 0 6px">自动启动被控</div>
@@ -593,6 +634,8 @@
           <label class="toggle"><input id="hwlSkipConfirm" type="checkbox" /> 免确认直连（普通设备仍遵守主机确认设置）</label>
         <label class="toggle"><input id="hwlAllowFiles" type="checkbox" checked onchange="syncHostWlToggles()" /> 允许文件管理（浏览、下载、上传）</label>
         <label class="toggle"><input id="hwlReadOnly" type="checkbox" onchange="syncHostWlToggles()" /> 只读模式（禁止写入/删除/命令）</label>
+        <label class="toggle"><input id="hwlAllowDesktop" type="checkbox" onchange="syncHostWlToggles()" /> 允许远程屏幕（需主机开启 Root 屏幕操控）</label>
+        <label class="toggle"><input id="hwlDesktopViewOnly" type="checkbox" onchange="syncHostWlToggles()" /> 桌面仅查看（禁止远程触控与按键）</label>
         <label class="toggle"><input id="hwlAllowExec" type="checkbox" onchange="syncHostWlToggles()" /> 允许执行系统命令（高危，建议按需提权）</label>
         <div class="field" style="margin:2px 0 0">
           <label>文件根目录限制（可选，留空不限制）</label>
@@ -916,9 +959,17 @@
       setTimeout(() => { toggleBusy = false; btn.disabled = false; poll(); }, 900);
     }
     function syncPermissions() {
+      const hasRootDir = !!document.getElementById('rootDir').value.trim();
+      const ro = document.getElementById('readOnly').checked;
+      const rootMode = document.getElementById('rootMode').checked;
       const exec = document.getElementById('allowExec');
-      exec.disabled = !!document.getElementById('rootDir').value.trim() || document.getElementById('readOnly').checked;
+      exec.disabled = hasRootDir || ro;
       if (exec.disabled) exec.checked = false;
+      const desk = document.getElementById('allowDesktop');
+      if (desk) {
+        desk.disabled = !rootMode || hasRootDir || ro;
+        if (desk.disabled) desk.checked = false;
+      }
     }
     for (const id of ['readOnly','rootDir']) document.getElementById(id).addEventListener('input', syncPermissions);
     document.getElementById('server').addEventListener('input', () => {
@@ -942,15 +993,19 @@
       r(!!ok);
     }
 
-    for (const id of ['rootMode','allowExec']) document.getElementById(id).addEventListener('change', async e => {
-      if (!e.target.checked) return;
+    for (const id of ['rootMode','allowExec','allowDesktop']) document.getElementById(id).addEventListener('change', async e => {
       const el = e.target;
+      if (!el.checked) { syncPermissions(); return; }
       el.checked = false;
-      const ok = await appConfirm(
-        id === 'rootMode' ? '确认启用 Root 模式' : '确认授权完整控制',
-        id === 'rootMode' ? '将以 Root 身份运行被控服务，确认授权？' : '允许远程执行系统命令，确认授权？'
-      );
+      const title = id === 'rootMode' ? '确认启用 Root 模式'
+        : id === 'allowDesktop' ? '确认开启远程屏幕操控'
+        : '确认授权完整控制';
+      const msg = id === 'rootMode' ? '将以 Root 身份运行被控服务，确认授权？'
+        : id === 'allowDesktop' ? '允许主控端获取手机屏幕画面并模拟触控与按键（需已开启 Root 模式），确认授权？'
+        : '允许远程执行系统命令，确认授权？';
+      const ok = await appConfirm(title, msg);
       if (ok) el.checked = true;
+      syncPermissions();
     });
     for (const id of ['startOnBoot','startOnOpen']) document.getElementById(id).addEventListener('change', async e => {
       const el = e.target
@@ -971,12 +1026,14 @@
         root_mode: document.getElementById('rootMode').checked,
         tls_pin: document.getElementById('tlsPin').value.trim(),
         allow_exec: document.getElementById('allowExec').checked,
+        allow_desktop: document.getElementById('allowDesktop').checked,
         read_only: document.getElementById('readOnly').checked,
         require_confirm: document.getElementById('confirm').checked,
         start_on_boot: document.getElementById('startOnBoot').checked,
         start_on_open: document.getElementById('startOnOpen').checked,
       }));
       if (!ok) showAlert('warn', '无法保存', '请核对证书指纹，切换中继时先清空旧密钥、指纹和固定码', 3600);
+      else if (typeof rmBridge !== 'undefined') rmBridge = null;
       return ok;
     }
     function saveAndApply() {
@@ -1057,6 +1114,7 @@
           document.getElementById('rootMode').checked = !!cur.settings.root_mode;
           document.getElementById('tlsPin').value = cur.settings.tls_pin || '';
           document.getElementById('allowExec').checked = !!cur.settings.allow_exec;
+          document.getElementById('allowDesktop').checked = !!cur.settings.allow_desktop;
           document.getElementById('readOnly').checked = !!cur.settings.read_only;
           syncPermissions();
           document.getElementById('confirm').checked = !!cur.settings.require_confirm;

@@ -1,12 +1,15 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package desktop
 
 import "errors"
 
-var errUnsupportedPlatform = errors.New("当前平台暂不支持桌面画面获取与键鼠操控（仅支持 Windows）")
+var errUnsupportedPlatform = errors.New("当前平台暂不支持桌面画面获取与键鼠操控（仅支持 Windows 及 Android Root 模式）")
 
-// ListScreens is only supported on Windows.
+// Supported reports whether this host can capture screen and inject input.
+func Supported() bool { return false }
+
+// ListScreens is unsupported on this platform.
 func ListScreens() (ScreenInfo, error) {
 	return ScreenInfo{}, errUnsupportedPlatform
 }

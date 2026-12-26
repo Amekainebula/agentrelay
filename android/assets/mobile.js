@@ -161,6 +161,7 @@ function hostFmtPermBadges(p){
  else tags.push('<span class="wl-badge ok">申请免确认</span>')
  if(p.read_only)tags.push('<span class="wl-badge warn">只读</span>')
  else if(p.allow_files)tags.push('<span class="wl-badge">文件读写</span>')
+ if(p.allow_desktop)tags.push(p.desktop_view_only||p.read_only?'<span class="wl-badge">桌面仅查看</span>':'<span class="wl-badge ok">桌面操控</span>')
  if(p.allow_exec&&!p.read_only&&!p.root_dir)tags.push('<span class="wl-badge err">命令执行</span>')
  if(p.root_dir)tags.push('<span class="wl-badge">目录限制</span>')
  return tags.join('')
@@ -280,11 +281,18 @@ function submitHostQuickTrust(){
 
 function syncHostWlToggles(){
  const full=mobile("hwlFullTrust").checked
- const fields=['AllowFiles', 'ReadOnly', 'RootDir', 'AllowExec']
+ const fields=['AllowFiles', 'ReadOnly', 'RootDir', 'AllowExec', 'AllowDesktop', 'DesktopViewOnly']
  for(const field of fields) mobile("hwl"+field).disabled=full
  if(full)return
  const ro=mobile('hwlReadOnly')?.checked
+ const ad=mobile('hwlAllowDesktop')?.checked
  const root=(mobile('hwlRootDir')?.value||'').trim()
+ const dvo=mobile('hwlDesktopViewOnly')
+ if(dvo){
+  dvo.disabled=!ad||!!ro
+  if(ro&&ad)dvo.checked=true
+  if(!ad)dvo.checked=false
+ }
  const ae=mobile('hwlAllowExec')
  if(ae){
   ae.disabled=!!ro||!!root
@@ -314,6 +322,8 @@ function openHostWlModal(mode,idx){
  mobile('hwlSkipConfirm').checked=!perms.require_confirm
  mobile('hwlAllowFiles').checked=!!perms.allow_files
  mobile('hwlReadOnly').checked=!!perms.read_only
+ mobile('hwlAllowDesktop').checked=!!perms.allow_desktop
+ mobile('hwlDesktopViewOnly').checked=!!perms.desktop_view_only
  mobile('hwlAllowExec').checked=!!perms.allow_exec
  mobile('hwlRootDir').value=perms.root_dir||''
  syncHostWlToggles()
@@ -331,7 +341,8 @@ async function submitHostWlModal(){
   require_confirm:!mobile('hwlSkipConfirm').checked,
   allow_files:!!mobile('hwlAllowFiles').checked,
   read_only:!!mobile('hwlReadOnly').checked,
-  allow_desktop:false,
+  allow_desktop:!!mobile('hwlAllowDesktop').checked,
+  desktop_view_only:!!mobile('hwlDesktopViewOnly').checked,
   allow_exec:!!mobile('hwlAllowExec').checked,
   root_dir:(mobile('hwlRootDir')?.value||'').trim()
  }
@@ -381,6 +392,25 @@ function typeIcon(name){
  const kind=/^(ZIP|7Z|RAR|APK)$/.test(ext)?'zip':ext==='PDF'?'pdf':/^(PNG|WEBP|JPG|JPEG)$/.test(ext)?'image':'doc'
  return '<i class="doc '+kind+'">'+ext.slice(0,3)+'</i>'
 }
+let rmLastTransfers=[]
+function openMobileLocalFile(path){
+ if(!path)return
+ try{
+  if(!AndroidBridge.openLocalFile){showAlert('warn','请更新客户端以支持直接打开','',2400);return}
+  const res=JSON.parse(AndroidBridge.openLocalFile(path))
+  if(!res||!res.ok)showAlert('err','无法打开文件',res?.error||'请检查文件是否存在',3200)
+ }catch(e){
+  showAlert('err','打开文件失败',e.message||String(e),3200)
+ }
+}
+function openTransferFile(i){
+ const t=(cur.transfers||[])[i]
+ if(t&&!t.deleted&&t.path)openMobileLocalFile(t.path)
+}
+function rmOpenTransferFile(i){
+ const t=rmLastTransfers[i]
+ if(t&&t.dir==='download'&&t.status==='done'&&t.local_path)openMobileLocalFile(t.local_path)
+}
 function renderTransfers(list){
  const items=list||[]
  const key=direction+JSON.stringify(items)
@@ -389,7 +419,10 @@ function renderTransfers(list){
  mobile('txList').innerHTML=items.map((t,i)=>{
   if(direction&&direction!==t.dir)return ''
   const result=t.deleted?(t.delete_mode||'已删除'):t.verified?'已校验':t.completed?'已完成':'历史记录'
-  return `<div class="line history">${typeIcon(t.name)}<div class="grow"><b>${esc(t.name)}</b><small>${t.dir==='recv'?'接收':'发送'} · ${esc(fmtSize(t.size)||'大小未知')} · ${esc(t.time)}</small></div><button class="copy-path" onclick="copyTxPath(${i})">${!t.deleted&&t.completed?glyph('check'):''}${esc(result)}<small>复制路径</small></button></div>`
+  const canOpen=!t.deleted&&!!t.path
+  const openClick=canOpen?` onclick="openTransferFile(${i})" style="cursor:pointer"`:''
+  const openHint=canOpen?' · 点按打开':''
+  return `<div class="line history"${openClick}>${typeIcon(t.name)}<div class="grow"><b>${esc(t.name)}</b><small>${t.dir==='recv'?'接收':'发送'} · ${esc(fmtSize(t.size)||'大小未知')} · ${esc(t.time)}${openHint}</small></div><button class="copy-path" onclick="event.stopPropagation();copyTxPath(${i})">${!t.deleted&&t.completed?glyph('check'):''}${esc(result)}<small>复制路径</small></button></div>`
  }).join('')||'<div class="tx-empty">暂无传输记录</div>'
 }
 function pauseMobile(i){
@@ -466,6 +499,7 @@ let rmNeedKeyframe=false
 let rmControlMode=true
 let rmTouchMode='trackpad' // 'trackpad' | 'direct'
 let rmDragLocked=false
+let rmScrollRailOpen=false
 let rmCurX=640,rmCurY=360,rmCurInit=false
 let rmZoom=1,rmPanX=0,rmPanY=0
 let rmStatusTimer=null
@@ -810,32 +844,50 @@ function rmRenderRecent(){
  }).join('')
 }
 
-function rmEnsureBridge(){
- if(rmBridge&&rmBridge.ok)return rmBridge
+function rmEnsureBridge(force){
+ if(!force&&rmBridge&&rmBridge.ok){
+  // Always verify liveness via Java's <1ms fast-path so settings changes or killed processes recover automatically.
+ }
  try{
   const res=JSON.parse(AndroidBridge.ensureRemoteBridge())
-  if(!res||!res.ok)throw Error(res?.error||'本地远控服务启动失败')
+  if(!res||!res.ok){
+   rmBridge=null
+   throw Error(res?.error||'本地远控服务启动失败')
+  }
   rmBridge=res
   return res
  }catch(e){
+  rmBridge=null
   throw Error(e.message||'无法启动本地远控服务')
  }
 }
 
 async function rmAPI(path,opts={}){
- const b=rmEnsureBridge()
- const headers=Object.assign({'X-AgentRelay-Token':b.token},opts.headers||{})
- const init={method:opts.method||'GET',headers}
- if(opts.json!==undefined){
-  headers['Content-Type']='application/json'
-  init.body=JSON.stringify(opts.json)
- }else if(opts.body!==undefined){
-  init.body=opts.body
+ const callOnce=async(force)=>{
+  const b=rmEnsureBridge(force)
+  const headers=Object.assign({'X-AgentRelay-Token':b.token},opts.headers||{})
+  const init={method:opts.method||'GET',headers}
+  if(opts.json!==undefined){
+   headers['Content-Type']='application/json'
+   init.body=JSON.stringify(opts.json)
+  }else if(opts.body!==undefined){
+   init.body=opts.body
+  }
+  const resp=await fetch(b.http_url+path,init)
+  const data=await resp.json().catch(()=>({}))
+  if(!resp.ok)throw Error(data.error||('HTTP '+resp.status))
+  return data
  }
- const resp=await fetch(b.http_url+path,init)
- const data=await resp.json().catch(()=>({}))
- if(!resp.ok)throw Error(data.error||('HTTP '+resp.status))
- return data
+ try{
+  return await callOnce(false)
+ }catch(e){
+  const msg=String(e?.message||e||'')
+  if(e?.name==='TypeError'||/failed to fetch|networkerror|load failed/i.test(msg)){
+   rmBridge=null
+   return await callOnce(true)
+  }
+  throw e
+ }
 }
 
 function rmApplyConnectedSession(res,fallbackID,saveTrusted){
@@ -865,9 +917,9 @@ function rmApplyConnectedSession(res,fallbackID,saveTrusted){
 }
 
 function rmGetMissingPerms(){
- const isWinTarget=!rmTargetOS||rmTargetOS==='windows'
+ const canDesktopTarget=!rmTargetOS||rmTargetOS==='windows'||rmTargetOS==='linux'||rmTargetOS==='android'
  const needWrite=!!rmReadOnly
- const needDesktop=isWinTarget&&(!rmAllowDesktop||!!rmDesktopViewOnly)
+ const needDesktop=canDesktopTarget&&(!rmAllowDesktop||!!rmDesktopViewOnly)
  const needExec=!!rmFilesOnly
  return {needWrite,needDesktop,needExec,any:needWrite||needDesktop||needExec}
 }
@@ -1444,6 +1496,7 @@ function rmDrainQueue(){
   if(!rmCurInit)rmLayoutDesktop()
   if(!rmCurInit&&cv.width&&cv.height){rmCurX=Math.round(cv.width/2);rmCurY=Math.round(cv.height/2);rmCurInit=true}
   rmHideOverlay()
+  rmSyncControlUI()
   rmSetStatus('ok',rmControlMode?'操控中':'仅查看')
   rmUpdateCursorEl()
  }
@@ -1565,6 +1618,7 @@ function rmStopStream(){
  rmWS=null;rmStreamLive=false;rmPendingMeta=null;rmPendingAudioMeta=null;rmPendingBinKind='';rmDrawQueue=[];rmNeedKeyframe=false
  if(ws){try{ws.close()}catch{}}
  rmUpdateCursorEl()
+ rmSyncControlUI()
 }
 
 function rmRetryStream(){
@@ -1606,6 +1660,27 @@ function rmSyncControlUI(){
  }
  const db=mobile('rmDragBtn')
  if(db)db.classList.toggle('active',rmDragLocked)
+ const isAndroidTarget=rmTargetOS==='linux'||rmTargetOS==='android'
+ mobile('rmWinShortcuts')?.classList.toggle('hidden',isAndroidTarget)
+ mobile('rmAndroidShortcuts')?.classList.toggle('hidden',!isAndroidTarget)
+ const sb=mobile('rmScrollRailBtn'),sr=mobile('rmScrollRail'),ss=mobile('rmScrollRailSub')
+ const railVisible=rmScrollRailOpen&&rmDesktopOpen&&rmControlMode&&rmStreamLive
+ if(sb)sb.classList.toggle('active',rmScrollRailOpen)
+ if(ss)ss.textContent=rmScrollRailOpen?'已显示':'单手滚动'
+ if(sr)sr.classList.toggle('hidden',!railVisible)
+}
+
+function rmToggleScrollRail(){
+ rmScrollRailOpen=!rmScrollRailOpen
+ rmSyncControlUI()
+ if(rmScrollRailOpen)rmCloseDrawer()
+}
+
+function rmWheelStep(dy,dx=0){
+ if(!rmControlMode||!rmStreamLive)return
+ const cv=mobile('rmCanvas')
+ if(!cv||!cv.width||!cv.height)return
+ rmSend({type:'mouse',op:'scroll',dx:dx||0,dy:dy||0,x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
 }
 
 function rmToggleTouchMode(){
@@ -1651,10 +1726,10 @@ function rmRightClick(closeAfter){
  if(closeAfter)rmCloseDrawer()
 }
 
-function rmSendShortcut(combo){
+function rmSendShortcut(combo,keepOpen){
  if(!rmControlMode||!rmStreamLive)return
  rmSend({type:'key',op:'press',key:combo})
- rmCloseDrawer()
+ if(!keepOpen)rmCloseDrawer()
 }
 
 function rmOpenKeyboard(){
@@ -1789,7 +1864,8 @@ function rmPlaceFab(){
  let t0X=0,t0Y=0,lastX=0,lastY=0,lastMoveT=0,tStart=0,moved=false
  let lastTapTime=0,lastMoveSend=0
  let longTimer=null
- let pinchDist0=0,zoom0=1,panX0=0,panY0=0,midX0=0,midY0=0,twoScrollAcc=0,twoIsZoom=false
+ let pinchDist0=0,zoom0=1,panX0=0,panY0=0,midX0=0,midY0=0
+ let a0X=0,a0Y=0,b0X=0,b0Y=0,twoScrollAccX=0,twoScrollAccY=0,twoIntent='',twoScrollPt=null
 
  const toImg=(cx,cy)=>{
   const r=cv.getBoundingClientRect()
@@ -1836,9 +1912,11 @@ function rmPlaceFab(){
    if(mode==='tap_drag'||mode==='direct_drag'){
     rmSend({type:'mouse',op:'up',button:'left',x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
    }
-   mode='two';tStart=performance.now();moved=false;twoIsZoom=false;twoScrollAcc=0
+   mode='two';tStart=performance.now();moved=false;twoIntent='';twoScrollAccX=0;twoScrollAccY=0
+   a0X=a.clientX;a0Y=a.clientY;b0X=b.clientX;b0Y=b.clientY
    pinchDist0=Math.hypot(b.clientX-a.clientX,b.clientY-a.clientY)
    midX0=(a.clientX+b.clientX)/2;midY0=(a.clientY+b.clientY)/2
+   twoScrollPt=rmTouchMode==='direct'?(toImg(midX0,midY0)||{x:Math.round(rmCurX),y:Math.round(rmCurY)}):{x:Math.round(rmCurX),y:Math.round(rmCurY)}
    zoom0=rmZoom;panX0=rmPanX;panY0=rmPanY
   }
  },{passive:true})
@@ -1886,9 +1964,21 @@ function rmPlaceFab(){
    const a=e.touches[0],b=e.touches[1]
    const dist=Math.hypot(b.clientX-a.clientX,b.clientY-a.clientY)
    const midX=(a.clientX+b.clientX)/2,midY=(a.clientY+b.clientY)/2
-   if(Math.abs(dist-pinchDist0)>14||rmZoom>1.05)twoIsZoom=true
-   if(Math.hypot(midX-midX0,midY-midY0)>8||Math.abs(dist-pinchDist0)>8)moved=true
-   if(twoIsZoom){
+   const pinchDelta=Math.abs(dist-pinchDist0)
+   const midMove=Math.hypot(midX-midX0,midY-midY0)
+   if(midMove>8||pinchDelta>10)moved=true
+   if(!twoIntent){
+    const dAx=a.clientX-a0X,dAy=a.clientY-a0Y,dBx=b.clientX-b0X,dBy=b.clientY-b0Y
+    const dot=dAx*dBx+dAy*dBy
+    if(rmZoom>1.05){
+     if(pinchDelta>=14||midMove>=14)twoIntent='zoom'
+    }else if(pinchDelta>=28&&pinchDelta>midMove*1.15&&dot<=0){
+     twoIntent='zoom'
+    }else if(midMove>=12&&(dot>=-40||midMove>pinchDelta*1.2)){
+     twoIntent='scroll'
+    }
+   }
+   if(twoIntent==='zoom'){
     rmZoom=Math.max(1,Math.min(4,zoom0*(dist/Math.max(10,pinchDist0))))
     if(rmZoom<=1.03){rmZoom=1;rmPanX=0;rmPanY=0}
     else{
@@ -1898,12 +1988,21 @@ function rmPlaceFab(){
      rmPanY=midY-centerY-(midY0-centerY-panY0)*ratio
     }
     rmUpdateTransform()
-   }else if(rmControlMode){
-    const step=midY-midY0-twoScrollAcc
-    if(Math.abs(step)>=22){
-     const notches=Math.trunc(step/22)
-     twoScrollAcc+=notches*22
-     rmSend({type:'mouse',op:'scroll',dx:0,dy:notches,x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
+   }else if(twoIntent==='scroll'&&rmControlMode){
+    const pt=twoScrollPt||{x:Math.round(rmCurX),y:Math.round(rmCurY)}
+    const stepY=midY-midY0-twoScrollAccY
+    const stepX=midX-midX0-twoScrollAccX
+    let dyNotch=0,dxNotch=0
+    if(Math.abs(stepY)>=16){
+     dyNotch=Math.trunc(stepY/16)
+     twoScrollAccY+=dyNotch*16
+    }
+    if(Math.abs(stepX)>=24){
+     dxNotch=-Math.trunc(stepX/24)
+     twoScrollAccX+=-dxNotch*24
+    }
+    if(dyNotch||dxNotch){
+     rmSend({type:'mouse',op:'scroll',dx:dxNotch,dy:dyNotch,x:pt.x,y:pt.y,ref_w:cv.width,ref_h:cv.height})
     }
    }
   }
@@ -1955,6 +2054,31 @@ function rmPlaceFab(){
   mobile('rmKeyDock').addEventListener('mousedown',e=>{
    if(e.target.tagName==='BUTTON')e.preventDefault()
   })
+ }
+
+ // Virtual one-hand scroll wheel pad (supports continuous vertical thumb drag even while zoomed)
+ const sp=mobile('rmScrollPad')
+ if(sp){
+  let spActive=false,spY0=0,spAcc=0
+  sp.addEventListener('touchstart',e=>{
+   if(e.touches.length!==1)return
+   e.stopPropagation();e.preventDefault()
+   spActive=true;spY0=e.touches[0].clientY;spAcc=0
+   sp.classList.add('active')
+  },{passive:false})
+  sp.addEventListener('touchmove',e=>{
+   if(!spActive||e.touches.length!==1)return
+   e.stopPropagation();e.preventDefault()
+   const step=e.touches[0].clientY-spY0-spAcc
+   if(Math.abs(step)>=14){
+    const notches=Math.trunc(step/14)
+    spAcc+=notches*14
+    rmWheelStep(notches,0)
+   }
+  },{passive:false})
+  const spEnd=e=>{if(!spActive)return;e.stopPropagation();spActive=false;sp.classList.remove('active')}
+  sp.addEventListener('touchend',spEnd,{passive:false})
+  sp.addEventListener('touchcancel',spEnd,{passive:false})
  }
 
  // Tablet external mouse, stylus (pen), and physical Bluetooth/magnetic keyboard support
@@ -2247,14 +2371,15 @@ function rmRenderTransfers(list){
  const box=mobile('rmTxBox')
  if(!box)return
  const items=Array.isArray(list)?list:[]
+ rmLastTransfers=items
  if(!items.length){box.classList.add('hidden');box.innerHTML='';return}
  box.classList.remove('hidden')
- const rows=items.map(t=>{
+ const rows=items.map((t,i)=>{
   if(t.status==='done'&&!rmNotifiedDone.has(t.id)){
    rmNotifiedDone.add(t.id)
    if(t.dir==='download'){
     try{AndroidBridge.scanMediaFile&&AndroidBridge.scanMediaFile(t.local_path)}catch{}
-    showAlert('ok','已下载到手机',t.local_path,3500)
+    showAlert('ok','已下载到手机（点击文件可直接打开）',t.local_path,3600)
    }else{
     showAlert('ok','上传完成',t.name,2600)
     if(!rmDesktopOpen)rmLoadDir(rmCurDir)
@@ -2265,11 +2390,15 @@ function rmRenderTransfers(list){
   }
   const pct=t.size?Math.min(100,Math.floor(t.bytes*100/t.size)):(t.status==='done'?100:0)
   const dirTxt=t.dir==='download'?'下载':'上传'
+  const canOpen=t.dir==='download'&&t.status==='done'&&!!t.local_path
   const meta=t.status==='running'
    ?`${dirTxt} · ${fmtSize(t.bytes)}/${fmtSize(t.size)} · ${pct}%${t.speed_bps?' · '+fmtSize(t.speed_bps)+'/s':''}`
-   :t.status==='done'?`${dirTxt}完成 · ${fmtSize(t.size)}`:(t.error||t.status)
-  const act=t.status==='running'?`<button class="mini-act" onclick="rmCancelTransfer('${esc(t.id)}')">取消</button>`:''
-  return `<div class="rm-tx-item"><div class="line"><b class="grow">${esc(t.name)}</b>${act}</div><progress max="100" value="${pct}"></progress><small>${esc(meta)}</small></div>`
+   :t.status==='done'?`${dirTxt}完成 · ${fmtSize(t.size)}${canOpen?' · 点按打开':''}`:(t.error||t.status)
+  const act=t.status==='running'
+   ?`<button class="mini-act" onclick="rmCancelTransfer('${esc(t.id)}')">取消</button>`
+   :(canOpen?`<button class="mini-act primary" onclick="event.stopPropagation();rmOpenTransferFile(${i})">打开</button>`:'')
+  const rowOpen=canOpen?` onclick="rmOpenTransferFile(${i})" style="cursor:pointer"`:''
+  return `<div class="rm-tx-item"${rowOpen}><div class="line"><b class="grow">${esc(t.name)}</b>${act}</div><progress max="100" value="${pct}"></progress><small>${esc(meta)}</small></div>`
  }).join('')
  box.innerHTML=`<div class="card rm-tx-card"><div class="line"><b>远控文件传输</b><button class="link end" onclick="rmClearTransfers()">清除已完成</button></div>${rows}</div>`
 }

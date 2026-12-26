@@ -54,7 +54,7 @@ public class AgentRelayService extends Service {
     private static volatile String sPaired = "";
     private static volatile String sPendingConfirm = "";
     private static long sDeadline;
-    private static boolean sReadOnly, sFilesOnly, sRequireConfirm;
+    private static boolean sReadOnly, sFilesOnly, sRequireConfirm, sAllowDesktop;
     private static JSONArray sActive;
     private static JSONArray sTrustedPeers = new JSONArray();
     private static volatile String sPairedKeyId = "";
@@ -148,6 +148,7 @@ public class AgentRelayService extends Service {
             final boolean readOnly = sp.getBoolean("read_only", false);
             final boolean confirm = sp.getBoolean("require_confirm", true);
             final boolean rootMode = sp.getBoolean("root_mode", false);
+            final boolean allowDesktop = sp.getBoolean("allow_desktop", false) && rootMode && !readOnly && rootDir.isEmpty();
 
             if (server.isEmpty()) {
                 sLastError = "请先填写中继服务器地址";
@@ -188,6 +189,7 @@ public class AgentRelayService extends Service {
                 args.add(pin);
             }
             args.add(allowExec ? "-allow-exec" : "-files-only");
+            if (allowDesktop) args.add("-allow-desktop");
             if (readOnly) args.add("-readonly");
             args.add(confirm ? "-confirm" : "-unattended");
 
@@ -350,6 +352,7 @@ public class AgentRelayService extends Service {
             sReadOnly = state.optBoolean("read_only", true);
             sFilesOnly = state.optBoolean("files_only", true);
             sRequireConfirm = state.optBoolean("require_confirm", true);
+            sAllowDesktop = state.optBoolean("allow_desktop", false);
             sRotations = state.optLong("rotations");
             sDeviceId = sReady ? state.optString("formatted_id") : "";
             sAccessCode = sReady ? state.optString("formatted_code") : "";
@@ -483,7 +486,8 @@ public class AgentRelayService extends Service {
 
     private static void killOrphanRootAgent() {
         try {
-            Process kp = new ProcessBuilder("su", "-c", "pkill -f libagentrelay.so 2>/dev/null || true").start();
+            // Only terminate host agent instances (-status-json), never the -ctrl-bridge process.
+            Process kp = new ProcessBuilder("su", "-c", "pkill -f 'libagentrelay\\.so.*-status-json' 2>/dev/null || true").start();
             kp.waitFor();
         } catch (Exception ignored) {}
     }
@@ -689,6 +693,7 @@ public class AgentRelayService extends Service {
                     out.put("read_only", sReadOnly);
                     out.put("files_only", sFilesOnly);
                     out.put("require_confirm", sRequireConfirm);
+                    out.put("allow_desktop", sAllowDesktop);
                 }
                 out.put("ready", sReady);
                 out.put("rotations", sRotations);
@@ -752,6 +757,7 @@ public class AgentRelayService extends Service {
                 st.put("start_on_open", sp.getBoolean("start_on_open", false));
                 st.put("launch_error", sp.getString("launch_error", ""));
                 st.put("allow_exec", sp.getBoolean("allow_exec", false));
+                st.put("allow_desktop", sp.getBoolean("allow_desktop", false));
                 st.put("read_only", sp.getBoolean("read_only", false));
                 st.put("require_confirm", sp.getBoolean("require_confirm", true));
                 st.put("root_mode", sp.getBoolean("root_mode", false));
