@@ -53,6 +53,17 @@ function openSecurity(){
  mobile('settingsBody').classList.remove('hidden')
  mobile('settingsToggleTxt').textContent='收起'
 }
+function requestStoragePerm(){
+ const s=cur.settings||{}
+ if(cur.storage_granted){
+  showAlert('ok','已授予所有文件访问权限','非 Root 模式下可正常读写外部存储',2400)
+  return
+ }
+ if(s.root_mode){
+  showAlert('ok','当前为 Root 模式','Root 进程已可直接访问存储；如需非 Root 模式访问，也可前往授权',2800)
+ }
+ if(AndroidBridge.requestStoragePermission)AndroidBridge.requestStoragePermission()
+}
 function setAppearance(mode){
  AndroidBridge.setTheme(mode)
  cur.theme=mode
@@ -103,6 +114,14 @@ function paintMobile(ready){
  mobile('reveal').disabled=mobile('copyAll').disabled=!ready
  mobile('model').textContent=cur.model||'Android'
  mobile('mode').textContent=mobile('scopeTitle').textContent=scope
+ const spEl=mobile('storagePermState')
+ if(spEl){
+  const granted=!!cur.storage_granted
+  spEl.classList.remove('perm-ok','perm-warn')
+  if(granted){spEl.textContent='已授权';spEl.classList.add('perm-ok')}
+  else if(s.root_mode){spEl.textContent='Root 模式免授权'}
+  else{spEl.textContent='未授权（点此开启）';spEl.classList.add('perm-warn')}
+ }
  mobile('scopeText').textContent=cur.session_fs_error||(active&&!active.allow_files?'禁止文件访问':(read?'文件只读':'文件读写')+' · '+(active?active.root_dir||'不限目录':s.root_dir||'不限目录'))
  mobile('execText').textContent=file?'无法执行命令':'可执行系统命令'
  mobile('requireLocal').setAttribute('aria-checked',String(cur.require_confirm??s.require_confirm??true))
@@ -1064,8 +1083,13 @@ async function rmDisconnect(){
  rmReadOnly=false
  rmUploadedPaths.clear()
  rmCloseDelModal()
+ rmCloseFileActModal()
+ rmClip=null
+ rmSelectMode=false
+ rmSelected.clear()
  rmCurDir=''
  rmEntries=[]
+ rmSyncFileBars()
  mobile('rmConnected').classList.add('hidden')
  mobile('rmPairSection').classList.remove('hidden')
  rmRenderRecent()
@@ -2170,6 +2194,273 @@ function rmPlaceFab(){
 })()
 
 // ---- Mobile Remote File Browser & Transfers ----
+let rmClip=null // { mode: 'copy'|'cut', items: [{path,name,is_dir}] }
+let rmSelectMode=false
+const rmSelected=new Set()
+let rmActEntryIdx=-1
+let rmFileOpBusy=false
+let rmFileOpCancelled=false
+
+function rmParentDir(p){
+ const s=String(p||'')
+ const sep=s.includes('\\')&&!s.includes('/')?'\\':'/'
+ const clean=s.replace(/[\\/]+$/,'')
+ const idx=clean.lastIndexOf(sep)
+ if(idx<0)return ''
+ let parent=clean.slice(0,idx)
+ if(sep==='\\'&&/^[A-Za-z]:$/.test(parent))parent+='\\'
+ if(!parent)parent=sep
+ return parent
+}
+
+function rmSyncFileBars(){
+ const selBtn=mobile('rmBtnSelect')
+ if(selBtn)selBtn.classList.toggle('primary',rmSelectMode)
+ const selBar=mobile('rmSelBar')
+ if(selBar){
+  selBar.classList.toggle('hidden',!rmSelectMode)
+  if(rmSelectMode){
+   const cnt=mobile('rmSelCount')
+   if(cnt)cnt.textContent=`已选 ${rmSelected.size} 项`
+  }
+ }
+ const clipBar=mobile('rmClipBar')
+ if(clipBar){
+  const has=!!(rmClip&&rmClip.items.length>0&&rmConnected)
+  clipBar.classList.toggle('hidden',!has)
+  if(has){
+   const verb=rmClip.mode==='cut'?'已剪切':'已复制'
+   const desc=rmClip.items.length===1?`${verb}「${rmClip.items[0].name}」`:`${verb} ${rmClip.items.length} 项`
+   const txt=mobile('rmClipTxt')
+   if(txt)txt.textContent=desc
+   const pasteBtn=mobile('rmBtnPaste')
+   if(pasteBtn)pasteBtn.disabled=rmReadOnly||rmFileOpBusy
+  }
+ }
+}
+
+function rmToggleSelectMode(force){
+ rmSelectMode=typeof force==='boolean'?force:!rmSelectMode
+ if(!rmSelectMode)rmSelected.clear()
+ rmSyncFileBars()
+ rmRenderFiles()
+}
+
+function rmToggleSelectEntry(idx){
+ const e=rmEntries[idx]
+ if(!e)return
+ if(rmSelected.has(e))rmSelected.delete(e)
+ else rmSelected.add(e)
+ rmSyncFileBars()
+ rmRenderFiles()
+}
+
+function rmToggleSelectAll(){
+ const q=(mobile('rmFileSearch')?.value||'').trim().toLowerCase()
+ const visible=rmEntries.filter(e=>!q||(e.name||'').toLowerCase().includes(q))
+ const allPicked=visible.length>0&&visible.every(e=>rmSelected.has(e))
+ if(allPicked)for(const e of visible)rmSelected.delete(e)
+ else for(const e of visible)rmSelected.add(e)
+ rmSyncFileBars()
+ rmRenderFiles()
+}
+
+function rmSetClipboard(mode,items){
+ if(!rmConnected)return
+ if(mode==='cut'&&rmReadOnly){showAlert('warn','当前连接为只读模式，无法剪切','',2400);return}
+ const list=(items||[]).filter(Boolean).map(e=>({
+  path:e.path||rmJoinPath(rmCurDir,e.name),
+  name:e.name,
+  is_dir:!!e.is_dir
+ }))
+ if(!list.length){showAlert('warn','请先选择文件或文件夹','',2000);return}
+ rmClip={mode,items:list}
+ rmSelectMode=false
+ rmSelected.clear()
+ rmSyncFileBars()
+ rmRenderFiles()
+ const verb=mode==='cut'?'已剪切':'已复制'
+ const label=list.length===1?`「${list[0].name}」`:`${list.length} 项`
+ showAlert('ok',`${verb} ${label}`,'进入目标目录后点「粘贴到此目录」',2600)
+}
+
+function rmClearClipboard(){
+ rmClip=null
+ rmSyncFileBars()
+ rmRenderFiles()
+}
+
+function rmCopySelected(){
+ rmSetClipboard('copy',[...rmSelected])
+}
+
+function rmCutSelected(){
+ rmSetClipboard('cut',[...rmSelected])
+}
+
+function rmCancelFileOp(){
+ if(!rmFileOpBusy)return
+ rmFileOpCancelled=true
+ const btn=mobile('rmBtnCancelOp')
+ if(btn){btn.disabled=true;btn.textContent='取消中…'}
+}
+
+function rmRenderFileOpProgress(show,mode,done,total,name){
+ const box=mobile('rmFileOpProgress')
+ if(!box)return
+ box.classList.toggle('hidden',!show)
+ if(!show)return
+ const verb=mode==='cut'?'正在移动':'正在复制'
+ const pct=total>0?Math.min(100,Math.round(done*100/total)):0
+ mobile('rmFileOpLabel').textContent=`${verb} (${done}/${total})${name?' · '+name:''}`
+ mobile('rmFileOpPct').textContent=pct+'%'
+ const bar=mobile('rmFileOpBar')
+ bar.max=Math.max(total,1)
+ bar.value=done
+ const btn=mobile('rmBtnCancelOp')
+ if(btn&&!rmFileOpCancelled){btn.disabled=false;btn.textContent='取消'}
+}
+
+function rmSameRemotePath(a,b){
+ const na=String(a||'').replace(/\\/g,'/').replace(/\/+$/,'')
+ const nb=String(b||'').replace(/\\/g,'/').replace(/\/+$/,'')
+ return rmTargetOS==='windows'?na.toLowerCase()===nb.toLowerCase():na===nb
+}
+
+async function rmPasteClipboard(){
+ if(!rmClip||!rmClip.items.length||!rmConnected)return
+ if(rmReadOnly){showAlert('warn','当前连接不可写','',2400);return}
+ if(rmFileOpBusy){showAlert('warn','正在执行文件操作，请稍候','',2000);return}
+ const destDir=rmCurDir
+ if(!destDir){showAlert('warn','当前目录无效','',2000);return}
+ rmFileOpBusy=true
+ rmFileOpCancelled=false
+ rmSyncFileBars()
+ const mode=rmClip.mode
+ const items=[...rmClip.items]
+ const total=items.length
+ const endpoint=mode==='cut'?'/api/fs/move':'/api/fs/copy'
+ const verb=mode==='cut'?'移动':'复制'
+ let doneCount=0,okCount=0,skipCount=0,failCount=0,lastErr=''
+ const conflicts=[]
+ rmRenderFileOpProgress(true,mode,0,total,items[0]?.name||'')
+
+ const runOne=async(item,extra)=>{
+  const sameParent=rmSameRemotePath(rmParentDir(item.path),destDir)
+  if(mode==='cut'&&sameParent){
+   skipCount++;doneCount++
+   rmRenderFileOpProgress(true,mode,doneCount,total,item.name)
+   return
+  }
+  const dst=rmJoinPath(destDir,item.name)
+  const payload=Object.assign({src:item.path,dst,auto_rename:mode==='copy'&&sameParent},extra||{})
+  try{
+   await rmAPI(endpoint,{method:'POST',json:payload})
+   okCount++;doneCount++
+   rmRenderFileOpProgress(true,mode,doneCount,total,item.name)
+  }catch(err){
+   const msg=String(err?.message||err||'')
+   if(!extra&&msg.includes('目标已存在')){
+    conflicts.push(item)
+   }else{
+    failCount++;lastErr=msg;doneCount++
+    rmRenderFileOpProgress(true,mode,doneCount,total,item.name)
+   }
+  }
+ }
+
+ try{
+  let cursor=0
+  const workers=Array.from({length:Math.min(4,total)},async()=>{
+   while(!rmFileOpCancelled&&cursor<total){
+    const item=items[cursor++]
+    await runOne(item,null)
+   }
+  })
+  await Promise.all(workers)
+
+  if(!rmFileOpCancelled&&conflicts.length){
+   const overwrite=await appConfirm(
+    conflicts.length===1?'目标已存在同名项':`目标已存在 ${conflicts.length} 个同名项`,
+    conflicts.length===1
+     ?`目标目录已存在「${conflicts[0].name}」。点击「确认」覆盖原项，点击「取消」自动重命名保留两者。`
+     :`目标目录已存在「${conflicts[0].name}」等 ${conflicts.length} 个同名项。点击「确认」全部覆盖，点击「取消」全部自动重命名保留两者。`
+   )
+   const extra={overwrite:!!overwrite,auto_rename:!overwrite}
+   let cIdx=0
+   const cWorkers=Array.from({length:Math.min(4,conflicts.length)},async()=>{
+    while(!rmFileOpCancelled&&cIdx<conflicts.length){
+     const item=conflicts[cIdx++]
+     await runOne(item,extra)
+    }
+   })
+   await Promise.all(cWorkers)
+  }
+ }finally{
+  const wasCancelled=rmFileOpCancelled
+  rmFileOpBusy=false
+  rmFileOpCancelled=false
+  rmRenderFileOpProgress(false)
+  if(mode==='cut'&&failCount===0&&!wasCancelled)rmClip=null
+  rmSyncFileBars()
+  if(rmCurDir)await rmLoadDir(rmCurDir)
+  if(wasCancelled)showAlert('warn',`已取消${verb}`,`已完成 ${okCount}/${total} 项`,2600)
+  else if(failCount>0)showAlert('err',`${verb}完成 ${okCount} 项，失败 ${failCount} 项`,lastErr,4000)
+  else if(okCount>0)showAlert('ok',`已${verb} ${okCount} 项`,'',2400)
+  else if(skipCount>0)showAlert('warn','文件已在当前目录中，无需移动','',2200)
+ }
+}
+
+function rmOpenFileActModal(idx){
+ const e=rmEntries[idx]
+ if(!e)return
+ rmActEntryIdx=idx
+ const p=e.path||rmJoinPath(rmCurDir,e.name)
+ mobile('rmFileActTitle').textContent=(e.is_dir?'文件夹：':'文件：')+e.name
+ mobile('rmFileActPath').textContent=p
+ mobile('rmActDownload')?.classList.toggle('hidden',!!e.is_dir)
+ for(const id of ['rmActCut','rmActRename','rmActDelete']){
+  const el=mobile(id)
+  if(el)el.disabled=rmReadOnly
+ }
+ mobile('rmFileActModal')?.classList.remove('hidden')
+}
+
+function rmCloseFileActModal(){
+ rmActEntryIdx=-1
+ mobile('rmFileActModal')?.classList.add('hidden')
+}
+
+function rmRunFileAct(act){
+ const idx=rmActEntryIdx
+ const e=rmEntries[idx]
+ rmCloseFileActModal()
+ if(!e)return
+ if(act==='download')rmDownloadEntry(idx)
+ else if(act==='copy')rmSetClipboard('copy',[e])
+ else if(act==='cut')rmSetClipboard('cut',[e])
+ else if(act==='rename')rmRenameEntry(idx)
+ else if(act==='delete')rmDeleteEntry(idx)
+}
+
+async function rmRenameEntry(idx){
+ const e=rmEntries[idx]
+ if(!e)return
+ if(rmReadOnly||!rmConnected){showAlert('warn','当前连接不可写','',2400);return}
+ const next=window.prompt(`重命名「${e.name}」为：`,e.name)
+ if(!next)return
+ const clean=next.trim()
+ if(!clean||clean===e.name)return
+ if(/[\\/]/.test(clean)){showAlert('err','名称不能包含 / 或 \\','',2800);return}
+ const src=e.path||rmJoinPath(rmCurDir,e.name)
+ const dst=rmJoinPath(rmCurDir,clean)
+ try{
+  await rmAPI('/api/fs/move',{method:'POST',json:{src,dst}})
+  showAlert('ok','重命名成功',clean,2200)
+  rmLoadDir(rmCurDir)
+ }catch(err){showAlert('err','重命名失败',err.message,3500)}
+}
+
 async function rmLoadDir(dir){
  if(!rmConnected)return
  const listEl=mobile('rmFileList')
@@ -2178,7 +2469,9 @@ async function rmLoadDir(dir){
   const res=await rmAPI('/api/fs/ls?path='+encodeURIComponent(dir||''))
   rmCurDir=res.path||dir||''
   rmEntries=Array.isArray(res.entries)?res.entries:[]
+  rmSelected.clear()
   mobile('rmPathText').textContent=rmCurDir||'/'
+  rmSyncFileBars()
   rmRenderFiles()
  }catch(e){
   listEl.innerHTML=`<div class="tx-empty" style="color:#b91c1c">${esc(e.message)}</div>`
@@ -2195,12 +2488,25 @@ function rmRenderFiles(){
   listEl.innerHTML='<div class="tx-empty">当前目录为空</div>'
   return
  }
+ const cutSet=new Set()
+ if(rmClip&&rmClip.mode==='cut'){
+  for(const it of rmClip.items)cutSet.add(rmNormPathKey(it.path))
+ }
  listEl.innerHTML=sorted.map(e=>{
   const idx=rmEntries.indexOf(e)
-  if(e.is_dir){
-   return `<div class="line rm-file-row"><i data-icon="files">${glyph('files')}</i><div class="grow" onclick="rmOpenEntry(${idx})"><b>${esc(e.name)}</b><small>文件夹</small></div><div class="rm-file-acts"><button class="mini-act" style="color:#b91c1c" onclick="rmDeleteEntry(${idx})">删除</button></div></div>`
+  const full=e.path||rmJoinPath(rmCurDir,e.name)
+  const isCut=cutSet.has(rmNormPathKey(full))
+  const isPicked=rmSelectMode&&rmSelected.has(e)
+  const cls=['line','rm-file-row',isCut?'cut-item':'',isPicked?'picked':''].filter(Boolean).join(' ')
+  if(rmSelectMode){
+   const ico=e.is_dir?`<i data-icon="files">${glyph('files')}</i>`:typeIcon(e.name)
+   const sub=e.is_dir?'文件夹':fmtSize(e.size)
+   return `<div class="${cls}" onclick="rmToggleSelectEntry(${idx})"><input type="checkbox" class="rm-file-chk" ${isPicked?'checked':''} onclick="event.stopPropagation();rmToggleSelectEntry(${idx})" />${ico}<div class="grow"><b>${esc(e.name)}</b><small>${esc(sub)}</small></div></div>`
   }
-  return `<div class="line rm-file-row">${typeIcon(e.name)}<div class="grow"><b>${esc(e.name)}</b><small>${esc(fmtSize(e.size))}</small></div><div class="rm-file-acts"><button class="mini-act primary" onclick="rmDownloadEntry(${idx})">下载</button><button class="mini-act" style="color:#b91c1c" onclick="rmDeleteEntry(${idx})">删除</button></div></div>`
+  if(e.is_dir){
+   return `<div class="${cls}"><i data-icon="files">${glyph('files')}</i><div class="grow" onclick="rmOpenEntry(${idx})"><b>${esc(e.name)}</b><small>文件夹</small></div><div class="rm-file-acts"><button class="mini-act" onclick="rmOpenFileActModal(${idx})">更多</button></div></div>`
+  }
+  return `<div class="${cls}">${typeIcon(e.name)}<div class="grow" onclick="rmOpenFileActModal(${idx})"><b>${esc(e.name)}</b><small>${esc(fmtSize(e.size))}</small></div><div class="rm-file-acts"><button class="mini-act primary" onclick="rmDownloadEntry(${idx})">下载</button><button class="mini-act" onclick="rmOpenFileActModal(${idx})">更多</button></div></div>`
  }).join('')
 }
 
@@ -2411,6 +2717,11 @@ async function rmPollStatus(){
    rmExitDesktop()
    rmStopStatusPoll()
    rmConnected=false
+   rmClip=null
+   rmSelectMode=false
+   rmSelected.clear()
+   rmCloseFileActModal()
+   rmSyncFileBars()
    mobile('rmConnected').classList.add('hidden')
    mobile('rmPairSection').classList.remove('hidden')
    rmRenderRecent()

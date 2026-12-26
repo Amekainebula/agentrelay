@@ -473,6 +473,20 @@ func (c *Client) DeleteWithOptions(ctx context.Context, req protocol.DeleteReq) 
 	return out, err
 }
 
+// CopyPath copies a remote file or directory on the target machine.
+func (c *Client) CopyPath(ctx context.Context, req protocol.CopyReq) (protocol.CopyResp, error) {
+	var out protocol.CopyResp
+	err := c.Call(ctx, protocol.ActionCopyPath, req, &out)
+	return out, err
+}
+
+// MovePath moves or renames a remote file or directory on the target machine.
+func (c *Client) MovePath(ctx context.Context, req protocol.MoveReq) (protocol.MoveResp, error) {
+	var out protocol.MoveResp
+	err := c.Call(ctx, protocol.ActionMovePath, req, &out)
+	return out, err
+}
+
 // UploadFile transfers a local file to the target with chunking and SHA-256 verification.
 func (c *Client) UploadFile(ctx context.Context, localPath, remotePath string) (protocol.UploadCommitResp, error) {
 	return c.UploadFileWithProgress(ctx, localPath, remotePath, nil)

@@ -46,6 +46,9 @@ i{display:inline-flex;font-style:normal;color:var(--accent)}
 .options{padding-block:0}
 button.line{width:100%;font-weight:550;min-height:44px;font-size:15px}
 .options .end{font-size:14px;font-weight:400}
+.options .end.perm-ok{color:var(--green);font-weight:500}
+.options .end.perm-warn{color:#d97706;font-weight:600}
+[data-theme=dark] .options .end.perm-warn{color:#fbbf24}
 .switch{display:flex;width:42px;border-radius:12px;background:#8f9aae;padding:3px}
 .switch:before{content:'';width:18px;height:18px;background:white;border-radius:50%}
 [aria-checked=true] .switch{background:#1559ed;justify-content:flex-end}
@@ -258,6 +261,16 @@ nav .active i{background:var(--tint)}
 [data-theme=dark] .wl-badge.warn{color:#fcd34d}
 [data-theme=dark] .wl-badge.err{color:#fca5a5}
 .wl-perm-summary{padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border);font-size:12.5px;line-height:1.6}
+.rm-clip-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 9px;border-radius:9px;background:var(--bg);border:1px solid var(--border)}
+.rm-clip-txt{font-size:12.5px;font-weight:600;color:var(--text);min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rm-clip-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rm-op-progress{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:9px;background:var(--bg);border:1px solid var(--border)}
+.rm-op-progress progress{width:100%;height:8px;accent-color:var(--accent)}
+.rm-file-row.cut-item{opacity:.48}
+.rm-file-row.picked{background:var(--tint);border-radius:8px;padding-inline:6px;margin-inline:-6px}
+.rm-file-chk{width:17px;height:17px;accent-color:var(--accent);flex:none;margin:0}
+.rm-act-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.rm-act-grid #rmActDownload,.rm-act-grid #rmActDelete{grid-column:1 / -1}
 
 /* Android Tablet Adaptive Layout (Navigation Rail + 2-Column Workspace + 2-Column Floating Drawer) */
 @media (min-width:720px){

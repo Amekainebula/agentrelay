@@ -107,11 +107,31 @@ body[data-view=files] #permissionNote{font-size:13px}
 .tools #sendFile{padding-inline:16px;border-radius:7px;gap:8px}
 .tools #getFile{border:1px solid var(--border);background:var(--surface);color:var(--text)}
 .tools #getFile:hover:enabled{background:var(--tint);color:var(--accent);border-color:var(--accent)}
-.tools #getFile.in-select-mode{background:var(--tint);color:var(--accent);border-color:var(--accent)}
+.tools #getFile.in-select-mode,.tools #btnSelectFiles.in-select-mode{background:var(--tint);color:var(--accent);border-color:var(--accent)}
 .tools #getFile.has-selection{background:#1559ed;color:#fff;border-color:#1559ed}
 .tools #getFile.has-selection:hover:enabled{background:#104acb;color:#fff;border-color:#104acb}
+.tools #btnSelectFiles{border:1px solid var(--border);background:var(--surface);color:var(--text)}
+.tools #btnSelectFiles:hover:enabled{background:var(--tint);color:var(--accent);border-color:var(--accent)}
 .tools #cancelSelect{border:1px solid var(--border);color:var(--muted)}
 .tools #cancelSelect:hover:enabled{background:var(--surface-soft);color:var(--text)}
+.file-clip-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:-6px 0 12px;padding:7px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-soft);font-size:13px}
+.file-clip-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.file-clip-label{color:var(--text);font-weight:600;max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:2px}
+.file-clip-bar button.plain{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 9px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);font-size:13px}
+.file-clip-bar button.plain:hover:enabled{background:var(--tint);color:var(--accent);border-color:var(--accent)}
+.file-clip-bar .ico{width:15px;height:15px}
+.file-clip-bar .btn-sm{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 11px;font-size:13px}
+.file-op-progress{display:flex;align-items:center;gap:10px;margin:-4px 0 12px;padding:8px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-soft);font-size:13px}
+.file-op-progress i{display:inline-flex;color:var(--accent);flex:none}
+.file-op-progress .ico{width:16px;height:16px}
+.file-op-progress b{font-weight:600;max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1}
+.file-op-progress progress{flex:1;min-width:100px;height:8px;accent-color:var(--accent)}
+.file-op-progress span{font-variant-numeric:tabular-nums;color:var(--muted);min-width:38px;text-align:right}
+.file-op-progress button.plain{height:28px;padding:0 10px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);font-size:12.5px}
+.file-op-progress button.plain:hover:enabled{background:var(--tint);color:var(--accent);border-color:var(--accent)}
+tr.cut-item{opacity:.5}
+.ctx-menu button{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.ctx-kbd{font-size:11px;color:var(--muted);font-family:var(--mono)}
 .tools .ico,.path .ico,.file-search .ico{width:17px;height:17px;color:inherit}
 .tools #toggleLocal{border:1px solid var(--border);margin-left:4px}
 .tools #toggleLocal[aria-expanded=true]{background:var(--tint);color:var(--accent);border-color:var(--accent)}
@@ -140,7 +160,10 @@ body[data-view=files] #permissionNote{font-size:13px}
 #breadcrumbs select:hover,#breadcrumbs .ar-select-crumb:hover{background:var(--tint)}
 #filePath{flex:1;min-width:0;width:auto;padding:6px 9px}
 #editPath{margin-left:auto}
-.scroll-files{overflow:auto;flex:1;min-height:0;scroll-padding-top:38px;scrollbar-width:thin;scrollbar-color:var(--muted) transparent}
+.scroll-files{position:relative;overflow:auto;flex:1;min-height:0;scroll-padding-top:38px;scrollbar-width:thin;scrollbar-color:var(--muted) transparent}
+.scroll-files.marquee-dragging{user-select:none;-webkit-user-select:none;cursor:crosshair}
+.file-marquee{position:absolute;pointer-events:none;z-index:6;border:1px solid var(--accent);background:rgba(21,89,237,.14);border-radius:4px}
+[data-theme=dark] .file-marquee{background:rgba(131,173,255,.18)}
 .pane table{table-layout:fixed;border-spacing:0;border-collapse:separate;font-variant-numeric:tabular-nums}
 .pane th,.pane td{padding:0 12px;border:0;text-align:left;font-size:14px;vertical-align:middle}
 .pane th{background:var(--surface-soft);font-size:13px;font-weight:500;color:var(--muted);height:36px;position:sticky;top:0;z-index:1}

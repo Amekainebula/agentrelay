@@ -921,6 +921,40 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 			}
 		}
 
+	case protocol.ActionCopyPath:
+		if !perms.AllowFiles || perms.FilesReadOnly() {
+			err = fmt.Errorf("当前会话无复制文件权限（可申请单次提权）")
+			break
+		}
+		var req protocol.CopyReq
+		if err = json.Unmarshal(msg.Payload, &req); err == nil {
+			var copyResp protocol.CopyResp
+			copyResp, err = fs.Copy(req)
+			res = copyResp
+			if err == nil {
+				c.logf("COPY %s -> %s", copyResp.Src, copyResp.Dst)
+			} else {
+				c.logf("COPY [失败] %s -> %s: %v", req.Src, req.Dst, err)
+			}
+		}
+
+	case protocol.ActionMovePath:
+		if !perms.AllowFiles || perms.FilesReadOnly() {
+			err = fmt.Errorf("当前会话无移动/重命名文件权限（可申请单次提权）")
+			break
+		}
+		var req protocol.MoveReq
+		if err = json.Unmarshal(msg.Payload, &req); err == nil {
+			var moveResp protocol.MoveResp
+			moveResp, err = fs.Move(req)
+			res = moveResp
+			if err == nil {
+				c.logf("MOVE %s -> %s", moveResp.Src, moveResp.Dst)
+			} else {
+				c.logf("MOVE [失败] %s -> %s: %v", req.Src, req.Dst, err)
+			}
+		}
+
 	case protocol.ActionUploadBegin:
 		if !perms.AllowFiles || perms.FilesReadOnly() {
 			err = fmt.Errorf("当前会话无文件上传权限（可申请单次提权）")
@@ -1560,6 +1594,10 @@ func (c *Client) logf(format string, args ...any) {
 		kind = "DOWNLOAD"
 	case strings.HasPrefix(msg, "DELETE "):
 		kind = "DELETE"
+	case strings.HasPrefix(msg, "COPY "):
+		kind = "COPY"
+	case strings.HasPrefix(msg, "MOVE "):
+		kind = "MOVE"
 	case strings.HasPrefix(msg, "MKDIR "):
 		kind = "MKDIR"
 	case strings.HasPrefix(msg, "SCREEN "):

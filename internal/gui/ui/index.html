@@ -873,12 +873,27 @@
   <div class="tools" role="group" aria-label="文件操作">
     <button class="btn btn-primary" id="sendFile" onclick="sendSelection()"><i data-icon="upload"></i>上传</button>
     <button class="plain" id="getFile" onclick="downloadSelection()" title="选择文件或文件夹下载"><i data-icon="download"></i><span>下载</span></button>
-    <button class="plain hidden" id="cancelSelect" onclick="setSelectMode(false)" title="退出选择">取消</button>
+    <button class="plain" id="btnSelectFiles" onclick="toggleSelectMode()" title="多选文件进行复制、剪切、移动或下载"><i data-icon="check"></i><span>多选</span></button>
+    <button class="plain hidden" id="cancelSelect" onclick="setSelectMode(false)" title="退出多选">取消</button>
     <button class="plain" id="btnMkdir" onclick="promptMkdir()"><i data-icon="new"></i>新建文件夹</button>
     <label class="file-search"><i data-icon="search"></i>
       <input id="fileSearch" type="search" aria-label="搜索当前目录" placeholder="搜索当前目录" oninput="filterPanes()">
     </label>
     <button class="plain" id="toggleLocal" aria-expanded="false" aria-controls="localPane" onclick="toggleLocalPane()"><i data-icon="split"></i>本机文件</button>
+  </div>
+  <div id="fileClipBar" class="file-clip-bar hidden">
+    <div id="fileClipActions" class="file-clip-group">
+      <span id="fileClipSummary" class="file-clip-label"></span>
+      <button class="btn btn-primary btn-sm" id="btnPasteHere" onclick="pasteFileClipboard()"><i data-icon="paste"></i>粘贴到此目录</button>
+      <button class="plain" onclick="clearFileClipboard()">清空</button>
+    </div>
+  </div>
+  <div id="fileOpProgress" class="file-op-progress hidden">
+    <i id="fileOpIcon"></i>
+    <b id="fileOpLabel"></b>
+    <progress id="fileOpBar" value="0" max="100"></progress>
+    <span id="fileOpPct">0%</span>
+    <button class="plain" id="btnCancelFileOp" onclick="cancelFileTransferOp()">取消</button>
   </div>
   <div class="panes">
     <div class="pane" id="localPane" hidden>
@@ -904,6 +919,7 @@
         <button class="plain" id="refreshFiles" title="刷新目录" data-icon="refresh" onclick="refreshPanes()"></button>
       </div>
       <div class="scroll-files" id="remoteScroll">
+        <div id="remoteMarquee" class="file-marquee hidden" aria-hidden="true"></div>
         <table aria-label="远程文件"><thead><tr>
           <th class="file-check"><input type="checkbox" id="selectAllRemote" aria-label="全选" onchange="toggleSelectAllRemote(this.checked)"></th>
           <th><button data-sort="name" onclick="sortFiles(this)">名称</button></th>
@@ -1406,7 +1422,7 @@
   <div id="rdirModal" class="modal-bg hidden" onclick="if(event.target===this) closeRemoteDirPicker()">
     <div class="modal" style="max-width:540px">
       <div class="modal-head">
-        <span>选择远程目录</span>
+        <span id="rdirModalTitle">选择远程目录</span>
         <button class="btn btn-sm" onclick="closeRemoteDirPicker()">关闭</button>
       </div>
       <div class="modal-body">
@@ -1419,7 +1435,7 @@
       </div>
       <div class="modal-foot">
         <button class="btn" onclick="closeRemoteDirPicker()">取消</button>
-        <button class="btn btn-primary" onclick="confirmRemoteDir()">选择此目录</button>
+        <button id="rdirConfirmBtn" class="btn btn-primary" onclick="confirmRemoteDir()">选择此目录</button>
       </div>
     </div>
   </div>
@@ -2710,15 +2726,23 @@
 
     // ---- Remote folder picker modal ----
     let rdirCur = '';
-    async function openRemoteDirPicker() {
+    let rdirCallback = null;
+    async function openRemoteDirPicker(opts) {
       if (!state.controller || !state.controller.connected) {
         return toast('请先连接目标机', true);
       }
+      const cfg = (opts && typeof opts === 'object') ? opts : {};
+      rdirCallback = typeof cfg.onConfirm === 'function' ? cfg.onConfirm : null;
+      const titleEl = document.getElementById('rdirModalTitle');
+      if (titleEl) titleEl.textContent = cfg.title || '选择远程目录';
+      const okEl = document.getElementById('rdirConfirmBtn');
+      if (okEl) okEl.textContent = cfg.okText || '选择此目录';
       document.getElementById('rdirModal').classList.remove('hidden');
-      const start = document.getElementById('execCwd').value.trim() || currentDir || '';
+      const start = cfg.startDir !== undefined ? cfg.startDir : (document.getElementById('execCwd').value.trim() || currentDir || '');
       await rdirLoad(start);
     }
     function closeRemoteDirPicker() {
+      rdirCallback = null;
       document.getElementById('rdirModal').classList.add('hidden');
     }
     async function rdirLoad(overridePath) {
@@ -2753,17 +2777,22 @@
       rdirLoad(p);
     }
     function confirmRemoteDir() {
-      if (rdirCur) {
-        document.getElementById('execCwd').value = rdirCur;
+      const cb = rdirCallback;
+      const chosen = rdirCur || (document.getElementById('rdirPath')?.value || '').trim();
+      closeRemoteDirPicker();
+      if (!chosen) return;
+      if (cb) {
+        cb(chosen);
+      } else {
+        document.getElementById('execCwd').value = chosen;
         toast('已选择工作目录');
       }
-      closeRemoteDirPicker();
     }
 
     // ---- Smart log viewer ----
     function isLogMatch(entry) {
       if (logFilter === 'EXEC' && entry.kind !== 'EXEC') return false;
-      if (logFilter === 'FILE' && !['READ','WRITE','UPLOAD','DOWNLOAD','DELETE','MKDIR'].includes(entry.kind)) return false;
+      if (logFilter === 'FILE' && !['READ','WRITE','UPLOAD','DOWNLOAD','DELETE','MKDIR','COPY','MOVE'].includes(entry.kind)) return false;
       if (logFilter === 'DESKTOP' && !['SCREEN','INPUT'].includes(entry.kind)) return false;
       if (logFilter === 'SAFE' && entry.kind !== 'SAFE') return false;
       if (logFilter === 'INFO' && entry.kind !== 'INFO') return false;
@@ -3172,6 +3201,7 @@
       pendingUploadBatch = null;
       lastDirEntries = [];
       clearRemoteSelection();
+      if (typeof clearFileClipboard === 'function') clearFileClipboard();
       localChoice=null;
       ui('fileSearch').value='';
       drawLocal();
@@ -3433,24 +3463,71 @@
       e.stopPropagation();
       const entry = lastDirEntries[idx];
       if (!entry || !state.controller || !state.controller.connected) return;
-      const isMine = !entry.is_dir && uploadedPathSet().has(normDirPath(entry.path));
-      ctxTarget = { entry, isMine };
+      const isMulti = remoteSelectMode && selectedRemoteSet.has(entry) && selectedRemoteSet.size > 1;
+      const targets = isMulti ? getSelectedRemotes() : [entry];
+      const isMine = !isMulti && !entry.is_dir && uploadedPathSet().has(normDirPath(entry.path));
+      const clipCount = (typeof fileClipboard !== 'undefined' && fileClipboard && fileClipboard.items.length) ? fileClipboard.items.length : 0;
+      const cntSuffix = targets.length > 1 ? ` (${targets.length} 项)` : '';
+      ctxTarget = { entry, targets, isMine, isBlank: false };
       const m = document.getElementById('fileCtxMenu');
       if (!m) return;
-      if (entry.is_dir) {
-        m.innerHTML = `<button onclick="ctxAction('open')">打开文件夹</button>`
-          + `<button onclick="ctxAction('downloadDir')">下载文件夹…</button>`
-          + `<button onclick="ctxAction('copy')">复制完整路径</button>`
-          + `<div class="ctx-sep"></div>`
-          + `<button class="danger" onclick="ctxAction('delete')">删除文件夹…</button>`;
-      } else {
-        m.innerHTML = `<button onclick="ctxAction('edit')">查看 / 编辑</button>`
-          + `<button onclick="ctxAction('download')">下载到本机</button>`
-          + `<button onclick="ctxAction('copy')">复制完整路径</button>`
-          + `<div class="ctx-sep"></div>`
-          + `<button class="danger" onclick="ctxAction('delete')">${isMine ? '直接删除（本机上传）…' : '删除文件…'}</button>`;
+      const parts = [];
+      if (!isMulti) {
+        if (entry.is_dir) {
+          parts.push(`<button onclick="ctxAction('open')">打开文件夹</button>`);
+          parts.push(`<button onclick="ctxAction('downloadDir')">下载文件夹…</button>`);
+        } else {
+          parts.push(`<button onclick="ctxAction('edit')">查看 / 编辑</button>`);
+          parts.push(`<button onclick="ctxAction('download')">下载到本机</button>`);
+        }
+        parts.push(`<div class="ctx-sep"></div>`);
       }
-      m.querySelector('.danger').disabled=remoteReadOnly;
+      parts.push(`<button onclick="ctxAction('copyItem')">复制${cntSuffix} <span class="ctx-kbd">Ctrl+C</span></button>`);
+      parts.push(`<button class="write-op" onclick="ctxAction('cutItem')">剪切${cntSuffix} <span class="ctx-kbd">Ctrl+X</span></button>`);
+      parts.push(`<button class="write-op" onclick="ctxAction('moveTo')">移动到…${cntSuffix}</button>`);
+      parts.push(`<button class="write-op" onclick="ctxAction('copyTo')">复制到…${cntSuffix}</button>`);
+      if (!isMulti) {
+        parts.push(`<button class="write-op" onclick="ctxAction('rename')">重命名 <span class="ctx-kbd">F2</span></button>`);
+      }
+      if (clipCount > 0) {
+        if (!isMulti && entry.is_dir) {
+          parts.push(`<button class="write-op" onclick="ctxAction('pasteInto')">粘贴到此文件夹 (${clipCount} 项)</button>`);
+        } else {
+          parts.push(`<button class="write-op" onclick="ctxAction('pasteHere')">粘贴到当前目录 (${clipCount} 项)</button>`);
+        }
+      }
+      if (!isMulti) {
+        parts.push(`<button onclick="ctxAction('copy')">复制完整路径</button>`);
+        parts.push(`<div class="ctx-sep"></div>`);
+        parts.push(`<button class="danger write-op" onclick="ctxAction('delete')">${entry.is_dir ? '删除文件夹…' : (isMine ? '直接删除（本机上传）…' : '删除文件…')}</button>`);
+      }
+      m.innerHTML = parts.join('');
+      for (const btn of m.querySelectorAll('.write-op')) btn.disabled = remoteReadOnly;
+      m.classList.remove('hidden');
+      const rect = m.getBoundingClientRect();
+      const x = Math.min(e.clientX, window.innerWidth - rect.width - 10);
+      const y = Math.min(e.clientY, window.innerHeight - rect.height - 10);
+      m.style.left = Math.max(8, x) + 'px';
+      m.style.top = Math.max(8, y) + 'px';
+    }
+
+    function openBlankFileCtxMenu(e) {
+      if (!state.controller || !state.controller.connected || !hasLoadedFiles) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const clipCount = (typeof fileClipboard !== 'undefined' && fileClipboard && fileClipboard.items.length) ? fileClipboard.items.length : 0;
+      ctxTarget = { isBlank: true };
+      const m = document.getElementById('fileCtxMenu');
+      if (!m) return;
+      const parts = [];
+      if (clipCount > 0) {
+        parts.push(`<button class="write-op" onclick="ctxAction('pasteHere')">粘贴到此目录 (${clipCount} 项) <span class="ctx-kbd">Ctrl+V</span></button>`);
+        parts.push(`<div class="ctx-sep"></div>`);
+      }
+      parts.push(`<button class="write-op" onclick="ctxAction('mkdir')">新建文件夹</button>`);
+      parts.push(`<button onclick="ctxAction('refresh')">刷新目录</button>`);
+      m.innerHTML = parts.join('');
+      for (const btn of m.querySelectorAll('.write-op')) btn.disabled = remoteReadOnly;
       m.classList.remove('hidden');
       const rect = m.getBoundingClientRect();
       const x = Math.min(e.clientX, window.innerWidth - rect.width - 10);
@@ -3462,13 +3539,24 @@
     function ctxAction(act) {
       const t = ctxTarget;
       hideFileCtxMenu();
-      if (!t || !t.entry) return;
+      if (!t) return;
+      if (act === 'pasteHere') return pasteFileClipboard(currentDir);
+      if (act === 'mkdir') return promptMkdir();
+      if (act === 'refresh') return loadDir(currentDir);
+      if (!t.entry) return;
       const p = t.entry.path;
+      const items = t.targets && t.targets.length ? t.targets : [t.entry];
       if (act === 'open') loadDir(p);
       else if (act === 'downloadDir') promptDownloadFolder(p);
       else if (act === 'edit') editFile(p);
       else if (act === 'download') downloadFile(p, t.entry.size || 0);
       else if (act === 'copy') copyText(p, '已复制远程路径');
+      else if (act === 'copyItem') setFileClipboard('copy', items);
+      else if (act === 'cutItem') setFileClipboard('cut', items);
+      else if (act === 'moveTo') promptMoveOrCopyTo('cut', items);
+      else if (act === 'copyTo') promptMoveOrCopyTo('copy', items);
+      else if (act === 'rename') promptRenameEntry(t.entry);
+      else if (act === 'pasteInto') pasteFileClipboard(p);
       else if (act === 'delete') delPath(p, !!t.entry.is_dir, !!t.isMine);
     }
 

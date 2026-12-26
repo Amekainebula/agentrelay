@@ -1,5 +1,6 @@
 package com.agentrelay.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
@@ -13,6 +14,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.Settings;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -30,11 +32,13 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private static final int REQ_PICK_DIR = 2001;
     private static final int REQ_PICK_FILES = 2002;
+    private static final int REQ_STORAGE_PERM = 2003;
     private WebView webView;
     private String pendingPickTarget = "";
     private ValueCallback<Uri[]> filePathCallback;
     private final RemoteBridgeManager remoteBridge = new RemoteBridgeManager();
     private boolean immersiveFullscreen = false;
+    private boolean lastStorageGranted = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -93,10 +97,47 @@ public class MainActivity extends Activity {
             }
         });
         applyTheme(getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getString("theme", "system"));
+        lastStorageGranted = AgentRelayService.hasAllFilesPermission(this);
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         setContentView(webView);
         webView.loadUrl("file:///android_asset/index.html");
         if (savedInstanceState == null) BootReceiver.startIfEnabled(this, "start_on_open");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        checkStorageGrantTransition();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_STORAGE_PERM) {
+            checkStorageGrantTransition();
+        }
+    }
+
+    private void checkStorageGrantTransition() {
+        boolean granted = AgentRelayService.hasAllFilesPermission(this);
+        if (granted && !lastStorageGranted) {
+            if (AgentRelayService.isRunningNonRoot(this)) {
+                Intent i = new Intent(this, AgentRelayService.class);
+                i.setAction(AgentRelayService.ACTION_RESTART);
+                if (Build.VERSION.SDK_INT >= 26) {
+                    startForegroundService(i);
+                } else {
+                    startService(i);
+                }
+                Toast.makeText(this, "已授予所有文件访问权限，正在重启被控生效", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "已授予所有文件访问权限", Toast.LENGTH_SHORT).show();
+            }
+        }
+        lastStorageGranted = granted;
+        if (webView != null) {
+            webView.post(() -> webView.evaluateJavascript("window.poll && window.poll()", null));
+        }
     }
 
     @Override
@@ -216,6 +257,35 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getStatus() {
             return AgentRelayService.getStateJson(MainActivity.this, false);
+        }
+
+        @JavascriptInterface
+        public boolean hasStoragePermission() {
+            return AgentRelayService.hasAllFilesPermission(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void requestStoragePermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                        i.setData(Uri.parse("package:" + getPackageName()));
+                        startActivity(i);
+                    } catch (Exception e) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                        } catch (Exception e2) {
+                            Toast.makeText(MainActivity.this, "请在系统设置 -> 应用权限中开启「所有文件访问权限」", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                } else {
+                    requestPermissions(new String[]{
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    }, REQ_STORAGE_PERM);
+                }
+            });
         }
 
         @JavascriptInterface

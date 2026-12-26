@@ -184,6 +184,8 @@ const (
 	ActionWriteFile      = "write_file"
 	ActionMkdir          = "mkdir"
 	ActionDeletePath     = "delete_path"
+	ActionCopyPath       = "copy_path"
+	ActionMovePath       = "move_path"
 	ActionUploadBegin    = "upload_begin"
 	ActionUploadChunk    = "upload_chunk"
 	ActionUploadCommit   = "upload_commit"
@@ -340,6 +342,38 @@ type DeleteReq struct {
 type DeleteResp struct {
 	Path    string `json:"path"`
 	Trashed bool   `json:"trashed,omitempty"`
+}
+
+// CopyReq copies a file or directory on the target machine.
+type CopyReq struct {
+	Src        string `json:"src"`
+	Dst        string `json:"dst"`
+	Overwrite  bool   `json:"overwrite,omitempty"`
+	AutoRename bool   `json:"auto_rename,omitempty"`
+}
+
+// CopyResp confirms a remote copy.
+type CopyResp struct {
+	Src     string `json:"src"`
+	Dst     string `json:"dst"`
+	IsDir   bool   `json:"is_dir,omitempty"`
+	Entries int    `json:"entries,omitempty"`
+	Bytes   int64  `json:"bytes,omitempty"`
+}
+
+// MoveReq moves or renames a file or directory on the target machine.
+type MoveReq struct {
+	Src        string `json:"src"`
+	Dst        string `json:"dst"`
+	Overwrite  bool   `json:"overwrite,omitempty"`
+	AutoRename bool   `json:"auto_rename,omitempty"`
+}
+
+// MoveResp confirms a remote move or rename.
+type MoveResp struct {
+	Src   string `json:"src"`
+	Dst   string `json:"dst"`
+	IsDir bool   `json:"is_dir,omitempty"`
 }
 
 // UploadBeginReq initializes a chunked file upload to the target.
