@@ -772,17 +772,6 @@
             <label class="toggle"><input id="setConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="setAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
             <label class="toggle"><input id="setAllowDesktop" type="checkbox" onchange="verifyHostOption(this)" /> 桌面画面与键鼠操控（允许 AI / 远端截屏并操作鼠标键盘）</label>
-            <label class="toggle"><input id="setLoginStart" type="checkbox" /> 登录 Windows 后自动启动 AgentRelay</label>
-            <label class="toggle"><input id="setSilentStart" type="checkbox" /> 静默启动到系统托盘（再次打开可显示窗口）</label>
-            <label class="toggle"><input id="setMinimizeTray" type="checkbox" /> 最小化时收进系统托盘</label>
-            <label class="toggle"><input id="setAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
-            <div class="field" style="min-width:220px"><label>点击关闭按钮时</label>
-              <select id="setCloseBehavior">
-                <option value="ask">每次询问</option>
-                <option value="tray">最小化到系统托盘（后台运行）</option>
-                <option value="exit">直接退出程序</option>
-              </select>
-            </div>
             <div class="field" style="width:100%"><label>中继证书 SHA-256 指纹（系统信任的证书留空）</label>
               <input id="setPin" type="text" autocomplete="off" placeholder="仅填入已通过服务器管理员核对的指纹" />
             </div>
@@ -792,6 +781,22 @@
             <span>审计日志：</span>
             <code id="auditLogPathText">-</code>
             <button class="btn btn-sm" onclick="openAuditLogDir()">打开目录</button>
+          </div>
+          <div class="set-sec" style="margin-top:12px">
+            <div class="set-sec-title"><span>自启动与托盘管理</span></div>
+            <div class="toggles">
+              <label class="toggle"><input id="setLoginStart" type="checkbox" /> 登录 Windows 后自动启动 AgentRelay</label>
+              <label class="toggle"><input id="setSilentStart" type="checkbox" /> 静默启动到系统托盘（再次打开可显示窗口）</label>
+              <label class="toggle"><input id="setMinimizeTray" type="checkbox" /> 最小化时收进系统托盘</label>
+              <label class="toggle"><input id="setAutoStart" type="checkbox" onchange="verifyHostOption(this)" /> 下次打开自动启动被控（暂停后关闭）</label>
+              <div class="field" style="min-width:220px"><label>点击关闭按钮时</label>
+                <select id="setCloseBehavior">
+                  <option value="ask">每次询问</option>
+                  <option value="tray">最小化到系统托盘（后台运行）</option>
+                  <option value="exit">直接退出程序</option>
+                </select>
+              </div>
+            </div>
           </div>
           <div class="adv-box">
             <div class="adv-head" onclick="toggleAdvanced()">
@@ -1287,6 +1292,21 @@
             <label class="toggle"><input id="mSetConfirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
             <label class="toggle"><input id="mSetAllowExec" type="checkbox" onchange="verifyHostOption(this)" /> 完整控制（允许按当前用户权限执行命令）</label>
             <label class="toggle"><input id="mSetAllowDesktop" type="checkbox" onchange="verifyHostOption(this)" /> 桌面画面与键鼠操控（允许 AI / 远端截屏并操作鼠标键盘）</label>
+            <div class="field" style="width:100%"><label>中继证书 SHA-256 指纹（系统信任的证书留空）</label>
+              <input id="mSetPin" type="text" autocomplete="off" placeholder="仅填入已通过服务器管理员核对的指纹" />
+            </div>
+            <label class="toggle"><input id="mSetAuditLog" type="checkbox" /> 操作摘要存入独立审计日志（清空视图后保留）</label>
+          </div>
+          <div class="audit-path-row">
+            <span>审计日志：</span>
+            <code id="mAuditLogPathText">-</code>
+            <button class="btn btn-sm" onclick="openAuditLogDir()">打开目录</button>
+          </div>
+        </div>
+
+        <div class="set-sec">
+          <div class="set-sec-title"><span>自启动与托盘管理</span></div>
+          <div class="toggles">
             <label class="toggle"><input id="mSetLoginStart" type="checkbox" /> 登录 Windows 后自动启动 AgentRelay</label>
             <label class="toggle"><input id="mSetSilentStart" type="checkbox" /> 静默启动到系统托盘（再次打开可显示窗口）</label>
             <label class="toggle"><input id="mSetMinimizeTray" type="checkbox" /> 最小化时收进系统托盘</label>
@@ -1298,15 +1318,6 @@
                 <option value="exit">直接退出程序</option>
               </select>
             </div>
-            <div class="field" style="width:100%"><label>中继证书 SHA-256 指纹（系统信任的证书留空）</label>
-              <input id="mSetPin" type="text" autocomplete="off" placeholder="仅填入已通过服务器管理员核对的指纹" />
-            </div>
-            <label class="toggle"><input id="mSetAuditLog" type="checkbox" /> 操作摘要存入独立审计日志（清空视图后保留）</label>
-          </div>
-          <div class="audit-path-row">
-            <span>审计日志：</span>
-            <code id="mAuditLogPathText">-</code>
-            <button class="btn btn-sm" onclick="openAuditLogDir()">打开目录</button>
           </div>
         </div>
 

@@ -866,6 +866,18 @@ func winHideToTray() {
 	}
 }
 
+// winHideToTrayIfAvailable hides the main window to the system tray only when a
+// tray icon is registered, so the user can always click the tray icon to restore it.
+func winHideToTrayIfAvailable() {
+	winMu.Lock()
+	hwnd := activeHwnd
+	hasTray := trayAdded
+	winMu.Unlock()
+	if hwnd != 0 && hasTray {
+		_, _, _ = procPostMessageW.Call(hwnd, wmAppHideToTray, 0, 0)
+	}
+}
+
 func winSetCloseBehavior(mode string) {
 	winMu.Lock()
 	switch mode {

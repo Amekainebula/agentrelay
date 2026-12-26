@@ -11,6 +11,8 @@ func setIMEASCII(bool) {}
 
 func winSetCaptureProtected(bool) {}
 
+func winHideToTrayIfAvailable() {}
+
 func winRequireLocalPhysicalInput() error { return nil }
 
 func activateExisting(bool) bool                { return false }

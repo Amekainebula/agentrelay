@@ -546,6 +546,19 @@ func (a *App) startAgent() error {
 
 			a.broadcastState()
 		},
+		OnDesktopActive: func(active bool) {
+			if !active {
+				return
+			}
+			a.mu.Lock()
+			curAg := a.agentClient
+			a.mu.Unlock()
+			// Avoid hiding the window when the user is loopback-testing against their own host.
+			if curAg != nil && a.ctrlClient.Connected() && a.ctrlClient.Target().DeviceID == curAg.DeviceID() {
+				return
+			}
+			winHideToTrayIfAvailable()
+		},
 	})
 	if err != nil {
 		return err

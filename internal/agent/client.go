@@ -51,6 +51,7 @@ type Config struct {
 	ProtectedPaths   []string                           // additional local config paths forbidden to remote file ops
 	OnBindOffer      func(BindOffer)                    // optional callback for stdin bind_offer command
 	OnCmdError       func(string)                       // optional callback for stdin JSON command errors
+	OnDesktopActive  func(active bool)                  // called on remote desktop active/inactive transitions
 }
 
 const maxAuditLogBytes = 5 << 20 // 5 MiB rotation cap
@@ -138,6 +139,7 @@ type Client struct {
 	waitingYes        bool
 	overlay           *desktop.Overlay
 	lastCapture       *desktop.CaptureResult
+	desktopActive     bool
 	desktopPaused     bool
 	desktopSeq        uint64
 	desktopReleaseSeq uint64
@@ -395,6 +397,7 @@ func (c *Client) Run(ctx context.Context) error {
 		c.ready = false
 		c.paired = ""
 		c.lastCapture = nil
+		c.desktopActive = false
 		c.desktopPaused = false
 		c.clearSessionTrustLocked()
 		c.clearProgressLocked()
@@ -622,11 +625,17 @@ func (c *Client) runOnce(ctx context.Context) error {
 			c.mu.Lock()
 			c.paired = ""
 			c.lastCapture = nil
+			wasActive := c.desktopActive
+			c.desktopActive = false
 			c.desktopPaused = false
 			c.desktopReleaseSeq = c.desktopSeq
 			c.clearSessionTrustLocked()
 			c.clearProgressLocked()
+			cb := c.cfg.OnDesktopActive
 			c.mu.Unlock()
+			if wasActive && cb != nil {
+				cb(false)
+			}
 			c.cancelAll()
 			c.fs.Suspend()
 			if msg.Error != "" {
@@ -1250,10 +1259,16 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		desktop.ReleaseCaptureBuffers()
 		c.mu.Lock()
 		c.lastCapture = nil
+		wasActive := c.desktopActive
+		c.desktopActive = false
 		if desktopSeq > c.desktopReleaseSeq {
 			c.desktopReleaseSeq = desktopSeq
 		}
+		cb := c.cfg.OnDesktopActive
 		c.mu.Unlock()
+		if wasActive && cb != nil {
+			cb(false)
+		}
 		if c.overlay != nil {
 			c.overlay.Hide()
 		}
@@ -1614,8 +1629,14 @@ func normalizeAgentURL(raw string) string {
 func (c *Client) StopDesktopControl() {
 	c.mu.Lock()
 	c.desktopPaused = true
+	wasActive := c.desktopActive
+	c.desktopActive = false
 	c.lastCapture = nil
+	cb := c.cfg.OnDesktopActive
 	c.mu.Unlock()
+	if wasActive && cb != nil {
+		cb(false)
+	}
 	if c.overlay != nil {
 		c.overlay.Hide()
 	}
@@ -1825,18 +1846,25 @@ func (c *Client) showDesktopHUD(action string) {
 }
 
 func (c *Client) showDesktopHUDSeq(seq uint64, action string) {
-	if c.overlay == nil {
-		return
-	}
 	c.mu.Lock()
 	peer := c.paired
 	paused := c.desktopPaused
 	stale := seq != 0 && seq <= c.desktopReleaseSeq
+	var fireActive func(bool)
+	if peer != "" && !paused && !stale && !c.desktopActive {
+		c.desktopActive = true
+		fireActive = c.cfg.OnDesktopActive
+	}
 	c.mu.Unlock()
 	if peer == "" || paused || stale {
 		return
 	}
-	c.overlay.Show(peer, action)
+	if fireActive != nil {
+		fireActive(true)
+	}
+	if c.overlay != nil {
+		c.overlay.Show(peer, action)
+	}
 }
 
 func describeMouseAction(opts desktop.MouseOptions) string {

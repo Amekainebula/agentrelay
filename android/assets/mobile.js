@@ -156,7 +156,7 @@ let hostLastWlKey=''
 function hostFmtPermBadges(p){
  if(!p)return ''
  const tags=[]
- if(p.full_trust)tags.push('<strong style="color:#dc2626">完全信赖</strong>')
+ if(p.full_trust)tags.push('<span class="wl-badge err">完全信赖</span>')
  if(p.require_confirm)tags.push('<span class="wl-badge warn">连接需确认</span>')
  else tags.push('<span class="wl-badge ok">申请免确认</span>')
  if(p.read_only)tags.push('<span class="wl-badge warn">只读</span>')
