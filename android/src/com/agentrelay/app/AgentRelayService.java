@@ -281,6 +281,7 @@ public class AgentRelayService extends Service {
                     synchronized (LOCK) { isCurrent = (sRunGen == myGen); }
                     if (isCurrent) {
                         if (rootMode && code == 13) {
+                            synchronized (LOCK) { sLastError = "Root 授权被拒绝，请在 Magisk/KernelSU 中授权或关闭 Root 模式"; }
                             appendLog("SAFE", "Root 授权被拒绝，请在 Magisk/KernelSU 中授权 AgentRelay");
                         } else {
                             appendLog("INFO", "进程已退出 (code=" + code + ")");
@@ -291,6 +292,9 @@ public class AgentRelayService extends Service {
                     synchronized (LOCK) { isCurrent = (sRunGen == myGen); }
                     if (isCurrent) {
                         String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+                        if (rootMode && msg.contains("su")) {
+                            msg = "未检测到 Root (su)，请在设置中关闭「Root 模式运行」";
+                        }
                         synchronized (LOCK) { sLastError = msg; }
                         appendLog("SAFE", "启动失败: " + msg);
                     }
@@ -408,7 +412,13 @@ public class AgentRelayService extends Service {
             }
             updateNotification();
         } catch (org.json.JSONException e) {
-            sLastError = "被控进程状态异常，请检查设置";
+            String trimmed = raw == null ? "" : raw.trim();
+            if (trimmed.isEmpty()) return;
+            android.util.Log.w("AgentRelay", "non-json agent output: " + trimmed);
+            appendLog("SAFE", trimmed);
+            if (!sReady) {
+                sLastError = trimmed.length() > 160 ? trimmed.substring(0, 160) : trimmed;
+            }
         }
     }
 
