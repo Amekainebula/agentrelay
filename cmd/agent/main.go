@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"agentrelay/internal/agent"
 	"agentrelay/internal/mobilebridge"
@@ -205,6 +206,7 @@ func main() {
 		return
 	}
 	var (
+		trust       *trustSync
 		outMu       sync.Mutex
 		enc         *json.Encoder
 		trustedList []protocol.TrustedPeer
@@ -217,13 +219,26 @@ func main() {
 	if tf != "" {
 		protPaths = append(protPaths, filepath.Dir(tf))
 	}
+	var onResult func(uint64, bool, string)
 	if *trustedStdio {
+		if enc == nil || !*secretInput {
+			fmt.Fprintln(os.Stderr, "-trusted-stdio requires -status-json and -credentials-stdin")
+			os.Exit(2)
+		}
+		trust = &trustSync{emit: func(event any) error {
+			outMu.Lock()
+			defer outMu.Unlock()
+			return enc.Encode(event)
+		}, timeout: 5 * time.Second}
+		onResult = trust.result
 		trustedList = stdinTrustedPeers
 	} else if tf != "" {
 		trustedList = loadTrustedPeersFile(tf)
 	}
 
-	client, err := agent.New(agent.Config{
+	var client *agent.Client
+	var err error
+	client, err = agent.New(agent.Config{
 		ServerURL: *server,
 		ServerKey: *serverKey,
 		DeviceID:  *deviceID, HostInstanceID: *instanceID,
@@ -242,15 +257,15 @@ func main() {
 		LocalAddr:      *localAddr,
 		TrustedPeers:   trustedList,
 		ProtectedPaths: protPaths,
+		OnTrustResult:  onResult,
 		SaveTrustedPeers: func(list []protocol.TrustedPeer) error {
-			if *trustedStdio {
-				if enc == nil {
-					return fmt.Errorf("-trusted-stdio requires -status-json")
+			if trust != nil {
+				if err := trust.save(list); err != nil {
+					// No further sessions may run on uncertain permissions.
+					client.Stop()
+					return fmt.Errorf("白名单保存未确认，已停止被控。请核对名单并重试：%w", err)
 				}
-				outMu.Lock()
-				err := enc.Encode(map[string]any{"event": "trusted_peers_sync", "peers": list})
-				outMu.Unlock()
-				return err
+				return nil
 			}
 			if tf != "" {
 				return saveTrustedPeersFile(tf, list)
@@ -282,10 +297,13 @@ func main() {
 	if *machine {
 		client.SetOutput(io.Discard)
 		var last uint64
+		var snapshotMu sync.Mutex
 		client.SetOnChange(func() {
+			snapshotMu.Lock()
+			defer snapshotMu.Unlock()
+			snap := client.Snapshot()
 			outMu.Lock()
 			defer outMu.Unlock()
-			snap := client.Snapshot()
 			logs := snap.Logs
 			snap.Logs = nil
 			for _, entry := range logs {

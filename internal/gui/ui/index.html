@@ -1689,6 +1689,7 @@
       </div>
       <div class="modal-foot">
         <button id="btnAppDialogCancel" type="button" class="btn" onclick="closeAppDialog(false)">取消</button>
+        <button id="btnAppDialogAlt" type="button" class="btn hidden" onclick="closeAppDialog('alt')">保留两者</button>
         <button id="btnAppDialogOk" type="button" class="btn btn-primary" onclick="closeAppDialog(true)">确认</button>
       </div>
     </div>
@@ -1808,7 +1809,7 @@
       }
       const res = await fetch(path, Object.assign({}, opts, { headers }));
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      if (!res.ok) throw Object.assign(new Error(data.error || ('HTTP ' + res.status)), {code: data.error_code});
       return data;
     }
 
@@ -2161,6 +2162,15 @@
         const okBtn = document.getElementById('btnAppDialogOk');
         okBtn.textContent = opts.okText || '确认';
         okBtn.className = 'btn ' + (opts.danger ? 'btn-danger' : 'btn-primary');
+        const altBtn = document.getElementById('btnAppDialogAlt');
+        if (altBtn) {
+          if (opts.altText) {
+            altBtn.textContent = opts.altText;
+            altBtn.classList.remove('hidden');
+          } else {
+            altBtn.classList.add('hidden');
+          }
+        }
         document.getElementById('btnAppDialogCancel').textContent = opts.cancelText || '取消';
         document.getElementById('appDialogModal').classList.remove('hidden');
         setTimeout(() => {
@@ -2192,10 +2202,15 @@
       appDialogState = null;
       document.getElementById('appDialogModal').classList.add('hidden');
       document.getElementById('appDialogInput').value='';
+      if (st.mode === 'choice') {
+        st.resolve(accepted === true ? 'ok' : (accepted === 'alt' ? 'alt' : 'cancel'));
+        return;
+      }
       st.resolve(st.mode === 'prompt' ? null : !!accepted);
     }
 
     function appConfirm(opts) { return openAppDialog(Object.assign({ mode: 'confirm' }, opts)); }
+    function appChoice(opts) { return openAppDialog(Object.assign({ mode: 'choice' }, opts)); }
     function appPrompt(opts) { return openAppDialog(Object.assign({ mode: 'prompt' }, opts)); }
 
     async function verifyHostOption(el) {

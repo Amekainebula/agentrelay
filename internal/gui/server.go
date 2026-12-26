@@ -1496,7 +1496,7 @@ func (a *App) handler() http.Handler {
 		defer cancel()
 		resp, err := a.ctrlClient.CopyPath(ctx, body)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, protocol.FileErrorResponse(err))
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)
@@ -1512,7 +1512,7 @@ func (a *App) handler() http.Handler {
 		defer cancel()
 		resp, err := a.ctrlClient.MovePath(ctx, body)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, protocol.FileErrorResponse(err))
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)

@@ -269,12 +269,24 @@ func (c *Client) pushAuthToRelay() {
 	})
 }
 
-func (c *Client) savePeersLocked() error {
-	if c.cfg.SaveTrustedPeers != nil {
-		if err := c.cfg.SaveTrustedPeers(c.copyTrustedPeersLocked()); err != nil {
-			return fmt.Errorf("白名单保存失败，请检查磁盘及写入权限: %w", err)
-		}
+// Caller holds peerWriteMu and mu. Readers see only the last committed list
+// while disk or Java storage is pending. Never hold mu across external I/O.
+func (c *Client) savePeersLocked(old []protocol.TrustedPeer) error {
+	if c.cfg.SaveTrustedPeers == nil {
+		return nil
 	}
+	next := c.copyTrustedPeersLocked()
+	c.trustedPeers = old
+	c.mu.Unlock()
+	err := c.cfg.SaveTrustedPeers(next)
+	c.mu.Lock()
+	if err != nil {
+		if strings.Contains(err.Error(), "白名单保存") {
+			return err
+		}
+		return fmt.Errorf("白名单保存失败，请检查磁盘及写入权限: %w", err)
+	}
+	c.trustedPeers = next
 	return nil
 }
 
@@ -317,6 +329,8 @@ func (c *Client) UpsertTrustedPeer(peer protocol.TrustedPeer) (protocol.TrustedP
 	peer.Permissions = protocol.NormalizePermissions(peer.Permissions)
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
 
+	c.peerWriteMu.Lock()
+	defer c.peerWriteMu.Unlock()
 	c.mu.Lock()
 	old := c.copyTrustedPeersLocked()
 	replaced := false
@@ -339,8 +353,7 @@ func (c *Client) UpsertTrustedPeer(peer protocol.TrustedPeer) (protocol.TrustedP
 		}
 		c.trustedPeers = append([]protocol.TrustedPeer{peer}, c.trustedPeers...)
 	}
-	if err := c.savePeersLocked(); err != nil {
-		c.trustedPeers = old
+	if err := c.savePeersLocked(old); err != nil {
 		c.mu.Unlock()
 		return protocol.TrustedPeer{}, err
 	}
@@ -367,6 +380,8 @@ func (c *Client) UpsertTrustedPeer(peer protocol.TrustedPeer) (protocol.TrustedP
 // UpdateTrustedPeerPermissions edits an existing whitelisted peer's name and permissions.
 func (c *Client) UpdateTrustedPeerPermissions(keyID, name string, perms protocol.DevicePermissions) (protocol.TrustedPeer, error) {
 	kid := strings.ToLower(strings.TrimSpace(keyID))
+	c.peerWriteMu.Lock()
+	defer c.peerWriteMu.Unlock()
 	c.mu.Lock()
 	old := c.copyTrustedPeersLocked()
 	var found *protocol.TrustedPeer
@@ -379,8 +394,7 @@ func (c *Client) UpdateTrustedPeerPermissions(keyID, name string, perms protocol
 			c.trustedPeers[i].Permissions = protocol.NormalizePermissions(perms)
 			cp := c.trustedPeers[i]
 			found = &cp
-			if err := c.savePeersLocked(); err != nil {
-				c.trustedPeers = old
+			if err := c.savePeersLocked(old); err != nil {
 				c.mu.Unlock()
 				return protocol.TrustedPeer{}, err
 			}
@@ -411,6 +425,8 @@ func (c *Client) UpdateTrustedPeerPermissions(keyID, name string, perms protocol
 // RemoveTrustedPeer deletes a whitelisted device, updates relay auth, and kicks it if currently connected.
 func (c *Client) RemoveTrustedPeer(keyID string) error {
 	kid := strings.ToLower(strings.TrimSpace(keyID))
+	c.peerWriteMu.Lock()
+	defer c.peerWriteMu.Unlock()
 	c.mu.Lock()
 	idx := -1
 	var removedName string
@@ -427,8 +443,7 @@ func (c *Client) RemoveTrustedPeer(keyID string) error {
 	}
 	old := c.copyTrustedPeersLocked()
 	c.trustedPeers = append(c.trustedPeers[:idx], c.trustedPeers[idx+1:]...)
-	if err := c.savePeersLocked(); err != nil {
-		c.trustedPeers = old
+	if err := c.savePeersLocked(old); err != nil {
 		c.mu.Unlock()
 		return err
 	}
@@ -600,6 +615,8 @@ func (c *Client) recordNonceLocked(nonce string) bool {
 // handlePairedEvent performs end-to-end verification of the paired peer identity
 // and configures per-session baseline permissions.
 func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) {
+	c.peerWriteMu.Lock()
+	defer c.peerWriteMu.Unlock()
 	c.mu.Lock()
 	approvedBind := c.approvedBind
 	c.approvedBind = ""
@@ -642,6 +659,7 @@ func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) 
 			_ = c.Kick()
 			return
 		}
+		old := c.copyTrustedPeersLocked()
 		c.trustedPeers[peerIdx].LastSeenAt = time.Now().Format("2006-01-02 15:04:05")
 		c.installBaseLocked(peer.Permissions)
 		c.pairedKeyID = kid
@@ -649,7 +667,7 @@ func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) 
 		c.pairedTrusted = true
 
 		peerName := peer.Name
-		saveErr := c.savePeersLocked()
+		saveErr := c.savePeersLocked(old)
 		c.mu.Unlock()
 		c.notifyTrustedPeers()
 		if saveErr != nil {
@@ -704,8 +722,7 @@ func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) 
 		if !replaced {
 			c.trustedPeers = append([]protocol.TrustedPeer{newPeer}, c.trustedPeers...)
 		}
-		if err := c.savePeersLocked(); err != nil {
-			c.trustedPeers = old
+		if err := c.savePeersLocked(old); err != nil {
 			c.sessionBasePerms = &protocol.DevicePermissions{}
 			c.mu.Unlock()
 			c.logf("[安全] %v", err)

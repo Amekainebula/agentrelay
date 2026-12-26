@@ -109,3 +109,70 @@ test('Desktop fits keyboard viewport, clamps pan and only sends committed text o
   ctx.rmDockKey('enter')
   assert.equal(messages.length,1)
 })
+
+for (const mobile of [false, true]) {
+  const file = mobile ? 'android/assets/mobile.js' : 'internal/gui/ui/desktop.js'
+  const source = fs.readFileSync(file, 'utf8')
+  const fn = name => {
+    const start = source.search(new RegExp('(?:async )?function ' + name + '\\('))
+    assert.ok(start >= 0)
+    return source.slice(start, source.indexOf('\n}', start) + 2)
+  }
+  function setup(api, count, choice='alt') {
+    const noop = () => {}
+    const items = Array.from({length:count}, (_,i)=>({name:'item'+i,path:'src/item'+i}))
+    const alerts = []
+    const ctx = vm.createContext({
+      AbortController, api, rmAPI:api, ui:noop, mobile:noop,
+      toast:(...a)=>alerts.push(a), showAlert:(...a)=>alerts.push(a),
+      syncFileClipBar:noop, rmSyncFileBars:noop, renderFileOpProgress:noop, rmRenderFileOpProgress:noop,
+      remotePathEqual:()=>false, rmSameRemotePath:()=>false, remoteParentPath:noop, rmParentDir:noop,
+      remoteJoinPath:(_,name)=>'dest/'+name, rmJoinPath:(_,name)=>'dest/'+name,
+      remoteReadOnly:false, rmReadOnly:false, remoteSelectMode:false,
+      fileOpBusy:false, rmFileOpBusy:false, currentDir:'dest', rmCurDir:'dest',
+      state:{controller:{connected:true}}, rmConnected:true, rmClip:{mode:'copy',items},
+      loadDir:noop, rmLoadDir:noop, appConfirm:async()=>false, appChoice:async()=>choice
+    })
+    const start = mobile ? 'rmPasteClipboard' : 'executeFileTransferOp'
+    const stop = mobile ? 'rmCancelFileOp' : 'cancelFileTransferOp'
+    vm.runInContext(fn(start)+'\n'+fn(stop),ctx)
+    return {run:()=>ctx[start]('copy',items,'dest',false),cancel:ctx[stop],alerts}
+  }
+  test(file+' cancel aborts four active requests and stops queuing', async()=>{
+    const signals=[]
+    const app=setup((_,opts)=>new Promise((resolve,reject)=>{
+      signals.push(opts.signal)
+      opts.signal.addEventListener('abort',()=>reject(Object.assign(Error('cancelled'),{name:'AbortError'})))
+    }),9)
+    const task=app.run()
+    app.cancel()
+    await task
+    assert.equal(signals.length,4)
+    assert.ok(signals.every(s=>s.aborted))
+  })
+  test(file+' handles coded conflicts (overwrite/keep-both/skip) and legacy messages', async()=>{
+    for (const [message,code,choice,count,wantOverwrite,wantRename] of [
+      ['conflict','target_exists','alt',2,false,true],
+      ['conflict','target_exists','ok',2,true,false],
+      ['conflict','target_exists','cancel',1,false,false],
+      ['目标已存在: b',undefined,'alt',2,false,true],
+      ['目标已存在','other','alt',1,false,false]
+    ]) {
+      let calls=0
+      const app=setup(async(_,opts)=>{
+        if(++calls===1) throw Object.assign(Error(message),{code})
+        assert.equal(opts.json.auto_rename,wantRename)
+        assert.equal(opts.json.overwrite,wantOverwrite)
+      },1,choice)
+      await app.run()
+      assert.equal(calls,count)
+    }
+  })
+  if(mobile) test('mobile bridge does not replay writes after a network error', async()=>{
+    let calls=0
+    const ctx=vm.createContext({rmEnsureBridge:()=>({http_url:'http://localhost/'}),fetch:async()=>{calls++;throw TypeError('networkerror')}})
+    vm.runInContext(fn('rmAPI'),ctx)
+    for (const path of ['/api/fs/copy','/api/fs/move']) await assert.rejects(ctx.rmAPI(path,{method:'POST'}))
+    assert.equal(calls,2)
+  })
+}

@@ -680,7 +680,7 @@
           <label class="toggle"><input id="hwlSkipConfirm" type="checkbox" /> 免确认直连（普通设备仍遵守主机确认设置）</label>
         <label class="toggle"><input id="hwlAllowFiles" type="checkbox" checked onchange="syncHostWlToggles()" /> 允许文件管理（浏览、下载、上传）</label>
         <label class="toggle"><input id="hwlReadOnly" type="checkbox" onchange="syncHostWlToggles()" /> 只读模式（禁止写入/删除/命令）</label>
-        <label class="toggle"><input id="hwlAllowDesktop" type="checkbox" onchange="syncHostWlToggles()" /> 允许远程屏幕（需主机开启 Root 屏幕操控）</label>
+        <label class="toggle"><input id="hwlAllowDesktop" type="checkbox" onchange="syncHostWlToggles()" /> 允许远程屏幕（需主机开启 Shizuku / Root 屏幕操控）</label>
         <label class="toggle"><input id="hwlDesktopViewOnly" type="checkbox" onchange="syncHostWlToggles()" /> 桌面仅查看（禁止远程触控与按键）</label>
         <label class="toggle"><input id="hwlAllowExec" type="checkbox" onchange="syncHostWlToggles()" /> 允许执行系统命令（高危，建议按需提权）</label>
         <div class="field" style="margin:2px 0 0">
@@ -758,13 +758,14 @@
     </div>
   </div>
 
-  <div id="appDialogModal" class="modal-bg hidden" onclick="if(event.target===this) closeAppConfirm(false)">
+  <div id="appDialogModal" class="modal-bg hidden" onclick="if(event.target===this) closeAppConfirm('cancel')">
     <div class="modal-card">
       <div id="appDialogTitle" class="modal-head">确认操作</div>
       <div id="appDialogMsg" class="modal-body"></div>
-      <div class="modal-foot">
-        <button type="button" class="btn" onclick="closeAppConfirm(false)">取消</button>
-        <button id="btnAppDialogOk" type="button" class="btn btn-danger" onclick="closeAppConfirm(true)">确认</button>
+      <div class="modal-foot" style="flex-wrap:wrap">
+        <button id="btnAppDialogCancel" type="button" class="btn" onclick="closeAppConfirm('cancel')">取消</button>
+        <button id="btnAppDialogAlt" type="button" class="btn hidden" onclick="closeAppConfirm('alt')">保留两者</button>
+        <button id="btnAppDialogOk" type="button" class="btn btn-danger" onclick="closeAppConfirm('ok')">确认</button>
       </div>
     </div>
   </div>
@@ -1096,22 +1097,54 @@
       for (const id of ['serverKey','staticCode','tlsPin']) document.getElementById(id).value = '';
     });
     let appConfirmResolve = null;
-    function appConfirm(title, message) {
-      if (appConfirmResolve) closeAppConfirm(false);
+    let appConfirmMode = 'confirm';
+    function openMobileDialog(mode, title, message, opts) {
+      if (appConfirmResolve) closeAppConfirm('cancel');
+      opts = opts || {};
       return new Promise(resolve => {
+        appConfirmMode = mode;
         appConfirmResolve = resolve;
         document.getElementById('appDialogTitle').textContent = title;
         document.getElementById('appDialogMsg').textContent = message;
+        const cancelBtn = document.getElementById('btnAppDialogCancel');
+        const altBtn = document.getElementById('btnAppDialogAlt');
+        const okBtn = document.getElementById('btnAppDialogOk');
+        if (cancelBtn) cancelBtn.textContent = opts.cancelText || '取消';
+        if (altBtn) {
+          if (opts.altText) { altBtn.textContent = opts.altText; altBtn.classList.remove('hidden'); }
+          else altBtn.classList.add('hidden');
+        }
+        if (okBtn) {
+          okBtn.textContent = opts.okText || '确认';
+          okBtn.className = 'btn ' + (opts.danger === false ? 'btn-primary' : 'btn-danger');
+        }
         document.getElementById('appDialogModal').classList.remove('hidden');
       });
     }
-    function closeAppConfirm(ok) {
+    function appConfirm(title, message) {
+      return openMobileDialog('confirm', title, message);
+    }
+    function appChoice(title, message, opts) {
+      return openMobileDialog('choice', title, message, opts);
+    }
+    function closeAppConfirm(res) {
       const r = appConfirmResolve;
       if (!r) return;
+      const mode = appConfirmMode;
       appConfirmResolve = null;
       document.getElementById('appDialogModal').classList.add('hidden');
-      r(!!ok);
+      if (mode === 'choice') {
+        r(res === 'ok' || res === true ? 'ok' : (res === 'alt' ? 'alt' : 'cancel'));
+        return;
+      }
+      r(res === 'ok' || res === true);
     }
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && appConfirmResolve) {
+        e.preventDefault();
+        closeAppConfirm('cancel');
+      }
+    });
 
     for (const id of ['allowExec','allowDesktop']) document.getElementById(id).addEventListener('change', async e => {
       const el = e.target;

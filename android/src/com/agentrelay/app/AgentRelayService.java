@@ -36,6 +36,8 @@ public class AgentRelayService extends Service {
     public static final int ALERT_NOTIF_ID = 1002;
     public static final String PREFS = "agentrelay_prefs";
     private static final String TRUSTED_PEERS_FILE = "trusted_peers.json";
+    private static final java.util.concurrent.ExecutorService INPUT_WRITER =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
 
     public static final String ACTION_START = "com.agentrelay.app.START";
     public static final String ACTION_STOP = "com.agentrelay.app.STOP";
@@ -78,6 +80,7 @@ public class AgentRelayService extends Service {
     private static volatile String sLastCmdError = "";
     private static volatile long sLastCmdErrorSeq = 0;
     private static volatile String sLastError = "";
+    private static volatile boolean sStickyLastError = false;
     private static final List<JSONObject> sLogs = new ArrayList<>();
     private static final List<JSONObject> sTransfers = new ArrayList<>();
     private static volatile boolean sTransfersLoaded = false;
@@ -238,7 +241,15 @@ public class AgentRelayService extends Service {
 
             final String binPath = new File(getApplicationInfo().nativeLibraryDir, "libagentrelay.so").getAbsolutePath();
             final String trustedPath = new File(getFilesDir(), TRUSTED_PEERS_FILE).getAbsolutePath();
-            final JSONArray initialTrustedPeers = shizukuMode ? readTrustedPeersDisk(this) : null;
+            final JSONArray initialTrustedPeers;
+            try {
+                initialTrustedPeers = shizukuMode ? readTrustedPeersDiskStrict(this) : null;
+            } catch (Exception e) {
+                sLastError = "读取白名单失败，请检查文件或存储空间，未启动被控";
+                stopForeground(true);
+                stopSelf();
+                return;
+            }
             final String savedDeviceId = sp.getString("device_id", "").trim();
             final List<String> args = new ArrayList<>();
             args.add(binPath);
@@ -303,6 +314,7 @@ public class AgentRelayService extends Service {
             sLastElevKey = "";
             sLastBindOffer = null;
             sLastError = "";
+            sStickyLastError = false;
             String modeLabel = rootMode ? "Root" : (shizukuMode ? "Shizuku" : "普通");
             appendLog("INFO", "启动 AgentRelay (" + modeLabel + "模式)...");
             if (!rootMode && !shizukuMode && !hasAllFilesPermission(this)) {
@@ -471,14 +483,12 @@ public class AgentRelayService extends Service {
                 return;
             }
             if ("trusted_peers_sync".equals(evt)) {
-                JSONArray peers = state.optJSONArray("peers");
-                if (peers == null) peers = new JSONArray();
-                try {
-                    writeTrustedPeersDisk(this, peers);
-                    sTrustedPeers = peers;
-                } catch (Exception err) {
-                    reportWhitelistError(err);
+                JSONObject reply = TrustedPeerStore.persist(getFilesDir(), TRUSTED_PEERS_FILE, state);
+                if (!reply.getBoolean("ok")) {
+                    sLastError = "未能保存白名单，请核对原有权限并重试";
+                    sStickyLastError = true;
                 }
+                sendLineLocked(reply.toString());
                 return;
             }
             if (!state.has("ready")) return;
@@ -502,7 +512,10 @@ public class AgentRelayService extends Service {
                 }
             }
             sPaired = state.optString("paired");
-            sLastError = state.optString("last_error");
+            String goErr = state.optString("last_error");
+            if (!sStickyLastError || !goErr.isEmpty()) {
+                sLastError = goErr;
+            }
             JSONArray tp = state.optJSONArray("trusted_peers");
             sTrustedPeers = tp != null ? tp : new JSONArray();
             sPairedKeyId = state.optString("paired_key_id", "");
@@ -604,6 +617,7 @@ public class AgentRelayService extends Service {
             sLastElevKey = "";
             sLastBindOffer = null;
             sLastError = "";
+            sStickyLastError = false;
         }
         cancelAlertNotification();
         ControlOverlay.hide();
@@ -681,13 +695,17 @@ public class AgentRelayService extends Service {
 
     public static void trustCurrentPeer(String name) {
         synchronized (LOCK) {
+            if (sRunning && sStdin == null) {
+                reportWhitelistError(new IllegalStateException("服务正在启动，请稍后重试"));
+                return;
+            }
             try {
                 sendLineLocked(new JSONObject()
                         .put("cmd", "trust_current")
                         .put("name", name == null ? "" : name.trim())
                         .put("use_default", true)
                         .toString());
-            } catch (Exception ignored) {}
+            } catch (Exception error) { reportWhitelistError(error); }
         }
     }
 
@@ -715,24 +733,28 @@ public class AgentRelayService extends Service {
         try {
             JSONObject o = new JSONObject(json == null ? "{}" : json);
             synchronized (LOCK) {
-                if (sRunning && sStdin != null) {
+                if (sRunning && sStdin == null) {
+                    reportWhitelistError(new IllegalStateException("服务正在启动，请稍后重试"));
+                    return;
+                }
+                if (sRunning) {
                     o.put("cmd", "whitelist_update");
                     sendLineLocked(o.toString());
                     return;
                 }
-            }
-            String kid = o.optString("key_id", "").trim().toLowerCase(java.util.Locale.US);
-            String name = o.optString("name", "").trim();
-            JSONObject perms = o.optJSONObject("permissions");
-            JSONArray list = readTrustedPeersDiskStrict(ctx);
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject p = list.getJSONObject(i);
-                if (kid.equalsIgnoreCase(p.optString("key_id", ""))) {
-                    if (!name.isEmpty()) p.put("name", name);
-                    if (perms != null) p.put("permissions", perms);
-                    writeTrustedPeersDisk(ctx, list);
-                    synchronized (LOCK) { sTrustedPeers = list; }
-                    break;
+                String kid = o.optString("key_id", "").trim().toLowerCase(java.util.Locale.US);
+                String name = o.optString("name", "").trim();
+                JSONObject perms = o.optJSONObject("permissions");
+                JSONArray list = readTrustedPeersDiskStrict(ctx);
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject p = list.getJSONObject(i);
+                    if (kid.equalsIgnoreCase(p.optString("key_id", ""))) {
+                        if (!name.isEmpty()) p.put("name", name);
+                        if (perms != null) p.put("permissions", perms);
+                        writeTrustedPeersDisk(ctx, list);
+                        sTrustedPeers = list;
+                        break;
+                    }
                 }
             }
         } catch (Exception error) { reportWhitelistError(error); }
@@ -742,25 +764,29 @@ public class AgentRelayService extends Service {
         String kid = keyId == null ? "" : keyId.trim().toLowerCase(java.util.Locale.US);
         if (kid.isEmpty()) return;
         synchronized (LOCK) {
-            if (sRunning && sStdin != null) {
+            if (sRunning && sStdin == null) {
+                reportWhitelistError(new IllegalStateException("服务正在启动，请稍后重试"));
+                return;
+            }
+            if (sRunning) {
                 try {
                     sendLineLocked(new JSONObject().put("cmd", "whitelist_remove").put("key_id", kid).toString());
                 } catch (Exception error) { reportWhitelistError(error); }
                 return;
             }
-        }
-        try {
-            JSONArray list = readTrustedPeersDiskStrict(ctx);
-            JSONArray next = new JSONArray();
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject p = list.getJSONObject(i);
-                if (!kid.equalsIgnoreCase(p.optString("key_id", ""))) {
-                    next.put(p);
+            try {
+                JSONArray list = readTrustedPeersDiskStrict(ctx);
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject p = list.getJSONObject(i);
+                    if (!kid.equalsIgnoreCase(p.optString("key_id", ""))) {
+                        next.put(p);
+                    }
                 }
-            }
-            writeTrustedPeersDisk(ctx, next);
-            synchronized (LOCK) { sTrustedPeers = next; }
-        } catch (Exception error) { reportWhitelistError(error); }
+                writeTrustedPeersDisk(ctx, next);
+                sTrustedPeers = next;
+            } catch (Exception error) { reportWhitelistError(error); }
+        }
     }
 
     private static JSONArray readTrustedPeersDiskStrict(Context ctx) throws Exception {
@@ -800,17 +826,7 @@ public class AgentRelayService extends Service {
     }
 
     private static void writeTrustedPeersDisk(Context ctx, JSONArray list) throws Exception {
-        File target = new File(ctx.getFilesDir(), TRUSTED_PEERS_FILE);
-        File tmp = File.createTempFile(".peers-", ".tmp", ctx.getFilesDir());
-        try {
-            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
-                fos.write(list.toString(2).getBytes("UTF-8"));
-                fos.getFD().sync();
-            }
-            android.system.Os.rename(tmp.getAbsolutePath(), target.getAbsolutePath());
-        } finally {
-            tmp.delete();
-        }
+        TrustedPeerStore.write(ctx.getFilesDir(), TRUSTED_PEERS_FILE, list);
     }
 
     public static void sendCommand(String cmd) {
@@ -822,12 +838,19 @@ public class AgentRelayService extends Service {
     private static void sendLineLocked(String line) {
         if (sStdin == null) return;
         final BufferedWriter bw = sStdin;
-        new Thread(() -> {
+        INPUT_WRITER.execute(() -> {
             try {
                 bw.write(line + "\n");
                 bw.flush();
-            } catch (Exception ignored) {}
-        }).start();
+            } catch (Exception error) {
+                synchronized (LOCK) {
+                    if (bw == sStdin) {
+                        sLastCmdError = "发送指令失败，请检查被控状态及白名单";
+                        sLastCmdErrorSeq++;
+                    }
+                }
+            }
+        });
     }
 
     public static String getStateJson(Context ctx, boolean includeCredentials) {

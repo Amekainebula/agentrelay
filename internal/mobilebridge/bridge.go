@@ -594,7 +594,7 @@ func (b *Bridge) handleCopy(w http.ResponseWriter, r *http.Request) {
 		AutoRename: body.AutoRename,
 	})
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, protocol.FileErrorResponse(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -623,7 +623,7 @@ func (b *Bridge) handleMove(w http.ResponseWriter, r *http.Request) {
 		AutoRename: body.AutoRename,
 	})
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, protocol.FileErrorResponse(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)

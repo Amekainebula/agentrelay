@@ -322,6 +322,7 @@ let suppressNextRowClick=false
 let fileClipboard=null // { mode: 'copy'|'cut', items: [{path,name,is_dir}], targetId: string }
 let fileOpBusy=false
 let fileOpCancelled=false
+let fileOpAbort=null
 const visibleFile=e=>e.name.toLowerCase().includes(ui('fileSearch').value.trim().toLowerCase())
 function fileIcon(e){
  const type=e.is_dir?'folder':/\.pdf$/i.test(e.name)?'pdf':/\.(zip|rar|7z|gz|tar)$/i.test(e.name)?'archive':
@@ -559,6 +560,7 @@ async function pasteFileClipboard(destDirOverride){
 function cancelFileTransferOp(){
  if(!fileOpBusy)return
  fileOpCancelled=true
+ fileOpAbort?.abort()
  const btn=ui('btnCancelFileOp')
  if(btn){btn.disabled=true;btn.textContent='取消中…'}
 }
@@ -585,11 +587,12 @@ async function executeFileTransferOp(mode,items,destDir,fromClipboard){
  if(fileOpBusy)return toast('正在执行文件操作，请稍候',true)
  fileOpBusy=true
  fileOpCancelled=false
+ fileOpAbort=new AbortController()
  syncFileClipBar()
  const endpoint=mode==='cut'?'/api/ctrl/move':'/api/ctrl/copy'
  const verb=mode==='cut'?'移动':'复制'
  const total=items.length
- let doneCount=0,okCount=0,skipCount=0,failCount=0,lastErr=''
+ let doneCount=0,okCount=0,skipCount=0,conflictSkipCount=0,failCount=0,lastErr=''
  const conflicts=[]
  renderFileOpProgress(true,mode,0,total,items[0]?.name||'')
 
@@ -604,13 +607,14 @@ async function executeFileTransferOp(mode,items,destDir,fromClipboard){
   const dst=remoteJoinPath(destDir,item.name)
   const req=Object.assign({src:item.path,dst,auto_rename:mode==='copy'&&sameParent},extra||{})
   try{
-   await api(endpoint,{method:'POST',json:req})
+   await api(endpoint,{method:'POST',json:req,signal:fileOpAbort.signal})
    okCount++
    doneCount++
    renderFileOpProgress(true,mode,doneCount,total,item.name)
   }catch(err){
+   if(fileOpCancelled||err?.name==='AbortError')return
    const msg=String(err?.message||err||'')
-   if(!extra&&msg.includes('目标已存在')){
+   if(!extra&&(err?.code==='target_exists'||(!err?.code&&msg.startsWith('目标已存在')))){
     conflicts.push(item)
    }else{
     failCount++
@@ -633,42 +637,55 @@ async function executeFileTransferOp(mode,items,destDir,fromClipboard){
   await Promise.all(workers)
 
   if(!fileOpCancelled&&conflicts.length){
-   const overwrite=await appConfirm({
-    title:conflicts.length===1?'目标已存在同名项':`目标已存在 ${conflicts.length} 个同名项`,
-    message:conflicts.length===1
-     ?`目标目录中已存在「${conflicts[0].name}」。点击「覆盖」替换原项，点击「保留两者」自动重命名保存。`
-     :`目标目录中已存在「${conflicts[0].name}」等 ${conflicts.length} 个同名项。点击「全部覆盖」替换原项，点击「全部保留两者」自动重命名保存。`,
-    okText:conflicts.length===1?'覆盖':'全部覆盖',
-    cancelText:conflicts.length===1?'保留两者':'全部保留两者',
+   const single=conflicts.length===1
+   const choice=await appChoice({
+    title:single?'目标已存在同名项':`目标已存在 ${conflicts.length} 个同名项`,
+    message:single
+     ?`目标目录中已存在「${conflicts[0].name}」。请选择「覆盖」替换原项、「保留两者」自动重命名保存，或「跳过」。`
+     :`目标目录中已存在「${conflicts[0].name}」等 ${conflicts.length} 个同名项。请选择「全部覆盖」替换原项、「全部保留两者」自动重命名保存，或「全部跳过」。`,
+    okText:single?'覆盖':'全部覆盖',
+    altText:single?'保留两者':'全部保留两者',
+    cancelText:single?'跳过':'全部跳过',
     danger:true
    })
-   const extra={overwrite:!!overwrite,auto_rename:!overwrite}
-   let cIdx=0
-   const cWorkers=Array.from({length:Math.min(4,conflicts.length)},async()=>{
-    while(!fileOpCancelled&&cIdx<conflicts.length){
-     const item=conflicts[cIdx++]
-     await runOne(item,extra)
-    }
-   })
-   await Promise.all(cWorkers)
+   if(choice==='cancel'){
+    conflictSkipCount+=conflicts.length
+    doneCount+=conflicts.length
+    renderFileOpProgress(true,mode,doneCount,total,'')
+   }else{
+    const extra={overwrite:choice==='ok',auto_rename:choice==='alt'}
+    let cIdx=0
+    const cWorkers=Array.from({length:Math.min(4,conflicts.length)},async()=>{
+     while(!fileOpCancelled&&cIdx<conflicts.length){
+      const item=conflicts[cIdx++]
+      await runOne(item,extra)
+     }
+    })
+    await Promise.all(cWorkers)
+   }
   }
  }finally{
   const wasCancelled=fileOpCancelled
   fileOpBusy=false
+  fileOpAbort=null
   fileOpCancelled=false
   renderFileOpProgress(false)
-  if(fromClipboard&&mode==='cut'&&failCount===0&&!wasCancelled)fileClipboard=null
+  if(fromClipboard&&mode==='cut'&&failCount===0&&conflictSkipCount===0&&!wasCancelled)fileClipboard=null
   if(remoteSelectMode&&okCount>0)setSelectMode(false)
   syncFileClipBar()
-  if(okCount>0||failCount===0){
+  if(wasCancelled||okCount>0||failCount===0){
    await loadDir(currentDir)
   }
   if(wasCancelled){
-   toast(`已取消${verb}（已完成 ${okCount}/${total} 项）`)
+   toast(`已请求取消${verb}（已确认完成 ${okCount}/${total} 项，请核对正在处理的项目）`)
   }else if(failCount>0){
    toast(`${verb}完成 ${okCount} 项，失败 ${failCount} 项：${lastErr}`,true)
+  }else if(okCount>0&&conflictSkipCount>0){
+   toast(`已${verb} ${okCount} 项，跳过 ${conflictSkipCount} 个同名项`)
   }else if(okCount>0){
    toast(`已${verb} ${okCount} 项`)
+  }else if(conflictSkipCount>0){
+   toast(`已跳过 ${conflictSkipCount} 个同名冲突项`)
   }else if(skipCount>0){
    toast('文件已在目标目录中，无需移动')
   }

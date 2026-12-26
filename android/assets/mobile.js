@@ -379,7 +379,7 @@ function submitHostQuickTrust(){
  const name=(mobile('hqtName')?.value||'').trim()
  try{AndroidBridge.trustCurrentPeer(name)}catch{}
  closeHostQuickTrustModal()
- showAlert('ok','已提交信任请求','下次免验证码，仍需本机确认',2800)
+ showAlert('warn','正在保存信任设备','请以刷新后的名单为准',2400)
  setTimeout(()=>typeof poll==='function'&&poll(),350)
 }
 
@@ -458,7 +458,7 @@ async function submitHostWlModal(){
  }else{
   try{AndroidBridge.updateWhitelistPeer(JSON.stringify({key_id:hostWlModalCtx.keyId,name,permissions}))}catch{}
   closeHostWlModal()
-  showAlert('ok','已提交白名单修改','',2200)
+  showAlert('warn','正在保存白名单','请以刷新后的名单为准',2200)
  }
  setTimeout(()=>typeof poll==='function'&&poll(),350)
 }
@@ -482,7 +482,7 @@ async function removeHostWlPeer(idx){
  const label=p.name||p.key_id
  if(!await appConfirm('移除白名单设备？','移除「'+label+'」后将无法免密直连（若正在连接将立即断开）。'))return
  try{AndroidBridge.removeWhitelistPeer(p.key_id)}catch{}
- showAlert('ok','已提交移除请求',label,2200)
+ showAlert('warn','正在移除设备',label,2200)
  setTimeout(()=>typeof poll==='function'&&poll(),350)
 }
 function chooseFilter(el,dir){
@@ -971,7 +971,7 @@ async function rmAPI(path,opts={}){
  const callOnce=async(force)=>{
   const b=rmEnsureBridge(force)
   const headers=Object.assign({'X-AgentRelay-Token':b.token},opts.headers||{})
-  const init={method:opts.method||'GET',headers}
+  const init={method:opts.method||'GET',headers,signal:opts.signal}
   if(opts.json!==undefined){
    headers['Content-Type']='application/json'
    init.body=JSON.stringify(opts.json)
@@ -980,13 +980,14 @@ async function rmAPI(path,opts={}){
   }
   const resp=await fetch(b.http_url+path,init)
   const data=await resp.json().catch(()=>({}))
-  if(!resp.ok)throw Error(data.error||('HTTP '+resp.status))
+  if(!resp.ok)throw Object.assign(Error(data.error||('HTTP '+resp.status)),{code:data.error_code})
   return data
  }
  try{
   return await callOnce(false)
  }catch(e){
   const msg=String(e?.message||e||'')
+  if(opts.signal?.aborted || path==='/api/fs/copy' || path==='/api/fs/move')throw e
   if(e?.name==='TypeError'||/failed to fetch|networkerror|load failed/i.test(msg)){
    rmBridge=null
    return await callOnce(true)
@@ -2307,6 +2308,7 @@ const rmSelected=new Set()
 let rmActEntryIdx=-1
 let rmFileOpBusy=false
 let rmFileOpCancelled=false
+let rmFileOpAbort=null
 
 function rmParentDir(p){
  const s=String(p||'')
@@ -2408,6 +2410,7 @@ function rmCutSelected(){
 function rmCancelFileOp(){
  if(!rmFileOpBusy)return
  rmFileOpCancelled=true
+ rmFileOpAbort?.abort()
  const btn=mobile('rmBtnCancelOp')
  if(btn){btn.disabled=true;btn.textContent='取消中…'}
 }
@@ -2442,13 +2445,14 @@ async function rmPasteClipboard(){
  if(!destDir){showAlert('warn','当前目录无效','',2000);return}
  rmFileOpBusy=true
  rmFileOpCancelled=false
+ rmFileOpAbort=new AbortController()
  rmSyncFileBars()
  const mode=rmClip.mode
  const items=[...rmClip.items]
  const total=items.length
  const endpoint=mode==='cut'?'/api/fs/move':'/api/fs/copy'
  const verb=mode==='cut'?'移动':'复制'
- let doneCount=0,okCount=0,skipCount=0,failCount=0,lastErr=''
+ let doneCount=0,okCount=0,skipCount=0,conflictSkipCount=0,failCount=0,lastErr=''
  const conflicts=[]
  rmRenderFileOpProgress(true,mode,0,total,items[0]?.name||'')
 
@@ -2462,12 +2466,13 @@ async function rmPasteClipboard(){
   const dst=rmJoinPath(destDir,item.name)
   const payload=Object.assign({src:item.path,dst,auto_rename:mode==='copy'&&sameParent},extra||{})
   try{
-   await rmAPI(endpoint,{method:'POST',json:payload})
+   await rmAPI(endpoint,{method:'POST',json:payload,signal:rmFileOpAbort.signal})
    okCount++;doneCount++
    rmRenderFileOpProgress(true,mode,doneCount,total,item.name)
   }catch(err){
+   if(rmFileOpCancelled||err?.name==='AbortError')return
    const msg=String(err?.message||err||'')
-   if(!extra&&msg.includes('目标已存在')){
+   if(!extra&&(err?.code==='target_exists'||(!err?.code&&msg.startsWith('目标已存在')))){
     conflicts.push(item)
    }else{
     failCount++;lastErr=msg;doneCount++
@@ -2487,33 +2492,49 @@ async function rmPasteClipboard(){
   await Promise.all(workers)
 
   if(!rmFileOpCancelled&&conflicts.length){
-   const overwrite=await appConfirm(
-    conflicts.length===1?'目标已存在同名项':`目标已存在 ${conflicts.length} 个同名项`,
-    conflicts.length===1
-     ?`目标目录已存在「${conflicts[0].name}」。点击「确认」覆盖原项，点击「取消」自动重命名保留两者。`
-     :`目标目录已存在「${conflicts[0].name}」等 ${conflicts.length} 个同名项。点击「确认」全部覆盖，点击「取消」全部自动重命名保留两者。`
-   )
-   const extra={overwrite:!!overwrite,auto_rename:!overwrite}
-   let cIdx=0
-   const cWorkers=Array.from({length:Math.min(4,conflicts.length)},async()=>{
-    while(!rmFileOpCancelled&&cIdx<conflicts.length){
-     const item=conflicts[cIdx++]
-     await runOne(item,extra)
+   const single=conflicts.length===1
+   const choice=await appChoice(
+    single?'目标已存在同名项':`目标已存在 ${conflicts.length} 个同名项`,
+    single
+     ?`目标目录已存在「${conflicts[0].name}」。请选择「覆盖」替换原项、「保留两者」自动重命名保存，或「跳过」。`
+     :`目标目录已存在「${conflicts[0].name}」等 ${conflicts.length} 个同名项。请选择「全部覆盖」替换原项、「全部保留两者」自动重命名保存，或「全部跳过」。`,
+    {
+     okText:single?'覆盖':'全部覆盖',
+     altText:single?'保留两者':'全部保留两者',
+     cancelText:single?'跳过':'全部跳过',
+     danger:true
     }
-   })
-   await Promise.all(cWorkers)
+   )
+   if(choice==='cancel'){
+    conflictSkipCount+=conflicts.length
+    doneCount+=conflicts.length
+    rmRenderFileOpProgress(true,mode,doneCount,total,'')
+   }else{
+    const extra={overwrite:choice==='ok',auto_rename:choice==='alt'}
+    let cIdx=0
+    const cWorkers=Array.from({length:Math.min(4,conflicts.length)},async()=>{
+     while(!rmFileOpCancelled&&cIdx<conflicts.length){
+      const item=conflicts[cIdx++]
+      await runOne(item,extra)
+     }
+    })
+    await Promise.all(cWorkers)
+   }
   }
  }finally{
   const wasCancelled=rmFileOpCancelled
   rmFileOpBusy=false
+  rmFileOpAbort=null
   rmFileOpCancelled=false
   rmRenderFileOpProgress(false)
-  if(mode==='cut'&&failCount===0&&!wasCancelled)rmClip=null
+  if(mode==='cut'&&failCount===0&&conflictSkipCount===0&&!wasCancelled)rmClip=null
   rmSyncFileBars()
   if(rmCurDir)await rmLoadDir(rmCurDir)
-  if(wasCancelled)showAlert('warn',`已取消${verb}`,`已完成 ${okCount}/${total} 项`,2600)
+  if(wasCancelled)showAlert('warn',`已请求取消${verb}`,`已确认完成 ${okCount}/${total} 项，请核对正在处理的项目`,2600)
   else if(failCount>0)showAlert('err',`${verb}完成 ${okCount} 项，失败 ${failCount} 项`,lastErr,4000)
+  else if(okCount>0&&conflictSkipCount>0)showAlert('ok',`已${verb} ${okCount} 项`,`跳过 ${conflictSkipCount} 个同名项`,2600)
   else if(okCount>0)showAlert('ok',`已${verb} ${okCount} 项`,'',2400)
+  else if(conflictSkipCount>0)showAlert('warn',`已跳过 ${conflictSkipCount} 个同名冲突项`,'',2200)
   else if(skipCount>0)showAlert('warn','文件已在当前目录中，无需移动','',2200)
  }
 }

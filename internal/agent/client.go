@@ -41,17 +41,18 @@ type Config struct {
 	FilesOnly        bool
 	AllowDesktop     bool
 	NoInteractive    bool
-	LogFile          string                             // optional path for persistent audit log
-	ProxyMode        string                             // "" / "default" | "direct" | "custom"
-	ProxyURL         string                             // e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:1080
-	LocalAddr        string                             // optional local outbound bind IP or ip:port
-	TrustedPeers     []protocol.TrustedPeer             // initial host whitelist
-	SaveTrustedPeers func([]protocol.TrustedPeer) error // disk only, called under client lock
-	OnTrustedChanged func([]protocol.TrustedPeer)       // called whenever whitelist mutates
-	ProtectedPaths   []string                           // additional local config paths forbidden to remote file ops
-	OnBindOffer      func(BindOffer)                    // optional callback for stdin bind_offer command
-	OnCmdError       func(string)                       // optional callback for stdin JSON command errors
-	OnDesktopActive  func(active bool)                  // called on remote desktop active/inactive transitions
+	LogFile          string                                  // optional path for persistent audit log
+	ProxyMode        string                                  // "" / "default" | "direct" | "custom"
+	ProxyURL         string                                  // e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:1080
+	LocalAddr        string                                  // optional local outbound bind IP or ip:port
+	TrustedPeers     []protocol.TrustedPeer                  // initial host whitelist
+	SaveTrustedPeers func([]protocol.TrustedPeer) error      // serialized, without the client state lock
+	OnTrustResult    func(id uint64, ok bool, reason string) // Android storage acknowledgement
+	OnTrustedChanged func([]protocol.TrustedPeer)            // called whenever whitelist mutates
+	ProtectedPaths   []string                                // additional local config paths forbidden to remote file ops
+	OnBindOffer      func(BindOffer)                         // optional callback for stdin bind_offer command
+	OnCmdError       func(string)                            // optional callback for stdin JSON command errors
+	OnDesktopActive  func(active bool)                       // called on remote desktop active/inactive transitions
 }
 
 const maxAuditLogBytes = 5 << 20 // 5 MiB rotation cap
@@ -134,7 +135,7 @@ type Client struct {
 	pendingConfirm    *ConfirmRequest
 	logs              []LogEntry
 	onChange          func()
-	cancels           map[string]context.CancelFunc
+	cancels           map[string]*context.CancelFunc
 	approvedBind      string
 	confirmCh         chan bool
 	waitingYes        bool
@@ -146,6 +147,7 @@ type Client struct {
 	desktopReleaseSeq uint64
 
 	// Whitelist, bind tokens, per-session permissions, and one-time elevation
+	peerWriteMu      sync.Mutex // serialize whitelist edits, including persistence
 	trustedPeers     []protocol.TrustedPeer
 	bindSlots        map[string]*pendingBindSlot
 	seenNonces       map[string]time.Time
@@ -213,7 +215,7 @@ func New(cfg Config) (*Client, error) {
 		shell:      executil.DefaultShell(cfg.Shell),
 		deviceID:   protocol.NormalizeDeviceID(cfg.DeviceID),
 		accessCode: code,
-		cancels:    make(map[string]context.CancelFunc),
+		cancels:    make(map[string]*context.CancelFunc),
 		confirmCh:  make(chan bool, 1),
 		quitCh:     make(chan struct{}),
 		out:        os.Stdout,
@@ -373,7 +375,7 @@ func (c *Client) notify() {
 func (c *Client) Run(ctx context.Context) error {
 	defer c.fs.CleanupAll()
 	defer c.overlay.Close()
-	if !c.cfg.NoInteractive {
+	if !c.cfg.NoInteractive || c.cfg.OnTrustResult != nil {
 		go c.readStdinLoop()
 	}
 
@@ -580,17 +582,13 @@ func (c *Client) runOnce(ctx context.Context) error {
 	// Process screen captures and desktop releases in strict FIFO arrival order so
 	// pipelined dirty-tile captures never race for FrameIDs and desktop_release
 	// strictly follows all prior captures.
-	type orderedDesktopJob struct {
-		msg protocol.Envelope
-		seq uint64
-	}
-	desktopCh := make(chan orderedDesktopJob, 16)
+	desktopCh := make(chan func(), 16)
 	var desktopWG sync.WaitGroup
 	desktopWG.Add(1)
 	go func() {
 		defer desktopWG.Done()
 		for job := range desktopCh {
-			c.handleReq(ctx, conn, job.msg, job.seq)
+			job()
 		}
 	}()
 	defer func() {
@@ -671,15 +669,17 @@ func (c *Client) runOnce(ctx context.Context) error {
 			switch msg.Action {
 			case protocol.ActionScreenCapture:
 				seq := c.nextDesktopSeq()
-				desktopCh <- orderedDesktopJob{msg: msg, seq: seq}
+				desktopCh <- c.prepareReq(ctx, conn, msg, seq)
 			case protocol.ActionDesktopRelease:
 				seq := c.markDesktopReleased()
-				desktopCh <- orderedDesktopJob{msg: msg, seq: seq}
+				desktopCh <- c.prepareReq(ctx, conn, msg, seq)
 			case protocol.ActionMouseInput, protocol.ActionKeyboardInput, protocol.ActionDesktopBatch, protocol.ActionUITree:
 				seq := c.nextDesktopSeq()
-				go c.handleReq(ctx, conn, msg, seq)
+				run := c.prepareReq(ctx, conn, msg, seq)
+				go run()
 			default:
-				go c.handleReq(ctx, conn, msg, 0)
+				run := c.prepareReq(ctx, conn, msg, 0)
+				go run()
 			}
 
 		case protocol.TypeError:
@@ -739,18 +739,28 @@ func (c *Client) handlePairConfirm(conn *wsutil.Conn, p protocol.PairConfirmPayl
 	})
 }
 
-func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg protocol.Envelope, desktopSeq uint64) {
+// Register cancellation before dispatch. A cancel may be the very next frame.
+func (c *Client) prepareReq(parentCtx context.Context, conn *wsutil.Conn, msg protocol.Envelope, desktopSeq uint64) func() {
 	reqCtx, cancel := context.WithCancel(parentCtx)
 	c.mu.Lock()
-	c.cancels[msg.ID] = cancel
+	c.cancels[msg.ID] = &cancel
 	c.mu.Unlock()
-	defer func() {
-		cancel()
-		c.mu.Lock()
-		delete(c.cancels, msg.ID)
-		c.mu.Unlock()
-	}()
+	return func() {
+		defer func() {
+			cancel()
+			c.mu.Lock()
+			if c.cancels[msg.ID] == &cancel {
+				delete(c.cancels, msg.ID)
+			}
+			c.mu.Unlock()
+		}()
+		if reqCtx.Err() == nil {
+			c.handleReq(reqCtx, conn, msg, desktopSeq)
+		}
+	}
+}
 
+func (c *Client) handleReq(reqCtx context.Context, conn *wsutil.Conn, msg protocol.Envelope, desktopSeq uint64) {
 	var (
 		res any
 		err error
@@ -931,7 +941,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		var req protocol.CopyReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			var copyResp protocol.CopyResp
-			copyResp, err = fs.Copy(req)
+			copyResp, err = fs.CopyContext(reqCtx, req)
 			res = copyResp
 			if err == nil {
 				c.logf("COPY %s -> %s", copyResp.Src, copyResp.Dst)
@@ -948,7 +958,7 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		var req protocol.MoveReq
 		if err = json.Unmarshal(msg.Payload, &req); err == nil {
 			var moveResp protocol.MoveResp
-			moveResp, err = fs.Move(req)
+			moveResp, err = fs.MoveContext(reqCtx, req)
 			res = moveResp
 			if err == nil {
 				c.logf("MOVE %s -> %s", moveResp.Src, moveResp.Dst)
@@ -1420,6 +1430,10 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 	}
 	if err != nil {
 		env.Error = err.Error()
+		if msg.Action == protocol.ActionCopyPath || msg.Action == protocol.ActionMovePath {
+			// Older relays preserve the payload but may discard new envelope fields.
+			env.Payload, _ = protocol.MarshalPayload(protocol.FileErrorResponse(err))
+		}
 	} else {
 		p, merr := protocol.MarshalPayload(res)
 		if merr != nil {
@@ -1437,7 +1451,7 @@ func (c *Client) cancelReq(id string) {
 	fn, ok := c.cancels[id]
 	c.mu.Unlock()
 	if ok {
-		fn()
+		(*fn)()
 	}
 }
 
@@ -1445,9 +1459,9 @@ func (c *Client) cancelAll() {
 	c.mu.Lock()
 	fns := make([]context.CancelFunc, 0, len(c.cancels))
 	for _, fn := range c.cancels {
-		fns = append(fns, fn)
+		fns = append(fns, *fn)
 	}
-	c.cancels = make(map[string]context.CancelFunc)
+	c.cancels = make(map[string]*context.CancelFunc)
 	c.mu.Unlock()
 	for _, fn := range fns {
 		fn()
@@ -1455,41 +1469,101 @@ func (c *Client) cancelAll() {
 }
 
 func (c *Client) readStdinLoop() {
-	scanner := bufio.NewScanner(os.Stdin)
+	c.readCommands(os.Stdin)
+}
+
+func (c *Client) readCommands(input io.Reader) {
+	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
+	if c.cfg.OnTrustResult == nil {
+		for scanner.Scan() {
+			if !c.processCommand(strings.TrimSpace(scanner.Text())) {
+				return
+			}
+		}
+		return
+	}
+	// The command worker may be waiting for Java to persist the whitelist.
+	// Acknowledgements must never queue behind the command that requested them.
+	lines := make(chan string, 64)
+	defer close(lines)
+	go func() {
+		for line := range lines {
+			select {
+			case <-c.quitCh:
+				return
+			default:
+			}
+			if !c.processCommand(line) {
+				return
+			}
+		}
+	}()
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "{") {
-			c.handleStdinJSON(line)
+		var msg struct {
+			Cmd   string `json:"cmd"`
+			ID    uint64 `json:"id"`
+			OK    bool   `json:"ok"`
+			Error string `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &msg) == nil && msg.Cmd == "trusted_peers_result" {
+			c.cfg.OnTrustResult(msg.ID, msg.OK, msg.Error)
 			continue
 		}
-		if args := strings.Fields(line); len(args) == 2 && (args[0] == "pause" || args[0] == "resume") {
-			c.pauseProgress(args[1], args[0] == "pause")
+		if c.cfg.NoInteractive {
 			continue
 		}
-		line = strings.ToLower(line)
-		c.mu.Lock()
-		waiting := c.waitingYes
-		c.mu.Unlock()
-		if waiting {
-			allow := line == "y" || line == "yes"
-			c.RespondConfirm(allow)
-			continue
+		if line == "q" || line == "quit" || line == "exit" {
+			c.Stop()
+			return
 		}
-		switch line {
-		case "r":
-			if c.cfg.StaticCode != "" {
-				c.logf("当前使用固定验证码，不支持随机刷新")
-			} else {
-				c.RefreshCode()
+		select {
+		case lines <- line:
+		case <-c.quitCh:
+			return
+		default:
+			if c.cfg.OnCmdError != nil {
+				c.cfg.OnCmdError("命令积压，已停止服务，请核对白名单")
 			}
-		case "d":
-			c.Kick()
-		case "q", "quit", "exit":
 			c.Stop()
 			return
 		}
 	}
+}
+
+func (c *Client) processCommand(line string) bool {
+	if strings.HasPrefix(line, "{") {
+		c.handleStdinJSON(line)
+		return true
+	}
+	if args := strings.Fields(line); len(args) == 2 && (args[0] == "pause" || args[0] == "resume") {
+		c.pauseProgress(args[1], args[0] == "pause")
+		return true
+	}
+	line = strings.ToLower(line)
+	c.mu.Lock()
+	waiting := c.waitingYes
+	c.mu.Unlock()
+	if waiting {
+		allow := line == "y" || line == "yes"
+		c.RespondConfirm(allow)
+		return true
+	}
+	switch line {
+	case "r":
+		if c.cfg.StaticCode != "" {
+			c.logf("当前使用固定验证码，不支持随机刷新")
+		} else {
+			c.RefreshCode()
+		}
+	case "d":
+		c.Kick()
+	case "q", "quit", "exit":
+		c.Stop()
+		return false
+	}
+	return true
 }
 
 func (c *Client) handleStdinJSON(raw string) {
