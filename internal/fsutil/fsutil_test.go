@@ -121,3 +121,113 @@ func TestProtectedConfigPathsBlocked(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyAndMove(t *testing.T) {
+	root := t.TempDir()
+	mgr, err := New(root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.WriteFile(protocol.WriteFileReq{
+		Path:         "a/hello.txt",
+		Content:      "hello world",
+		MkdirParents: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.WriteFile(protocol.WriteFileReq{
+		Path:         "a/sub/nested.txt",
+		Content:      "nested",
+		MkdirParents: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Copy file to another folder.
+	cpResp, err := mgr.Copy(protocol.CopyReq{Src: "a/hello.txt", Dst: "b/hello.txt"})
+	if err != nil {
+		t.Fatalf("copy file failed: %v", err)
+	}
+	if cpResp.IsDir || cpResp.Bytes != int64(len("hello world")) {
+		t.Fatalf("unexpected copy resp: %+v", cpResp)
+	}
+	// Duplicate without overwrite/auto_rename must fail.
+	if _, err := mgr.Copy(protocol.CopyReq{Src: "a/hello.txt", Dst: "b/hello.txt"}); err == nil {
+		t.Fatal("expected copy conflict error")
+	}
+	// Copy into same path with AutoRename must create sibling copy.
+	cpSame, err := mgr.Copy(protocol.CopyReq{Src: "a/hello.txt", Dst: "a/hello.txt", AutoRename: true})
+	if err != nil {
+		t.Fatalf("copy auto-rename failed: %v", err)
+	}
+	if filepath.Base(cpSame.Dst) != "hello - 副本.txt" {
+		t.Fatalf("expected 'hello - 副本.txt', got %q", filepath.Base(cpSame.Dst))
+	}
+
+	// Copy directory recursively.
+	cpDir, err := mgr.Copy(protocol.CopyReq{Src: "a", Dst: "a_copy"})
+	if err != nil {
+		t.Fatalf("copy dir failed: %v", err)
+	}
+	if !cpDir.IsDir || cpDir.Entries < 4 {
+		t.Fatalf("unexpected copy dir resp: %+v", cpDir)
+	}
+	if _, err := os.Stat(filepath.Join(root, "a_copy", "sub", "nested.txt")); err != nil {
+		t.Fatalf("copied nested file missing: %v", err)
+	}
+
+	// Copying a folder into its own descendant must be rejected.
+	if _, err := mgr.Copy(protocol.CopyReq{Src: "a", Dst: "a/sub/self", AutoRename: true}); err == nil {
+		t.Fatal("expected copying dir into itself to fail")
+	}
+
+	// Move / rename file.
+	mvResp, err := mgr.Move(protocol.MoveReq{Src: "b/hello.txt", Dst: "b/renamed.txt"})
+	if err != nil {
+		t.Fatalf("rename failed: %v", err)
+	}
+	if filepath.Base(mvResp.Dst) != "renamed.txt" {
+		t.Fatalf("unexpected move dst: %s", mvResp.Dst)
+	}
+	if _, err := os.Stat(filepath.Join(root, "b", "hello.txt")); !os.IsNotExist(err) {
+		t.Fatal("source file should be removed after move")
+	}
+
+	// Moving directory into itself must be rejected.
+	if _, err := mgr.Move(protocol.MoveReq{Src: "a", Dst: "a/sub/inside"}); err == nil {
+		t.Fatal("expected moving dir into itself to fail")
+	}
+
+	// Moving a child onto its own ancestor directory (even with Overwrite) must be rejected.
+	if _, err := mgr.Move(protocol.MoveReq{Src: "a/sub", Dst: "a", Overwrite: true}); err == nil {
+		t.Fatal("expected moving child onto ancestor dir to fail")
+	}
+	if _, err := os.Stat(filepath.Join(root, "a", "sub", "nested.txt")); err != nil {
+		t.Fatalf("ancestor overwrite rejection must preserve files: %v", err)
+	}
+
+	// Move with overwrite.
+	if _, err := mgr.WriteFile(protocol.WriteFileReq{Path: "b/target.txt", Content: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Move(protocol.MoveReq{Src: "b/renamed.txt", Dst: "b/target.txt", Overwrite: true}); err != nil {
+		t.Fatalf("move overwrite failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "b", "target.txt"))
+	if err != nil || string(got) != "hello world" {
+		t.Fatalf("expected overwritten content 'hello world', got %q (%v)", string(got), err)
+	}
+
+	// Read-only manager rejects both copy and move.
+	ro, err := New(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ro.Copy(protocol.CopyReq{Src: "a_copy", Dst: "ro_copy"}); err == nil {
+		t.Fatal("expected read-only copy to fail")
+	}
+	if _, err := ro.Move(protocol.MoveReq{Src: "a_copy", Dst: "ro_move"}); err == nil {
+		t.Fatal("expected read-only move to fail")
+	}
+}

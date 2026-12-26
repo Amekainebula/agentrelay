@@ -19,6 +19,8 @@ const paths={
  mcp:'M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2ZM9 9h6v6H9ZM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
  settings:'M9 3l1-2h4l1 3 3 1 3 1 1 4-2 2 2 3-2 4-3-1-2 2-1 3h-4l-1-3-3-2-3 1-1-4 2-3-2-3 2-4 3 1ZM16 12a4 4 0 1 0-8 0 4 4 0 0 0 8 0',
  copy:'M9 8h11q1 0 1 1v12H9q-1 0-1-1V9q0-1 1-1ZM4 16H3V3h13v1',
+ cut:'M6 4a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Zm0 11a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Zm2.2-6.8L20 19M8.2 15.8L20 5',
+ move:'M2 6q0-2 2-2h6l3 3h7q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Zm7 7h6m-2.5-2.5L15 13l-2.5 2.5',
  eye:'M2 12Q12-3 22 12 12 27 2 12ZM15 12a3 3 0 1 0-6 0 3 3 0 0 0 6 0',
  refresh:'M20 5v6h-6m6-1a8.5 8.5 0 1 0 0 5',
  paste:'M8 5H5v17h14V5h-3M8 3h8v4H8Z',
@@ -315,6 +317,11 @@ async function pauseTransfer(id,paused){
 
 let localStack=[],localEntries=[],localChoice=null,remoteChoice=null,remoteSelectMode=false
 const selectedRemoteSet=new Set()
+let remoteAnchorEntry=null
+let suppressNextRowClick=false
+let fileClipboard=null // { mode: 'copy'|'cut', items: [{path,name,is_dir}], targetId: string }
+let fileOpBusy=false
+let fileOpCancelled=false
 const visibleFile=e=>e.name.toLowerCase().includes(ui('fileSearch').value.trim().toLowerCase())
 function fileIcon(e){
  const type=e.is_dir?'folder':/\.pdf$/i.test(e.name)?'pdf':/\.(zip|rar|7z|gz|tar)$/i.test(e.name)?'archive':
@@ -404,21 +411,32 @@ function setSelectMode(on){
  if(pane)pane.classList.toggle('select-mode',remoteSelectMode)
  const cancel=ui('cancelSelect')
  if(cancel)cancel.classList.toggle('hidden',!remoteSelectMode)
+ const selBtn=ui('btnSelectFiles')
+ if(selBtn)selBtn.classList.toggle('in-select-mode',remoteSelectMode)
  if(!remoteSelectMode){
   selectedRemoteSet.clear()
   remoteChoice=null
+  remoteAnchorEntry=null
  }
  syncRemoteSelectionUI()
+}
+function toggleSelectMode(){
+ if(!state.controller?.connected)return toast('请先连接目标机',true)
+ setSelectMode(!remoteSelectMode)
 }
 function clearRemoteSelection(){
  remoteSelectMode=false
  selectedRemoteSet.clear()
  remoteChoice=null
+ remoteAnchorEntry=null
  const pane=ui('remotePane')
  if(pane)pane.classList.remove('select-mode')
  const cancel=ui('cancelSelect')
  if(cancel)cancel.classList.add('hidden')
+ const selBtn=ui('btnSelectFiles')
+ if(selBtn)selBtn.classList.remove('in-select-mode')
  syncDownloadButton()
+ syncFileClipBar()
 }
 function getSelectedRemotes(){
  if(!hasLoadedFiles)return []
@@ -443,6 +461,240 @@ function syncDownloadButton(){
  const label=btn.querySelector('span')
  if(label)label.textContent=!remoteSelectMode?'下载':count>0?`下载 (${count})`:'下载所选'
  btn.title=!connected?'请先连接目标机':!remoteSelectMode?'点击后勾选要下载的文件或文件夹':count?`下载已勾选的 ${count} 项`:'请先勾选要下载的文件或文件夹'
+ const selBtn=ui('btnSelectFiles')
+ if(selBtn){
+  selBtn.disabled=!connected
+  selBtn.classList.toggle('in-select-mode',connected&&remoteSelectMode)
+ }
+ syncFileClipBar()
+}
+function remoteJoinPath(dir,name){
+ const d=String(dir||'')
+ if(!d)return name
+ const sep=(!d.startsWith('/')&&d.includes('\\'))?'\\':'/'
+ return d.replace(/[\\/]+$/,'')+sep+name
+}
+function remotePathEqual(a,b){
+ const na=String(a||'').replace(/\\/g,'/').replace(/\/+$/,'')
+ const nb=String(b||'').replace(/\\/g,'/').replace(/\/+$/,'')
+ return targetIsWindows()?na.toLowerCase()===nb.toLowerCase():na===nb
+}
+function remoteParentPath(p){
+ const parts=pathParts(String(p||''))
+ return parts.length>1?parts[parts.length-2].path:''
+}
+function cutPathSet(){
+ const s=new Set()
+ if(fileClipboard&&fileClipboard.mode==='cut'){
+  for(const it of fileClipboard.items)s.add(normDirPath(it.path))
+ }
+ return s
+}
+function syncFileClipBar(){
+ const bar=ui('fileClipBar')
+ if(!bar)return
+ const connected=!!state.controller?.connected
+ const curTargetId=(state.controller?.target?.device_id)||''
+ if(fileClipboard&&(!connected||(fileClipboard.targetId&&curTargetId&&fileClipboard.targetId!==curTargetId))){
+  fileClipboard=null
+ }
+ const hasClip=!!(fileClipboard&&fileClipboard.items.length>0&&connected)
+ if(hasClip){
+  const verb=fileClipboard.mode==='cut'?'已剪切':'已复制'
+  const first=fileClipboard.items[0]?.name||''
+  const desc=fileClipboard.items.length===1?`${verb}「${first}」`:`${verb} ${fileClipboard.items.length} 项`
+  const sum=ui('fileClipSummary')
+  sum.textContent=desc
+  sum.title=fileClipboard.items.map(it=>it.path).join('\n')
+  const pasteBtn=ui('btnPasteHere')
+  if(pasteBtn){
+   pasteBtn.disabled=remoteReadOnly||fileOpBusy||!hasLoadedFiles
+   pasteBtn.classList.toggle('cut-mode',fileClipboard.mode==='cut')
+  }
+ }
+ bar.classList.toggle('hidden',!hasClip)
+}
+function setFileClipboard(mode,items){
+ if(!state.controller?.connected)return toast('请先连接目标机',true)
+ if(mode==='cut'&&remoteReadOnly)return toast('当前连接为只读模式，无法剪切',true)
+ const list=(items||[]).filter(Boolean).map(e=>({path:e.path,name:e.name,is_dir:!!e.is_dir}))
+ if(!list.length)return toast('请先选择要操作的文件或文件夹',true)
+ fileClipboard={mode,items:list,targetId:(state.controller.target?.device_id)||''}
+ if(remoteSelectMode)setSelectMode(false)
+ else syncFileClipBar()
+ renderFileRows()
+ const verb=mode==='cut'?'已剪切':'已复制'
+ const label=list.length===1?`「${list[0].name}」`:`${list.length} 项`
+ toast(`${verb} ${label}，切换到目标目录后点击「粘贴到此目录」或按 Ctrl+V`)
+}
+function clearFileClipboard(){
+ if(!fileClipboard){syncFileClipBar();return}
+ fileClipboard=null
+ syncFileClipBar()
+ if(hasLoadedFiles)renderFileRows()
+}
+function activeFileTargets(){
+ const picked=getSelectedRemotes()
+ if(picked.length)return picked
+ return remoteChoice?[remoteChoice]:[]
+}
+function promptMoveOrCopyTo(mode,items){
+ if(remoteReadOnly||!state.controller?.connected)return toast('当前连接不可写',true)
+ const list=(items||[]).filter(Boolean).map(e=>({path:e.path,name:e.name,is_dir:!!e.is_dir}))
+ if(!list.length)return toast('请先选择文件或文件夹',true)
+ const verb=mode==='cut'?'移动':'复制'
+ const title=list.length===1?`${verb}「${list[0].name}」到…`:`${verb} ${list.length} 项到…`
+ openRemoteDirPicker({
+  title,
+  okText:`${verb}至此目录`,
+  startDir:currentDir||'',
+  onConfirm:destDir=>executeFileTransferOp(mode,list,destDir,false)
+ })
+}
+async function pasteFileClipboard(destDirOverride){
+ if(!fileClipboard||!fileClipboard.items.length)return
+ const dest=destDirOverride!==undefined?destDirOverride:currentDir
+ await executeFileTransferOp(fileClipboard.mode,fileClipboard.items,dest,true)
+}
+function cancelFileTransferOp(){
+ if(!fileOpBusy)return
+ fileOpCancelled=true
+ const btn=ui('btnCancelFileOp')
+ if(btn){btn.disabled=true;btn.textContent='取消中…'}
+}
+function renderFileOpProgress(show,mode,done,total,currentName){
+ const box=ui('fileOpProgress')
+ if(!box)return
+ box.classList.toggle('hidden',!show)
+ if(!show)return
+ const verb=mode==='cut'?'正在移动':'正在复制'
+ const pct=total>0?Math.min(100,Math.round(done*100/total)):0
+ const ico=ui('fileOpIcon')
+ if(ico)ico.innerHTML=glyph(mode==='cut'?'move':'copy')
+ ui('fileOpLabel').textContent=`${verb} (${done}/${total})${currentName?' · '+currentName:''}`
+ const bar=ui('fileOpBar')
+ bar.max=Math.max(total,1)
+ bar.value=done
+ ui('fileOpPct').textContent=pct+'%'
+ const btn=ui('btnCancelFileOp')
+ if(btn&&!fileOpCancelled){btn.disabled=false;btn.textContent='取消'}
+}
+async function executeFileTransferOp(mode,items,destDir,fromClipboard){
+ if(remoteReadOnly||!state.controller?.connected)return toast('当前连接不可写',true)
+ if(!destDir)return toast('请先打开目标目录',true)
+ if(fileOpBusy)return toast('正在执行文件操作，请稍候',true)
+ fileOpBusy=true
+ fileOpCancelled=false
+ syncFileClipBar()
+ const endpoint=mode==='cut'?'/api/ctrl/move':'/api/ctrl/copy'
+ const verb=mode==='cut'?'移动':'复制'
+ const total=items.length
+ let doneCount=0,okCount=0,skipCount=0,failCount=0,lastErr=''
+ const conflicts=[]
+ renderFileOpProgress(true,mode,0,total,items[0]?.name||'')
+
+ const runOne=async(item,extra)=>{
+  const sameParent=remotePathEqual(remoteParentPath(item.path),destDir)
+  if(mode==='cut'&&sameParent){
+   skipCount++
+   doneCount++
+   renderFileOpProgress(true,mode,doneCount,total,item.name)
+   return
+  }
+  const dst=remoteJoinPath(destDir,item.name)
+  const req=Object.assign({src:item.path,dst,auto_rename:mode==='copy'&&sameParent},extra||{})
+  try{
+   await api(endpoint,{method:'POST',json:req})
+   okCount++
+   doneCount++
+   renderFileOpProgress(true,mode,doneCount,total,item.name)
+  }catch(err){
+   const msg=String(err?.message||err||'')
+   if(!extra&&msg.includes('目标已存在')){
+    conflicts.push(item)
+   }else{
+    failCount++
+    lastErr=msg
+    doneCount++
+    renderFileOpProgress(true,mode,doneCount,total,item.name)
+   }
+  }
+ }
+
+ try{
+  const concurrency=Math.min(4,total)
+  let cursor=0
+  const workers=Array.from({length:concurrency},async()=>{
+   while(!fileOpCancelled&&cursor<total){
+    const item=items[cursor++]
+    await runOne(item,null)
+   }
+  })
+  await Promise.all(workers)
+
+  if(!fileOpCancelled&&conflicts.length){
+   const overwrite=await appConfirm({
+    title:conflicts.length===1?'目标已存在同名项':`目标已存在 ${conflicts.length} 个同名项`,
+    message:conflicts.length===1
+     ?`目标目录中已存在「${conflicts[0].name}」。点击「覆盖」替换原项，点击「保留两者」自动重命名保存。`
+     :`目标目录中已存在「${conflicts[0].name}」等 ${conflicts.length} 个同名项。点击「全部覆盖」替换原项，点击「全部保留两者」自动重命名保存。`,
+    okText:conflicts.length===1?'覆盖':'全部覆盖',
+    cancelText:conflicts.length===1?'保留两者':'全部保留两者',
+    danger:true
+   })
+   const extra={overwrite:!!overwrite,auto_rename:!overwrite}
+   let cIdx=0
+   const cWorkers=Array.from({length:Math.min(4,conflicts.length)},async()=>{
+    while(!fileOpCancelled&&cIdx<conflicts.length){
+     const item=conflicts[cIdx++]
+     await runOne(item,extra)
+    }
+   })
+   await Promise.all(cWorkers)
+  }
+ }finally{
+  const wasCancelled=fileOpCancelled
+  fileOpBusy=false
+  fileOpCancelled=false
+  renderFileOpProgress(false)
+  if(fromClipboard&&mode==='cut'&&failCount===0&&!wasCancelled)fileClipboard=null
+  if(remoteSelectMode&&okCount>0)setSelectMode(false)
+  syncFileClipBar()
+  if(okCount>0||failCount===0){
+   await loadDir(currentDir)
+  }
+  if(wasCancelled){
+   toast(`已取消${verb}（已完成 ${okCount}/${total} 项）`)
+  }else if(failCount>0){
+   toast(`${verb}完成 ${okCount} 项，失败 ${failCount} 项：${lastErr}`,true)
+  }else if(okCount>0){
+   toast(`已${verb} ${okCount} 项`)
+  }else if(skipCount>0){
+   toast('文件已在目标目录中，无需移动')
+  }
+ }
+}
+async function promptRenameEntry(entry){
+ if(!entry)return
+ if(remoteReadOnly||!state.controller?.connected)return toast('当前连接不可写',true)
+ const next=await appPrompt({
+  title:entry.is_dir?'重命名文件夹':'重命名文件',
+  message:`输入「${entry.name}」的新名称：`,
+  defaultValue:entry.name,
+  placeholder:'输入新名称',
+  okText:'重命名'
+ })
+ if(!next)return
+ const clean=next.trim()
+ if(!clean||clean===entry.name)return
+ if(/[\\/]/.test(clean))return toast('名称不能包含路径分隔符 / 或 \\',true)
+ const parent=remoteParentPath(entry.path)||currentDir
+ const dst=remoteJoinPath(parent,clean)
+ try{
+  await api('/api/ctrl/move',{method:'POST',json:{src:entry.path,dst}})
+  toast('重命名成功')
+  loadDir(currentDir)
+ }catch(e){toast(e.message,true)}
 }
 let fileRequest = 0
 let fileLoading = false
@@ -481,10 +733,46 @@ function pathKey(event){
 }
 document.addEventListener('keydown', event => {
   if (activeSubTab !== 'files' || document.querySelector('.modal-bg:not(.hidden)')) return
-  if(event.key==='Escape') { hideFileCtxMenu(); if (remoteSelectMode) setSelectMode(false) }
-  if (event.ctrlKey && event.key.toLowerCase()==='l' && state.controller?.connected){
+  const tag = (event.target && event.target.tagName || '').toLowerCase()
+  const inInput = tag === 'input' || tag === 'textarea' || tag === 'select' || event.target?.isContentEditable
+  if(event.key==='Escape') {
+    hideFileCtxMenu()
+    if (remoteSelectMode) setSelectMode(false)
+    else if (fileClipboard) clearFileClipboard()
+    return
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='l' && state.controller?.connected){
     event.preventDefault()
     editPath(true)
+    return
+  }
+  if (inInput || !state.controller?.connected || !hasLoadedFiles) return
+  const k = event.key.toLowerCase()
+  if ((event.ctrlKey || event.metaKey) && k === 'a') {
+    const rows = ui('fileRows').querySelectorAll('[data-entry]')
+    if (rows.length) {
+      event.preventDefault()
+      if (!remoteSelectMode) {
+        remoteSelectMode = true
+        ui('remotePane')?.classList.add('select-mode')
+        ui('cancelSelect')?.classList.remove('hidden')
+        ui('btnSelectFiles')?.classList.add('in-select-mode')
+      }
+      toggleSelectAllRemote(true)
+    }
+    return
+  }
+  if ((event.ctrlKey || event.metaKey) && k === 'c') {
+    const targets = activeFileTargets()
+    if (targets.length) { event.preventDefault(); setFileClipboard('copy', targets) }
+  } else if ((event.ctrlKey || event.metaKey) && k === 'x') {
+    const targets = activeFileTargets()
+    if (targets.length) { event.preventDefault(); setFileClipboard('cut', targets) }
+  } else if ((event.ctrlKey || event.metaKey) && k === 'v') {
+    if (fileClipboard && fileClipboard.items.length) { event.preventDefault(); pasteFileClipboard(currentDir) }
+  } else if (event.key === 'F2') {
+    const targets = activeFileTargets()
+    if (targets.length === 1) { event.preventDefault(); promptRenameEntry(targets[0]) }
   }
 })
 
@@ -643,6 +931,7 @@ function toggleRemoteCheck(i, checked){
   if (checked) {
     selectedRemoteSet.add(entry)
     remoteChoice = entry
+    remoteAnchorEntry = entry
   } else {
     selectedRemoteSet.delete(entry)
     const picked = getSelectedRemotes()
@@ -650,15 +939,51 @@ function toggleRemoteCheck(i, checked){
   }
   syncRemoteSelectionUI()
 }
+function enterSelectModeKeep(){
+  if (!state.controller?.connected) return
+  remoteSelectMode = true
+  ui('remotePane')?.classList.add('select-mode')
+  ui('cancelSelect')?.classList.remove('hidden')
+  ui('btnSelectFiles')?.classList.add('in-select-mode')
+}
 function selectRemote(i, event){
+  if (suppressNextRowClick) return
   const entry = lastDirEntries[i]
   if (!entry) return
+  const shift = !!(event && event.shiftKey)
+  const ctrl = !!(event && (event.ctrlKey || event.metaKey))
+  if (shift && remoteAnchorEntry) {
+    const rows = [...ui('fileRows').querySelectorAll('[data-entry]')]
+    const aIdx = rows.findIndex(r => lastDirEntries[r.dataset.entry] === remoteAnchorEntry)
+    const bIdx = rows.findIndex(r => Number(r.dataset.entry) === i)
+    if (aIdx >= 0 && bIdx >= 0) {
+      enterSelectModeKeep()
+      if (!ctrl) selectedRemoteSet.clear()
+      const lo = Math.min(aIdx, bIdx), hi = Math.max(aIdx, bIdx)
+      for (let k = lo; k <= hi; k++) {
+        const ent = lastDirEntries[rows[k].dataset.entry]
+        if (ent) selectedRemoteSet.add(ent)
+      }
+      remoteChoice = entry
+      syncRemoteSelectionUI()
+      return
+    }
+  }
+  if (ctrl) {
+    if (!remoteSelectMode) {
+      enterSelectModeKeep()
+      if (remoteChoice && remoteChoice !== entry) selectedRemoteSet.add(remoteChoice)
+    }
+    toggleRemoteCheck(i, !selectedRemoteSet.has(entry))
+    return
+  }
   if (remoteSelectMode) {
     toggleRemoteCheck(i, !selectedRemoteSet.has(entry))
     return
   }
   if (entry.is_dir) return loadDir(entry.path)
   remoteChoice = entry
+  remoteAnchorEntry = entry
   for (const row of ui('fileRows').querySelectorAll('[data-entry]')){
     row.classList.toggle('picked', lastDirEntries[row.dataset.entry] === remoteChoice)
   }
@@ -778,12 +1103,14 @@ function renderFileRows(){
     }
     tbody.innerHTML = `<tr><td colspan="5" class="vacant"><div>${esc(message)}</div>${action}</td></tr>`
   } else {
+    const cuts = cutPathSet()
     tbody.innerHTML = entries.map(({e,i})=>{
       const dl = e.is_dir
         ? `<button class="plain download-entry" title="下载文件夹" onclick="promptDownloadFolder(lastDirEntries[${i}].path)">${glyph('download')}</button>`
         : `<button class="plain download-entry" title="下载到本机" onclick="downloadFile(lastDirEntries[${i}].path, Number(lastDirEntries[${i}].size||0))">${glyph('download')}</button>`
       const edit = e.is_dir ? '' : `<button class="plain edit-entry" title="查看或编辑" onclick="editFile(lastDirEntries[${i}].path)">${glyph('pencil')}</button>`
-      return `<tr data-entry="${i}" class="${selectedRemoteSet.has(e)?'picked':''}" oncontextmenu="openFileCtxMenu(event,${i})">
+      const cls = [selectedRemoteSet.has(e)?'picked':'', cuts.has(normDirPath(e.path))?'cut-item':''].filter(Boolean).join(' ')
+      return `<tr data-entry="${i}" class="${cls}" oncontextmenu="openFileCtxMenu(event,${i})">
         ${fileCell(e,i,true)}
         <td class="file-actions">${dl}${edit}<button class="plain more-entry" title="更多操作" onclick="openFileCtxMenu(event,${i})">${glyph('more')}</button></td>
       </tr>`
@@ -791,6 +1118,129 @@ function renderFileRows(){
   }
   syncRemoteSelectionUI()
 }
+ui('remoteScroll')?.addEventListener('contextmenu', event => {
+  if (!event.target.closest('[data-entry]') && typeof openBlankFileCtxMenu === 'function') {
+    openBlankFileCtxMenu(event)
+  }
+})
+;(function initFileMarqueeSelection(){
+  const scrollEl = ui('remoteScroll')
+  const boxEl = ui('remoteMarquee')
+  if (!scrollEl || !boxEl) return
+  let stateM = null
+  let autoRaf = 0
+
+  function updateMarquee(clientX, clientY) {
+    if (!stateM) return
+    const rect = scrollEl.getBoundingClientRect()
+    const curX = Math.max(0, Math.min(scrollEl.scrollWidth, clientX - rect.left + scrollEl.scrollLeft))
+    const curY = Math.max(0, Math.min(scrollEl.scrollHeight, clientY - rect.top + scrollEl.scrollTop))
+    const left = Math.min(stateM.startX, curX)
+    const top = Math.min(stateM.startY, curY)
+    const width = Math.abs(curX - stateM.startX)
+    const height = Math.abs(curY - stateM.startY)
+    boxEl.style.left = left + 'px'
+    boxEl.style.top = top + 'px'
+    boxEl.style.width = width + 'px'
+    boxEl.style.height = height + 'px'
+
+    const right = left + width
+    const bottom = top + height
+    selectedRemoteSet.clear()
+    for (const item of stateM.base) selectedRemoteSet.add(item)
+    let lastHit = null
+    for (const row of ui('fileRows').querySelectorAll('[data-entry]')) {
+      const r = row.getBoundingClientRect()
+      const rTop = r.top - rect.top + scrollEl.scrollTop
+      const rBottom = r.bottom - rect.top + scrollEl.scrollTop
+      const rLeft = r.left - rect.left + scrollEl.scrollLeft
+      const rRight = r.right - rect.left + scrollEl.scrollLeft
+      if (rBottom >= top && rTop <= bottom && rRight >= left && rLeft <= right) {
+        const entry = lastDirEntries[row.dataset.entry]
+        if (entry) {
+          selectedRemoteSet.add(entry)
+          lastHit = entry
+        }
+      }
+    }
+    if (lastHit) {
+      remoteChoice = lastHit
+      remoteAnchorEntry = lastHit
+    }
+    syncRemoteSelectionUI()
+  }
+
+  function tickAutoScroll() {
+    if (!stateM || !stateM.active) { autoRaf = 0; return }
+    const rect = scrollEl.getBoundingClientRect()
+    const topEdge = rect.top + 48
+    const botEdge = rect.bottom - 24
+    let dy = 0
+    if (stateM.lastY < topEdge) dy = -Math.min(18, Math.ceil((topEdge - stateM.lastY) / 3))
+    else if (stateM.lastY > botEdge) dy = Math.min(18, Math.ceil((stateM.lastY - botEdge) / 3))
+    if (dy !== 0) {
+      const prev = scrollEl.scrollTop
+      scrollEl.scrollTop += dy
+      if (scrollEl.scrollTop !== prev) updateMarquee(stateM.lastX, stateM.lastY)
+    }
+    autoRaf = requestAnimationFrame(tickAutoScroll)
+  }
+
+  function finishMarquee() {
+    if (autoRaf) { cancelAnimationFrame(autoRaf); autoRaf = 0 }
+    if (!stateM) return
+    const wasActive = stateM.active
+    stateM = null
+    boxEl.classList.add('hidden')
+    scrollEl.classList.remove('marquee-dragging')
+    if (wasActive) {
+      suppressNextRowClick = true
+      setTimeout(() => { suppressNextRowClick = false }, 0)
+      if (!selectedRemoteSet.size) setSelectMode(false)
+    }
+  }
+
+  scrollEl.addEventListener('mousedown', event => {
+    if (event.button !== 0 || !state.controller?.connected || !hasLoadedFiles) return
+    if (event.target.closest('thead,.file-actions,.file-check,input,select,.vacant')) return
+    const rows = ui('fileRows').querySelectorAll('[data-entry]')
+    if (!rows.length) return
+    const rect = scrollEl.getBoundingClientRect()
+    // Ignore clicks on the native scrollbars.
+    if (event.clientX >= rect.left + scrollEl.clientWidth || event.clientY >= rect.top + scrollEl.clientHeight) return
+    const additive = event.ctrlKey || event.metaKey || event.shiftKey
+    stateM = {
+      active: false,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      startX: event.clientX - rect.left + scrollEl.scrollLeft,
+      startY: event.clientY - rect.top + scrollEl.scrollTop,
+      base: additive ? new Set(selectedRemoteSet) : new Set(),
+    }
+  })
+
+  window.addEventListener('mousemove', event => {
+    if (!stateM) return
+    stateM.lastX = event.clientX
+    stateM.lastY = event.clientY
+    if (!stateM.active) {
+      if (Math.hypot(event.clientX - stateM.startClientX, event.clientY - stateM.startClientY) < 6) return
+      stateM.active = true
+      enterSelectModeKeep()
+      scrollEl.classList.add('marquee-dragging')
+      boxEl.classList.remove('hidden')
+      try { window.getSelection()?.removeAllRanges() } catch {}
+      if (!autoRaf) autoRaf = requestAnimationFrame(tickAutoScroll)
+    }
+    event.preventDefault()
+    updateMarquee(event.clientX, event.clientY)
+  })
+
+  window.addEventListener('mouseup', finishMarquee)
+  window.addEventListener('blur', finishMarquee)
+})()
 ui('fileRows').addEventListener('click',event=>{
   const row = event.target.closest('[data-entry]')
   if (row && !event.target.closest('button,input,.file-actions,.file-check')) selectRemote(Number(row.dataset.entry), event)

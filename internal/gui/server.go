@@ -1486,6 +1486,38 @@ func (a *App) handler() http.Handler {
 		writeJSON(w, http.StatusOK, resp)
 	}))
 
+	mux.HandleFunc("/api/ctrl/copy", api(func(w http.ResponseWriter, r *http.Request) {
+		var body protocol.CopyReq
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		resp, err := a.ctrlClient.CopyPath(ctx, body)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}))
+
+	mux.HandleFunc("/api/ctrl/move", api(func(w http.ResponseWriter, r *http.Request) {
+		var body protocol.MoveReq
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		resp, err := a.ctrlClient.MovePath(ctx, body)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}))
+
 	mux.HandleFunc("/api/ctrl/upload", api(func(w http.ResponseWriter, r *http.Request) {
 		peer := a.ctrlClient.Peer()
 		if peer == "" {

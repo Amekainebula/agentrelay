@@ -144,6 +144,7 @@
 </div>
 <div class="card options">
 <button class="line" onclick="openSecurity()"><i data-icon="files"></i>允许访问<span id="mode" class="end"></span> 〉</button>
+<button class="line" id="storagePermRow" onclick="requestStoragePerm()"><i data-icon="files"></i>所有文件权限<span id="storagePermState" class="end"></span> 〉</button>
 <button class="line" id="requireLocal" role="switch" onclick="toggleApproval()"><i data-icon="shield"></i>连接需确认<span class="end switch"></span></button>
 <button class="line" onclick="pingRelay()"><i data-icon="signal"></i>中继延迟<span class="end" id="btnPing">点击测速</span></button></div>
 <button id="btnToggle" class="btn outline" onclick="toggleRun()">启动被控</button>
@@ -260,9 +261,34 @@
         </div>
         <div class="line" style="gap:6px">
           <input id="rmFileSearch" type="text" placeholder="搜索当前目录..." oninput="rmRenderFiles()" style="flex:1;padding:7px 9px;font-size:13px" />
+          <button id="rmBtnSelect" class="mini-act" onclick="rmToggleSelectMode()">多选</button>
           <button class="mini-act" onclick="rmCreateFolder()">新建</button>
           <button class="mini-act primary" onclick="rmTriggerUpload()">上传</button>
           <input id="rmUploadInput" type="file" multiple class="hidden" onchange="rmHandleUploadFiles(this.files)" />
+        </div>
+        <div id="rmSelBar" class="rm-clip-bar hidden">
+          <span id="rmSelCount" class="rm-clip-txt">已选 0 项</span>
+          <div class="rm-clip-acts">
+            <button class="mini-act" onclick="rmToggleSelectAll()">全选</button>
+            <button class="mini-act" onclick="rmCopySelected()">复制</button>
+            <button class="mini-act" onclick="rmCutSelected()">剪切</button>
+            <button class="mini-act" onclick="rmToggleSelectMode(false)">完成</button>
+          </div>
+        </div>
+        <div id="rmClipBar" class="rm-clip-bar hidden">
+          <span id="rmClipTxt" class="rm-clip-txt"></span>
+          <div class="rm-clip-acts">
+            <button id="rmBtnPaste" class="mini-act primary" onclick="rmPasteClipboard()">粘贴到此目录</button>
+            <button class="mini-act" onclick="rmClearClipboard()">取消</button>
+          </div>
+        </div>
+        <div id="rmFileOpProgress" class="rm-op-progress hidden">
+          <div class="line">
+            <b id="rmFileOpLabel" class="grow" style="font-size:12.5px"></b>
+            <span id="rmFileOpPct" style="font-size:12px;color:var(--muted)">0%</span>
+            <button id="rmBtnCancelOp" class="mini-act" onclick="rmCancelFileOp()">取消</button>
+          </div>
+          <progress id="rmFileOpBar" value="0" max="100"></progress>
         </div>
       </div>
       <div id="rmFileList" class="card" style="padding:2px 12px"></div>
@@ -668,6 +694,25 @@
     </div>
   </div>
 
+  <div id="rmFileActModal" class="modal-bg hidden" onclick="if(event.target===this) rmCloseFileActModal()">
+    <div class="modal-card rm-del-card">
+      <div id="rmFileActTitle" class="modal-head" style="word-break:break-all">文件操作</div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
+        <div id="rmFileActPath" class="rm-del-path" style="margin:0"></div>
+        <div class="rm-act-grid">
+          <button id="rmActDownload" type="button" class="btn btn-primary" onclick="rmRunFileAct('download')">下载到手机</button>
+          <button id="rmActCopy" type="button" class="btn" onclick="rmRunFileAct('copy')">复制</button>
+          <button id="rmActCut" type="button" class="btn" onclick="rmRunFileAct('cut')">剪切 / 移动</button>
+          <button id="rmActRename" type="button" class="btn" onclick="rmRunFileAct('rename')">重命名</button>
+          <button id="rmActDelete" type="button" class="btn btn-danger" onclick="rmRunFileAct('delete')">删除</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" onclick="rmCloseFileActModal()">取消</button>
+      </div>
+    </div>
+  </div>
+
   <div id="rmDelModal" class="modal-bg hidden" onclick="if(event.target===this) rmCloseDelModal()">
     <div class="modal-card rm-del-card">
       <div class="modal-head rm-del-head">
@@ -780,7 +825,7 @@
       if (raw.length < clearedCount) clearedCount = 0;
       return raw.slice(clearedCount).filter(l => {
         if (logFilter === 'EXEC') return l.kind === 'EXEC';
-        if (logFilter === 'FILE') return ['READ','WRITE','UPLOAD','DOWNLOAD','DELETE','MKDIR'].includes(l.kind);
+        if (logFilter === 'FILE') return ['READ','WRITE','UPLOAD','DOWNLOAD','DELETE','MKDIR','COPY','MOVE'].includes(l.kind);
         if (logFilter === 'SAFE') return l.kind === 'SAFE';
         return true;
       });
@@ -936,7 +981,7 @@
       else showAlert('warn', '尚未获取到验证码', '请先启动被控并等待上线', 1800);
     }
     let toggleBusy = false;
-    function toggleRun() {
+    async function toggleRun() {
       if (toggleBusy) return;
       const btn = document.getElementById('btnToggle');
       toggleBusy = true;
@@ -951,6 +996,20 @@
           openSecurity();
           showAlert('warn', '未配置中继', '请先填写中继服务器地址', 2600);
           return;
+        }
+        const rootMode = document.getElementById('rootMode').checked;
+        const storageOk = AndroidBridge.hasStoragePermission ? AndroidBridge.hasStoragePermission() : (cur.storage_granted !== false);
+        if (!rootMode && !storageOk) {
+          const go = await appConfirm(
+            '未开启「所有文件访问权限」',
+            '非 Root 模式下若未开启此权限，其他设备连接后浏览手机存储目录会显示为空。点击「确认」前往系统设置开启，点击「取消」则继续启动。'
+          );
+          if (go) {
+            toggleBusy = false;
+            btn.disabled = false;
+            requestStoragePerm();
+            return;
+          }
         }
         if (!saveSettingsOnly()) { toggleBusy = false; btn.disabled = false; return; }
         btn.textContent = '启动中...';

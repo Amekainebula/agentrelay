@@ -104,6 +104,8 @@ func (b *Bridge) Handler() http.Handler {
 	mux.HandleFunc("/api/fs/ls", b.wrap(b.handleListDir))
 	mux.HandleFunc("/api/fs/mkdir", b.wrap(b.handleMkdir))
 	mux.HandleFunc("/api/fs/delete", b.wrap(b.handleDelete))
+	mux.HandleFunc("/api/fs/copy", b.wrap(b.handleCopy))
+	mux.HandleFunc("/api/fs/move", b.wrap(b.handleMove))
 	mux.HandleFunc("/api/fs/download", b.wrap(b.handleDownload))
 	mux.HandleFunc("/api/fs/upload", b.wrap(b.handleUpload))
 	mux.HandleFunc("/api/fs/transfer/cancel", b.wrap(b.handleTransferCancel))
@@ -561,6 +563,64 @@ func (b *Bridge) handleDelete(w http.ResponseWriter, r *http.Request) {
 		Path:      strings.TrimSpace(body.Path),
 		Recursive: body.Recursive,
 		Permanent: body.Permanent,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (b *Bridge) handleCopy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !b.ctrl.Connected() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "尚未连接到目标设备"})
+		return
+	}
+	var body protocol.CopyReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || strings.TrimSpace(body.Src) == "" || strings.TrimSpace(body.Dst) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少源路径或目标路径"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	resp, err := b.ctrl.CopyPath(ctx, protocol.CopyReq{
+		Src:        strings.TrimSpace(body.Src),
+		Dst:        strings.TrimSpace(body.Dst),
+		Overwrite:  body.Overwrite,
+		AutoRename: body.AutoRename,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (b *Bridge) handleMove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !b.ctrl.Connected() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "尚未连接到目标设备"})
+		return
+	}
+	var body protocol.MoveReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || strings.TrimSpace(body.Src) == "" || strings.TrimSpace(body.Dst) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少源路径或目标路径"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	resp, err := b.ctrl.MovePath(ctx, protocol.MoveReq{
+		Src:        strings.TrimSpace(body.Src),
+		Dst:        strings.TrimSpace(body.Dst),
+		Overwrite:  body.Overwrite,
+		AutoRename: body.AutoRename,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

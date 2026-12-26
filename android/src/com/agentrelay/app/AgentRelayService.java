@@ -1,5 +1,6 @@
 package com.agentrelay.app;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -8,8 +9,10 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.media.MediaScannerConnection;
 import android.os.Build;
+import android.os.Environment;
 import android.os.IBinder;
 import android.os.PowerManager;
 
@@ -36,6 +39,7 @@ public class AgentRelayService extends Service {
 
     public static final String ACTION_START = "com.agentrelay.app.START";
     public static final String ACTION_STOP = "com.agentrelay.app.STOP";
+    public static final String ACTION_RESTART = "com.agentrelay.app.RESTART";
 
     private static final Pattern PAT_UPLOAD_DONE = Pattern.compile("^UPLOAD DONE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
     private static final Pattern PAT_WRITE = Pattern.compile("^WRITE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
@@ -105,9 +109,28 @@ public class AgentRelayService extends Service {
             }
             return START_NOT_STICKY;
         }
+        if (ACTION_RESTART.equals(action)) {
+            startForeground(NOTIF_ID, buildNotification("正在重启..."));
+            startAgentProcess(true);
+            return START_STICKY;
+        }
         startForeground(NOTIF_ID, buildNotification("正在启动..."));
-        startAgentProcess();
+        startAgentProcess(false);
         return START_STICKY;
+    }
+
+    public static boolean hasAllFilesPermission(Context ctx) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return Environment.isExternalStorageManager();
+        }
+        return ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                && ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static boolean isRunningNonRoot(Context ctx) {
+        synchronized (LOCK) {
+            return sRunning && !ctx.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("root_mode", false);
+        }
     }
 
     @Override
@@ -124,9 +147,9 @@ public class AgentRelayService extends Service {
         return null;
     }
 
-    private void startAgentProcess() {
+    private void startAgentProcess(boolean forceRestart) {
         synchronized (LOCK) {
-            if (sRunning && sProcess != null) {
+            if (!forceRestart && sRunning && sProcess != null) {
                 return;
             }
             SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -218,6 +241,9 @@ public class AgentRelayService extends Service {
             sLastBindOffer = null;
             sLastError = "";
             appendLog("INFO", "启动 AgentRelay (" + (rootMode ? "Root" : "普通") + "模式)...");
+            if (!rootMode && !hasAllFilesPermission(this)) {
+                appendLog("SAFE", "未授予「所有文件访问权限」，非 Root 模式下外部存储文件列表可能为空，请前往授权后重启被控");
+            }
 
             if (wakeLock != null && !wakeLock.isHeld()) {
                 wakeLock.acquire();
@@ -692,6 +718,7 @@ public class AgentRelayService extends Service {
         synchronized (LOCK) {
             try {
                 out.put("running", sRunning);
+                out.put("storage_granted", hasAllFilesPermission(ctx));
                 out.put("model", Build.MODEL);
                 out.put("theme", sp.getString("theme", "system"));
                 out.put("system_dark", (ctx.getResources().getConfiguration().uiMode &
@@ -870,10 +897,16 @@ public class AgentRelayService extends Service {
             }
             return dl;
         }
+        if (!dl.exists()) {
+            dl.mkdirs();
+        }
         if (dl.isDirectory() && dl.canWrite()) {
             return dl;
         }
         File fallback = new File(DEFAULT_ANDROID_DIR);
+        if (!fallback.exists()) {
+            fallback.mkdirs();
+        }
         if (fallback.isDirectory() && fallback.canWrite()) {
             return fallback;
         }
