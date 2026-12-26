@@ -55,14 +55,79 @@ function openSecurity(){
 }
 function requestStoragePerm(){
  const s=cur.settings||{}
+ const rm=s.run_mode||(s.root_mode?'root':'normal')
+ if(rm==='shizuku'){
+  handleShizukuAction()
+  return
+ }
  if(cur.storage_granted){
   showAlert('ok','已授予所有文件访问权限','非 Root 模式下可正常读写外部存储',2400)
   return
  }
- if(s.root_mode){
-  showAlert('ok','当前为 Root 模式','Root 进程已可直接访问存储；如需非 Root 模式访问，也可前往授权',2800)
+ if(rm==='root'){
+  showAlert('ok','当前为 Root 模式','Root 进程已可直接访问存储；如需普通模式访问，也可前往授权',2800)
  }
  if(AndroidBridge.requestStoragePermission)AndroidBridge.requestStoragePermission()
+}
+function handleShizukuAction(){
+ const st=cur.shizuku_status||(AndroidBridge.getShizukuStatus?AndroidBridge.getShizukuStatus():'not_installed')
+ if(st==='ready'){
+  const uid=cur.shizuku_uid>=0?` (UID ${cur.shizuku_uid})`:''
+  showAlert('ok','Shizuku 已授权就绪'+uid,'可免 Root 访问 Android/data 与远程屏幕',2600)
+  return
+ }
+ if(st==='unauthorized'){
+  if(AndroidBridge.requestShizukuPermission)AndroidBridge.requestShizukuPermission()
+  return
+ }
+ if(st==='not_running'){
+  if(AndroidBridge.openShizukuManager)AndroidBridge.openShizukuManager()
+  return
+ }
+ showAlert('warn','未检测到 Shizuku','请先安装 Shizuku 应用并通过无线调试启动服务',3200)
+}
+function requestOverlayPerm(){
+ if(cur.overlay_granted){
+  showAlert('ok','操控悬浮提示窗已开启','被远程控制时将在屏幕上方显示可拖动提示条',2600)
+  return
+ }
+ if(AndroidBridge.requestOverlayPermission)AndroidBridge.requestOverlayPermission()
+}
+function requestKeepAlive(){
+ if(cur.battery_ignored){
+  showAlert('ok','已忽略电池优化','继续前往系统后台省电策略 / 自启动页面以防被杀',2600)
+  if(AndroidBridge.openBackgroundKeepAliveSettings)AndroidBridge.openBackgroundKeepAliveSettings()
+  return
+ }
+ if(AndroidBridge.requestBatteryOptimization)AndroidBridge.requestBatteryOptimization()
+}
+function openOemKeepAlive(){
+ if(AndroidBridge.openBackgroundKeepAliveSettings)AndroidBridge.openBackgroundKeepAliveSettings()
+}
+function paintShizukuStatus(){
+ const st=cur.shizuku_status||'not_installed'
+ const uid=cur.shizuku_uid
+ const txt=mobile('shizukuStatusText')
+ const btn=mobile('btnShizukuAct')
+ if(txt&&btn){
+  if(st==='ready'){
+   txt.textContent='已连接并授权'+(uid>=0?`（UID ${uid}）`:'')
+   btn.textContent='已就绪'
+   btn.disabled=true
+  }else if(st==='unauthorized'){
+   txt.textContent='服务已运行，但尚未授权 AgentRelay'
+   btn.textContent='去授权'
+   btn.disabled=false
+  }else if(st==='not_running'){
+   txt.textContent='已安装 Shizuku，请先打开并通过无线调试启动'
+   btn.textContent='打开 Shizuku'
+   btn.disabled=false
+  }else{
+   txt.textContent='未检测到 Shizuku 应用，请先安装'
+   btn.textContent='未安装'
+   btn.disabled=true
+  }
+ }
 }
 function setAppearance(mode){
  AndroidBridge.setTheme(mode)
@@ -115,13 +180,33 @@ function paintMobile(ready){
  mobile('model').textContent=cur.model||'Android'
  mobile('mode').textContent=mobile('scopeTitle').textContent=scope
  const spEl=mobile('storagePermState')
+ const runMode=s.run_mode||(s.root_mode?'root':'normal')
  if(spEl){
   const granted=!!cur.storage_granted
   spEl.classList.remove('perm-ok','perm-warn')
-  if(granted){spEl.textContent='已授权';spEl.classList.add('perm-ok')}
-  else if(s.root_mode){spEl.textContent='Root 模式免授权'}
+  if(runMode==='shizuku'){
+   const sh=cur.shizuku_status||'not_installed'
+   if(sh==='ready'){spEl.textContent='Shizuku 已就绪';spEl.classList.add('perm-ok')}
+   else if(sh==='unauthorized'){spEl.textContent='Shizuku 未授权（点此授权）';spEl.classList.add('perm-warn')}
+   else if(sh==='not_running'){spEl.textContent='Shizuku 未启动（点此打开）';spEl.classList.add('perm-warn')}
+   else{spEl.textContent='未安装 Shizuku';spEl.classList.add('perm-warn')}
+  }else if(granted){spEl.textContent='已授权';spEl.classList.add('perm-ok')}
+  else if(runMode==='root'){spEl.textContent='Root 模式免授权'}
   else{spEl.textContent='未授权（点此开启）';spEl.classList.add('perm-warn')}
  }
+ const ovEl=mobile('overlayPermState')
+ if(ovEl){
+  ovEl.classList.remove('perm-ok','perm-warn')
+  if(cur.overlay_granted){ovEl.textContent='已开启';ovEl.classList.add('perm-ok')}
+  else{ovEl.textContent='未开启（点此开启）';ovEl.classList.add('perm-warn')}
+ }
+ const kaEl=mobile('keepAliveState')
+ if(kaEl){
+  kaEl.classList.remove('perm-ok','perm-warn')
+  if(cur.battery_ignored){kaEl.textContent='已忽略优化 · 更多';kaEl.classList.add('perm-ok')}
+  else{kaEl.textContent='未开启（点此防杀）';kaEl.classList.add('perm-warn')}
+ }
+ paintShizukuStatus()
  mobile('scopeText').textContent=cur.session_fs_error||(active&&!active.allow_files?'禁止文件访问':(read?'文件只读':'文件读写')+' · '+(active?active.root_dir||'不限目录':s.root_dir||'不限目录'))
  mobile('execText').textContent=file?'无法执行命令':'可执行系统命令'
  mobile('requireLocal').setAttribute('aria-checked',String(cur.require_confirm??s.require_confirm??true))
@@ -500,6 +585,7 @@ let rmUploadedPaths=new Set()
 let rmPendingDel=null
 let rmDesktopOpen=false
 let rmLandscape=true
+let rmManualOrient=false
 let rmDrawerOpen=false
 let rmDrawerOpenedAt=0
 let rmCodeVisible=false
@@ -1097,10 +1183,16 @@ async function rmDisconnect(){
  showAlert('ok','已断开远程连接','',2000)
 }
 
+function rmIsTablet(){
+ return Math.min(window.innerWidth||window.screen?.width||0,window.innerHeight||window.screen?.height||0)>=600
+}
 function rmEnterDesktop(){
  if(!rmConnected)return
  rmDesktopOpen=true
  rmNativeHeight=0
+ rmManualOrient=false
+ if(rmIsTablet())rmLandscape=false
+ else rmLandscape=!(rmTargetOS==='android'||rmTargetOS==='linux')
  if(rmDesktopViewOnly)rmControlMode=false
  rmDrawerOpen=false
  if(rmStreamCfg.audio_enabled)rmAudioUnlock()
@@ -1147,6 +1239,7 @@ function rmSyncImmersive(){
 }
 
 function rmToggleOrientation(){
+ rmManualOrient=true
  rmLandscape=!rmLandscape
  rmResetZoom()
  rmSyncImmersive()
@@ -1549,7 +1642,21 @@ function rmDrainQueue(){
  rmDecodeBlob(blob).then(b=>{
   if(next.token!==rmStreamToken){if(b.close)b.close();done();return}
   const w=b.width||b.naturalWidth,h=b.height||b.naturalHeight
-  if(w&&h&&(cv.width!==w||cv.height!==h)){cv.width=w;cv.height=h;rmLayoutDesktop();rmCurX=Math.min(rmCurX,w-1);rmCurY=Math.min(rmCurY,h-1)}
+  if(w&&h&&(cv.width!==w||cv.height!==h)){
+   cv.width=w;cv.height=h
+   if(!rmManualOrient&&!rmIsTablet()){
+    const wantLandscape=w>h
+    if(wantLandscape!==rmLandscape){
+     rmLandscape=wantLandscape
+     rmResetZoom()
+     rmSyncImmersive()
+     rmSyncControlUI()
+     setTimeout(rmPlaceFab,180)
+    }
+   }
+   rmLayoutDesktop()
+   rmCurX=Math.min(rmCurX,w-1);rmCurY=Math.min(rmCurY,h-1)
+  }
   ctx.drawImage(b,0,0)
   if(b.close)b.close()
   ready();done()

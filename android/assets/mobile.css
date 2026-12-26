@@ -49,6 +49,9 @@ button.line{width:100%;font-weight:550;min-height:44px;font-size:15px}
 .options .end.perm-ok{color:var(--green);font-weight:500}
 .options .end.perm-warn{color:#d97706;font-weight:600}
 [data-theme=dark] .options .end.perm-warn{color:#fbbf24}
+.run-mode-select{width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13.5px;background:var(--card);color:var(--text)}
+[data-theme=dark] .run-mode-select{background:var(--bg);color:var(--text)}
+.shizuku-row{display:flex;align-items:center;gap:10px;padding:9px 11px;margin:0 0 10px;border-radius:9px;background:var(--bg);border:1px solid var(--border)}
 .switch{display:flex;width:42px;border-radius:12px;background:#8f9aae;padding:3px}
 .switch:before{content:'';width:18px;height:18px;background:white;border-radius:50%}
 [aria-checked=true] .switch{background:#1559ed;justify-content:flex-end}

@@ -1546,13 +1546,195 @@ function rdSyncControlsUI(){
   const isAndroidTarget = targetOS === 'linux' || targetOS === 'android'
   ui('rdAndroidKeys')?.classList.toggle('hidden', !isAndroidTarget)
   ui('rdWinKeys')?.classList.toggle('hidden', isAndroidTarget)
+  const rail = ui('rdAndroidRail')
+  if (rail) {
+    rail.classList.toggle('hidden', !isAndroidTarget || !rdConnected)
+    for (const b of rail.querySelectorAll('#rdRailBody button')) {
+      const isToolOrZoom = b.classList.contains('rd-rail-tool') || !!b.closest('.rd-rail-zoom-row')
+      b.disabled = !rdConnected || (!isToolOrZoom && !rdControlMode)
+    }
+  }
+  if (canvas) {
+    canvas.classList.toggle('rd-device-frame', isAndroidTarget)
+  }
+  rdSyncCanvasToolUI()
   const hint = ui('rdHintFoot')
   if (hint) {
-    hint.textContent = isAndroidTarget
-      ? '左键点击=触控 · 按住拖动=滑动 · 长按=长按 · 右键=返回 · 中键=主页 · 滚轮=滚动'
-      : '点击画面以捕获键盘 · 支持中文输入法 · 对方按 Esc 可随时暂停操控'
-    hint.classList.toggle('hidden', !rdConnected || !rdControlMode)
+    hint.textContent = rdCanvasTool === 'pan'
+      ? '移屏模式：按住拖动画布位置 · 滚轮缩放画面 · 双击复位 · 切回「操控」恢复触控'
+      : (isAndroidTarget
+        ? '左键点击=触控 · 按住拖动=滑动 · 右键=返回 · 中键=主页 · Ctrl+滚轮=缩放画面'
+        : '点击画面以捕获键盘 · 支持中文输入法 · Ctrl+滚轮=缩放画面 · 对方按 Esc 暂停操控')
+    hint.classList.toggle('hidden', !rdConnected || (!rdControlMode && rdCanvasTool !== 'pan'))
   }
+  rdLayoutCanvas()
+  rdApplyRailLayout()
+}
+
+let rdCanvasTool = 'control' // 'control' | 'pan'
+let rdCanvasZoom = 1
+let rdCanvasPanX = 0
+let rdCanvasPanY = 0
+
+function rdSyncCanvasToolUI(){
+  const vp = ui('rdViewport')
+  if (vp) vp.classList.toggle('pan-tool', rdCanvasTool === 'pan')
+  const topBtn = ui('rdPanToolBtn')
+  if (topBtn) {
+    topBtn.classList.toggle('rd-mode-ctrl', rdCanvasTool === 'pan')
+    topBtn.textContent = rdCanvasTool === 'pan' ? '移屏中' : '拖动画布'
+    topBtn.disabled = !rdConnected
+  }
+  const topZoom = ui('rdTopZoomGroup')
+  if (topZoom) {
+    topZoom.classList.toggle('hidden', !rdConnected || (rdCanvasTool !== 'pan' && rdCanvasZoom === 1))
+  }
+  const zoomText = rdCanvasZoom === 1 ? '1×' : rdCanvasZoom.toFixed(1).replace(/\.0$/, '') + '×'
+  const tzr = ui('rdTopZoomReset')
+  if (tzr) tzr.textContent = zoomText
+  ui('rdRailToolCtrl')?.classList.toggle('active', rdCanvasTool === 'control')
+  ui('rdRailToolPan')?.classList.toggle('active', rdCanvasTool === 'pan')
+  const zr = ui('rdRailZoomReset')
+  if (zr) zr.textContent = zoomText
+}
+
+function rdApplyCanvasTransform(){
+  const stage = ui('rdCanvasStage')
+  if (!stage) return
+  if (rdCanvasZoom === 1 && rdCanvasPanX === 0 && rdCanvasPanY === 0) {
+    stage.style.transform = ''
+  } else {
+    stage.style.transform = `translate(${Math.round(rdCanvasPanX)}px, ${Math.round(rdCanvasPanY)}px) scale(${rdCanvasZoom.toFixed(3)})`
+  }
+  rdSyncCanvasToolUI()
+}
+
+function rdSetCanvasTool(tool){
+  rdCanvasTool = tool === 'pan' ? 'pan' : 'control'
+  if (rdCanvasTool === 'pan') rdReleaseHeldInputs()
+  rdSyncControlsUI()
+}
+
+function rdTogglePanTool(){
+  rdSetCanvasTool(rdCanvasTool === 'pan' ? 'control' : 'pan')
+}
+
+function rdStepCanvasZoom(delta){
+  rdCanvasZoom = Math.max(0.45, Math.min(3.5, Math.round((rdCanvasZoom + delta) * 100) / 100))
+  if (Math.abs(rdCanvasZoom - 1) < 0.04) rdCanvasZoom = 1
+  rdApplyCanvasTransform()
+}
+
+function rdResetCanvasTransform(){
+  rdCanvasZoom = 1
+  rdCanvasPanX = 0
+  rdCanvasPanY = 0
+  rdApplyCanvasTransform()
+}
+
+function rdLayoutCanvas(){
+  const vp = ui('rdViewport')
+  const canvas = ui('rdCanvas')
+  if (!vp || !canvas) return
+  const cw = canvas.width || 0
+  const ch = canvas.height || 0
+  if (cw <= 0 || ch <= 0) {
+    canvas.style.width = ''
+    canvas.style.height = ''
+    return
+  }
+  if (rdScaleMode !== 'fit') {
+    canvas.style.width = cw + 'px'
+    canvas.style.height = ch + 'px'
+    rdApplyRailLayout()
+    return
+  }
+  const cs = getComputedStyle(vp)
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+  const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+  const availW = Math.max(80, vp.clientWidth - padX)
+  const availH = Math.max(80, vp.clientHeight - padY)
+  const scale = Math.min(availW / cw, availH / ch)
+  canvas.style.width = Math.max(1, Math.floor(cw * scale)) + 'px'
+  canvas.style.height = Math.max(1, Math.floor(ch * scale)) + 'px'
+  rdApplyRailLayout()
+}
+
+const RD_RAIL_KEY = 'agentrelay_rd_rail_v1'
+let rdRailState = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RD_RAIL_KEY) || '{}')
+    return {
+      x: typeof raw.x === 'number' ? raw.x : null,
+      y: typeof raw.y === 'number' ? raw.y : null,
+      scale: typeof raw.scale === 'number' ? Math.max(0.65, Math.min(1.5, raw.scale)) : 1,
+      folded: !!raw.folded,
+    }
+  } catch {
+    return { x: null, y: null, scale: 1, folded: false }
+  }
+})()
+
+function rdSaveRailState(){
+  try { localStorage.setItem(RD_RAIL_KEY, JSON.stringify(rdRailState)) } catch {}
+}
+
+function rdToggleRailFold(){
+  rdRailState.folded = !rdRailState.folded
+  rdSaveRailState()
+  rdApplyRailLayout()
+}
+
+function rdResetRail(){
+  rdRailState = { x: null, y: null, scale: 1, folded: false }
+  rdSaveRailState()
+  rdApplyRailLayout()
+}
+
+function rdApplyRailLayout(){
+  const host = ui('rdStageBody') || ui('rdViewport')
+  const rail = ui('rdAndroidRail')
+  if (!host || !rail || rail.classList.contains('hidden')) return
+  const scale = Math.max(0.65, Math.min(1.5, Number(rdRailState.scale) || 1))
+  rdRailState.scale = scale
+  rail.style.setProperty('--rd-rail-scale', scale.toFixed(3))
+  rail.classList.toggle('folded', !!rdRailState.folded)
+  const foldBtn = ui('rdRailFoldBtn')
+  if (foldBtn) foldBtn.textContent = rdRailState.folded ? '+' : '−'
+
+  const vw = host.clientWidth || 0
+  const vh = host.clientHeight || 0
+  const rw = rail.offsetWidth || 60
+  const rh = rail.offsetHeight || 280
+  if (vw <= 0 || vh <= 0) return
+
+  let left, top
+  if (rdRailState.x === null || rdRailState.y === null) {
+    const cv = ui('rdCanvas')
+    const cvRect = cv ? cv.getBoundingClientRect() : null
+    const hostRect = host.getBoundingClientRect()
+    if (cvRect && cvRect.width > 20) {
+      const rightOfCanvas = (cvRect.right - hostRect.left) + 14
+      left = rightOfCanvas + rw + 8 <= vw ? rightOfCanvas : (vw - rw - 12)
+    } else {
+      left = vw - rw - 14
+    }
+    top = Math.round((vh - rh) / 2)
+  } else {
+    left = rdRailState.x
+    top = rdRailState.y
+  }
+  const margin = 8
+  left = Math.max(margin, Math.min(Math.max(margin, vw - rw - margin), Math.round(left)))
+  top = Math.max(margin, Math.min(Math.max(margin, vh - rh - margin), Math.round(top)))
+  if (rdRailState.x !== null && rdRailState.y !== null) {
+    rdRailState.x = left
+    rdRailState.y = top
+  }
+  rail.style.left = left + 'px'
+  rail.style.top = top + 'px'
+  rail.style.right = 'auto'
+  rail.style.bottom = 'auto'
 }
 
 function rdReleaseHeldInputs(){
@@ -1858,6 +2040,7 @@ function rdDrainDrawQueue(){
     if (w && h && (canvas.width !== w || canvas.height !== h)) {
       canvas.width = w
       canvas.height = h
+      rdLayoutCanvas()
     }
     ctx.drawImage(bmp, 0, 0)
     if (typeof bmp.close === 'function') bmp.close()
@@ -2009,6 +2192,8 @@ function rdStopStream(manual){
   rdPendingBinKind = ''
   rdDrawQueue = []
   rdNeedKeyframe = false
+  rdCanvasTool = 'control'
+  rdResetCanvasTransform()
   if (ws) {
     try { ws.close() } catch {}
   }
@@ -2075,6 +2260,8 @@ function rdToggleScale(){
     vp.classList.toggle('actual', rdScaleMode === 'actual')
   }
   if (btn) btn.textContent = rdScaleMode === 'fit' ? '适应窗口' : '1:1 原尺寸'
+  rdLayoutCanvas()
+  rdResetCanvasTransform()
 }
 
 function rdToggleControl(){
@@ -2184,8 +2371,133 @@ function rdMouseButtonName(btn){
 
   canvas.addEventListener('contextmenu', e => e.preventDefault())
   canvas.addEventListener('focus', () => rdFocusInput())
+  const vpEl = ui('rdViewport')
+  if (vpEl && typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => rdLayoutCanvas()).observe(vpEl)
+  }
+  window.addEventListener('resize', () => rdLayoutCanvas())
+  document.addEventListener('fullscreenchange', () => setTimeout(rdLayoutCanvas, 40))
+
+  // Draggable & scalable Android quick-control rail
+  const railHost = ui('rdStageBody') || vpEl
+  const rail = ui('rdAndroidRail')
+  const handle = ui('rdRailHandle')
+  const resizeGrip = ui('rdRailResize')
+  if (rail && railHost) {
+    let dragMode = ''
+    let startX = 0, startY = 0, origLeft = 0, origTop = 0, origScale = 1, origH = 280
+
+    const startDrag = (e, mode) => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      dragMode = mode
+      startX = e.clientX
+      startY = e.clientY
+      const rr = rail.getBoundingClientRect()
+      const vr = railHost.getBoundingClientRect()
+      origLeft = rr.left - vr.left
+      origTop = rr.top - vr.top
+      origScale = Number(rdRailState.scale) || 1
+      origH = Math.max(80, rr.height)
+      rail.classList.toggle('dragging', mode === 'move')
+      rail.classList.toggle('resizing', mode === 'resize')
+    }
+
+    if (handle) {
+      handle.addEventListener('pointerdown', e => {
+        if (e.target.closest('button')) return
+        startDrag(e, 'move')
+      })
+      handle.addEventListener('dblclick', e => {
+        e.stopPropagation()
+        rdResetRail()
+      })
+    }
+    rail.addEventListener('pointerdown', e => {
+      if (e.target.closest('button') || e.target.closest('.rd-rail-resize') || e.target.closest('.rd-rail-handle')) return
+      startDrag(e, 'move')
+    })
+    if (resizeGrip) {
+      resizeGrip.addEventListener('pointerdown', e => startDrag(e, 'resize'))
+    }
+    rail.addEventListener('wheel', e => {
+      if (!e.ctrlKey && !e.target.closest('.rd-rail-handle')) return
+      e.preventDefault()
+      e.stopPropagation()
+      const delta = e.deltaY < 0 ? 0.08 : -0.08
+      rdRailState.scale = Math.max(0.65, Math.min(1.5, (Number(rdRailState.scale) || 1) + delta))
+      rdApplyRailLayout()
+      rdSaveRailState()
+    }, { passive: false })
+
+    window.addEventListener('pointermove', e => {
+      if (!dragMode) return
+      if (dragMode === 'move') {
+        rdRailState.x = origLeft + (e.clientX - startX)
+        rdRailState.y = origTop + (e.clientY - startY)
+        rdApplyRailLayout()
+      } else if (dragMode === 'resize') {
+        const dx = e.clientX - startX
+        const dy = e.clientY - startY
+        const delta = (dy / origH) * 0.85 + (dx / 140) * 0.45
+        rdRailState.scale = Math.max(0.65, Math.min(1.5, origScale + delta))
+        if (rdRailState.x === null || rdRailState.y === null) {
+          rdRailState.x = origLeft
+          rdRailState.y = origTop
+        }
+        rdApplyRailLayout()
+      }
+    })
+
+    const endDrag = () => {
+      if (!dragMode) return
+      dragMode = ''
+      rail.classList.remove('dragging', 'resizing')
+      rdSaveRailState()
+    }
+    window.addEventListener('pointerup', endDrag)
+    window.addEventListener('pointercancel', endDrag)
+  }
+
+  // Pan & Zoom remote screen canvas (via Pan tool or Ctrl+Wheel)
+  if (vpEl) {
+    let panDrag = null
+    vpEl.addEventListener('pointerdown', e => {
+      if (rdCanvasTool !== 'pan' || e.button !== 0 || !rdConnected) return
+      if (e.target.closest('#rdAndroidRail,.rd-overlay')) return
+      e.preventDefault()
+      panDrag = { sx: e.clientX, sy: e.clientY, ox: rdCanvasPanX, oy: rdCanvasPanY }
+      vpEl.classList.add('panning')
+    })
+    window.addEventListener('pointermove', e => {
+      if (!panDrag) return
+      rdCanvasPanX = panDrag.ox + (e.clientX - panDrag.sx)
+      rdCanvasPanY = panDrag.oy + (e.clientY - panDrag.sy)
+      rdApplyCanvasTransform()
+    })
+    const endPan = () => {
+      if (!panDrag) return
+      panDrag = null
+      vpEl.classList.remove('panning')
+    }
+    window.addEventListener('pointerup', endPan)
+    window.addEventListener('pointercancel', endPan)
+    vpEl.addEventListener('dblclick', e => {
+      if (rdCanvasTool !== 'pan' || e.target.closest('#rdAndroidRail,.rd-overlay')) return
+      rdResetCanvasTransform()
+    })
+    vpEl.addEventListener('wheel', e => {
+      if (!rdConnected || e.target.closest('#rdAndroidRail,.rd-overlay')) return
+      if (rdCanvasTool !== 'pan' && !e.ctrlKey) return
+      e.preventDefault()
+      e.stopPropagation()
+      rdStepCanvasZoom(e.deltaY < 0 ? 0.12 : -0.12)
+    }, { passive: false, capture: true })
+  }
 
   canvas.addEventListener('pointerdown', e => {
+    if (rdCanvasTool === 'pan') return
     e.preventDefault()
     rdFocusInput()
     if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
@@ -2202,6 +2514,7 @@ function rdMouseButtonName(btn){
   })
 
   canvas.addEventListener('pointermove', e => {
+    if (rdCanvasTool === 'pan') return
     if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
     const pos = rdPointerCoords(e)
     if (!pos) return

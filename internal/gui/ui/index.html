@@ -1090,6 +1090,12 @@
           </div>
         </div>
         <button id="rdScaleBtn" class="btn btn-sm" title="切换缩放模式" onclick="rdToggleScale()">适应窗口</button>
+        <button id="rdPanToolBtn" class="btn btn-sm" title="切换画面拖动/缩放工具" onclick="rdTogglePanTool()">拖动画布</button>
+        <span id="rdTopZoomGroup" class="rd-top-zoom hidden">
+          <button type="button" class="btn btn-sm" title="缩小画面" onclick="rdStepCanvasZoom(-0.15)">−</button>
+          <button type="button" id="rdTopZoomReset" class="btn btn-sm" title="重置画面缩放与位置" onclick="rdResetCanvasTransform()">1×</button>
+          <button type="button" class="btn btn-sm" title="放大画面" onclick="rdStepCanvasZoom(0.15)">+</button>
+        </span>
         <button id="rdModeBtn" class="btn btn-sm rd-mode-ctrl" title="切换控制或仅查看模式" onclick="rdToggleControl()">控制中</button>
         <div class="rd-keys-wrap">
           <button id="rdKeysBtn" class="btn btn-sm" title="发送常用组合键" onclick="rdToggleKeysMenu(event)"><i data-icon="keyboard"></i><span>快捷键</span></button>
@@ -1130,18 +1136,47 @@
         <button id="rdToggleBtn" class="btn btn-primary btn-sm" onclick="rdToggleStream()">开始</button>
       </div>
     </div>
-    <div id="rdViewport" class="rd-viewport fit">
-      <canvas id="rdCanvas" class="rd-canvas controlling" tabindex="0"></canvas>
-      <textarea id="rdIme" class="rd-ime" aria-label="远程桌面键盘输入" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
-      <div id="rdHintFoot" class="rd-hint-foot hidden">点击画面以捕获键盘 · 支持中文输入法 · 对方按 Esc 可随时暂停操控</div>
-      <div id="rdOverlay" class="rd-overlay">
-        <h3 id="rdOverlayTitle">远程桌面未连接</h3>
-        <p id="rdOverlayDesc">请先在首页填写目标设备的识别码与验证码建立连接，并确保目标设备已开启「桌面画面与键鼠操控」。</p>
-        <div class="rd-overlay-actions">
-          <button id="rdOverlayPrimary" class="btn btn-primary btn-sm" onclick="goView('home')">前往首页连接</button>
-          <button id="rdOverlayResumeSelf" class="btn btn-primary btn-sm hidden" onclick="rdResumeLocalAndRetry()">恢复本机桌面操控</button>
-          <button id="rdOverlayRetry" class="btn btn-sm hidden" onclick="rdRetryStream()">重试连接画面</button>
+    <div id="rdStageBody" class="rd-stage-body">
+      <div id="rdViewport" class="rd-viewport fit">
+        <div id="rdCanvasStage" class="rd-canvas-stage">
+          <canvas id="rdCanvas" class="rd-canvas controlling" tabindex="0"></canvas>
         </div>
+        <textarea id="rdIme" class="rd-ime" aria-label="远程桌面键盘输入" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <div id="rdHintFoot" class="rd-hint-foot hidden">点击画面以捕获键盘 · 支持中文输入法 · 对方按 Esc 可随时暂停操控</div>
+        <div id="rdOverlay" class="rd-overlay">
+          <h3 id="rdOverlayTitle">远程桌面未连接</h3>
+          <p id="rdOverlayDesc">请先在首页填写目标设备的识别码与验证码建立连接，并确保目标设备已开启「桌面画面与键鼠操控」。</p>
+          <div class="rd-overlay-actions">
+            <button id="rdOverlayPrimary" class="btn btn-primary btn-sm" onclick="goView('home')">前往首页连接</button>
+            <button id="rdOverlayResumeSelf" class="btn btn-primary btn-sm hidden" onclick="rdResumeLocalAndRetry()">恢复本机桌面操控</button>
+            <button id="rdOverlayRetry" class="btn btn-sm hidden" onclick="rdRetryStream()">重试连接画面</button>
+          </div>
+        </div>
+      </div>
+      <div id="rdAndroidRail" class="rd-android-rail hidden" role="toolbar" aria-label="Android 快捷控制">
+        <div id="rdRailHandle" class="rd-rail-handle" title="按住拖动位置 · 双击重置">
+          <span class="rd-rail-grip">⋮⋮</span>
+          <button type="button" id="rdRailFoldBtn" class="rd-rail-mini" title="折叠 / 展开" onclick="event.stopPropagation();rdToggleRailFold()">−</button>
+        </div>
+        <div id="rdRailBody" class="rd-rail-body">
+          <button type="button" id="rdRailToolCtrl" class="rd-rail-tool active" title="触控操作模式" onclick="rdSetCanvasTool('control')"><span>☝</span><small>操控</small></button>
+          <button type="button" id="rdRailToolPan" class="rd-rail-tool" title="拖动/缩放画面模式" onclick="rdSetCanvasTool('pan')"><span>✋</span><small>移屏</small></button>
+          <div class="rd-rail-zoom-row">
+            <button type="button" title="缩小画面" onclick="rdStepCanvasZoom(-0.15)">−</button>
+            <button type="button" id="rdRailZoomReset" title="重置画面缩放与位置" onclick="rdResetCanvasTransform()">1×</button>
+            <button type="button" title="放大画面" onclick="rdStepCanvasZoom(0.15)">+</button>
+          </div>
+          <div class="rd-rail-sep"></div>
+          <button type="button" title="返回 (右键)" onclick="rdSendShortcut('android_back')"><span>◁</span><small>返回</small></button>
+          <button type="button" title="主页 (中键)" onclick="rdSendShortcut('android_home')"><span>○</span><small>主页</small></button>
+          <button type="button" title="多任务" onclick="rdSendShortcut('android_recent')"><span>▢</span><small>多任务</small></button>
+          <div class="rd-rail-sep"></div>
+          <button type="button" title="下拉通知栏" onclick="rdSendShortcut('android_notifications')"><span>☰</span><small>通知</small></button>
+          <button type="button" title="音量 +" onclick="rdSendShortcut('android_volup')"><span>+</span><small>音量+</small></button>
+          <button type="button" title="音量 -" onclick="rdSendShortcut('android_voldown')"><span>−</span><small>音量-</small></button>
+          <button type="button" title="亮屏 / 锁屏" onclick="rdSendShortcut('android_power')"><span>⏻</span><small>电源</small></button>
+        </div>
+        <div id="rdRailResize" class="rd-rail-resize" title="拖动缩放操作框"></div>
       </div>
     </div>
   </div>

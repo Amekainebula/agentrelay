@@ -88,6 +88,7 @@ type Snapshot struct {
 	ReadOnly         bool                        `json:"read_only"`
 	FilesOnly        bool                        `json:"files_only"`
 	AllowDesktop     bool                        `json:"allow_desktop"`
+	DesktopActive    bool                        `json:"desktop_active,omitempty"`
 	DesktopPaused    bool                        `json:"desktop_paused,omitempty"`
 	RootDir          string                      `json:"root_dir"`
 	Shell            string                      `json:"shell"`
@@ -314,6 +315,7 @@ func (c *Client) Snapshot() Snapshot {
 		ReadOnly:         c.fs.ReadOnly(),
 		FilesOnly:        c.cfg.FilesOnly,
 		AllowDesktop:     c.cfg.AllowDesktop && !c.desktopPaused,
+		DesktopActive:    c.desktopActive,
 		DesktopPaused:    c.desktopPaused,
 		RootDir:          c.fs.RootDir(),
 		Shell:            c.shell,
@@ -1303,6 +1305,9 @@ func (c *Client) handleReq(parentCtx context.Context, conn *wsutil.Conn, msg pro
 		if wasActive && cb != nil {
 			cb(false)
 		}
+		if wasActive {
+			c.notify()
+		}
 		if c.overlay != nil {
 			c.overlay.Hide()
 		}
@@ -1888,9 +1893,11 @@ func (c *Client) showDesktopHUDSeq(seq uint64, action string) {
 	peer := c.paired
 	paused := c.desktopPaused
 	stale := seq != 0 && seq <= c.desktopReleaseSeq
+	var becameActive bool
 	var fireActive func(bool)
 	if peer != "" && !paused && !stale && !c.desktopActive {
 		c.desktopActive = true
+		becameActive = true
 		fireActive = c.cfg.OnDesktopActive
 	}
 	c.mu.Unlock()
@@ -1899,6 +1906,9 @@ func (c *Client) showDesktopHUDSeq(seq uint64, action string) {
 	}
 	if fireActive != nil {
 		fireActive(true)
+	}
+	if becameActive {
+		c.notify()
 	}
 	if c.overlay != nil {
 		c.overlay.Show(peer, action)

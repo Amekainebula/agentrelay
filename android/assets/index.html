@@ -145,6 +145,8 @@
 <div class="card options">
 <button class="line" onclick="openSecurity()"><i data-icon="files"></i>允许访问<span id="mode" class="end"></span> 〉</button>
 <button class="line" id="storagePermRow" onclick="requestStoragePerm()"><i data-icon="files"></i>所有文件权限<span id="storagePermState" class="end"></span> 〉</button>
+<button class="line" id="overlayPermRow" onclick="requestOverlayPerm()"><i data-icon="desktop"></i>操控悬浮提示窗<span id="overlayPermState" class="end"></span> 〉</button>
+<button class="line" id="keepAliveRow" onclick="requestKeepAlive()"><i data-icon="shield"></i>后台防杀保活<span id="keepAliveState" class="end"></span> 〉</button>
 <button class="line" id="requireLocal" role="switch" onclick="toggleApproval()"><i data-icon="shield"></i>连接需确认<span class="end switch"></span></button>
 <button class="line" onclick="pingRelay()"><i data-icon="signal"></i>中继延迟<span class="end" id="btnPing">点击测速</span></button></div>
 <button id="btnToggle" class="btn outline" onclick="toggleRun()">启动被控</button>
@@ -563,19 +565,37 @@
           <label>固定验证码（可选）</label>
           <input id="staticCode" type="password" autocomplete="off" style="text-transform:uppercase" placeholder="留空每次随机" oninput="formatCodeInput(this)" />
         </div>
-        <label class="toggle"><input id="rootMode" type="checkbox" /> Root 模式运行（调用 su，需已授权）</label>
+        <div class="field">
+          <label>运行模式</label>
+          <select id="runMode" class="run-mode-select" onchange="onRunModeChange()">
+            <option value="normal">普通模式（应用自身权限）</option>
+            <option value="shizuku">Shizuku 模式（免 Root，支持 Android/data 与远程屏幕）</option>
+            <option value="root">Root 模式（调用 su，需已授权）</option>
+          </select>
+        </div>
+        <div id="shizukuStatusRow" class="shizuku-row hidden">
+          <div class="grow">
+            <b style="font-size:13px">Shizuku 服务状态</b>
+            <small id="shizukuStatusText">检测中...</small>
+          </div>
+          <button type="button" id="btnShizukuAct" class="mini-act primary" onclick="handleShizukuAction()">授权</button>
+        </div>
         <div class="field">
           <label>中继证书 SHA-256 指纹（系统信任的证书留空）</label>
           <input id="tlsPin" type="text" autocomplete="off" placeholder="请通过管理员核对指纹" />
         </div>
         <label class="toggle"><input id="allowExec" type="checkbox" /> 完整控制（允许执行系统命令）</label>
-        <label class="toggle"><input id="allowDesktop" type="checkbox" /> 远程屏幕画面与触控（仅 Root 模式生效）</label>
+        <label class="toggle"><input id="allowDesktop" type="checkbox" /> 远程屏幕画面与触控（Shizuku / Root 模式生效）</label>
         <label class="toggle"><input id="readOnly" type="checkbox" /> 只读模式</label>
         <label class="toggle"><input id="confirm" type="checkbox" /> 连接需本机确认（允许/拒绝）</label>
         <div class="title" style="margin:16px 0 6px">自动启动被控</div>
         <label class="toggle"><input id="startOnBoot" type="checkbox" /> 开机解锁后在后台启动</label>
         <label class="toggle"><input id="startOnOpen" type="checkbox" /> 打开应用时启动被控</label>
-        <small style="display:block;line-height:1.6">沿用已保存的权限和连接确认设置，运行时保留通知。小米等机型需允许系统自启动及后台运行。</small>
+        <small style="display:block;line-height:1.6">沿用已保存的权限和连接确认设置，运行时保留通知。小米等机型建议同时开启「忽略电池优化 / 省电策略无限制」与系统自启动。</small>
+        <div class="row" style="margin-top:8px">
+          <button type="button" class="btn" onclick="requestKeepAlive()">忽略电池优化</button>
+          <button type="button" class="btn" onclick="openOemKeepAlive()">系统自启/省电策略</button>
+        </div>
         <div class="row" style="margin-top:10px">
           <button class="btn btn-primary" onclick="saveAndApply()">保存并应用</button>
         </div>
@@ -997,18 +1017,36 @@
           showAlert('warn', '未配置中继', '请先填写中继服务器地址', 2600);
           return;
         }
-        const rootMode = document.getElementById('rootMode').checked;
-        const storageOk = AndroidBridge.hasStoragePermission ? AndroidBridge.hasStoragePermission() : (cur.storage_granted !== false);
-        if (!rootMode && !storageOk) {
-          const go = await appConfirm(
-            '未开启「所有文件访问权限」',
-            '非 Root 模式下若未开启此权限，其他设备连接后浏览手机存储目录会显示为空。点击「确认」前往系统设置开启，点击「取消」则继续启动。'
-          );
-          if (go) {
+        const runMode = (document.getElementById('runMode')?.value || 'normal');
+        if (runMode === 'shizuku') {
+          const shSt = AndroidBridge.getShizukuStatus ? AndroidBridge.getShizukuStatus() : (cur.shizuku_status || 'not_running');
+          if (shSt !== 'ready') {
             toggleBusy = false;
             btn.disabled = false;
-            requestStoragePerm();
+            if (shSt === 'unauthorized') {
+              const ok = await appConfirm('需要 Shizuku 授权', '当前已选择 Shizuku 模式，但尚未授权 AgentRelay 使用 Shizuku。点击「确认」发起 Shizuku 授权弹窗。');
+              if (ok && AndroidBridge.requestShizukuPermission) AndroidBridge.requestShizukuPermission();
+            } else if (shSt === 'not_running') {
+              const ok = await appConfirm('Shizuku 服务未启动', '请先打开 Shizuku 应用并通过无线调试启动服务，再返回启动被控。点击「确认」打开 Shizuku。');
+              if (ok && AndroidBridge.openShizukuManager) AndroidBridge.openShizukuManager();
+            } else {
+              showAlert('warn', '未安装 Shizuku', '请先安装 Shizuku 或在设置中切换为普通模式', 3400);
+            }
             return;
+          }
+        } else if (runMode === 'normal') {
+          const storageOk = AndroidBridge.hasStoragePermission ? AndroidBridge.hasStoragePermission() : (cur.storage_granted !== false);
+          if (!storageOk) {
+            const go = await appConfirm(
+              '未开启「所有文件访问权限」',
+              '普通模式下若未开启此权限，其他设备连接后浏览手机存储目录会显示为空。点击「确认」前往系统设置开启，点击「取消」则继续启动。'
+            );
+            if (go) {
+              toggleBusy = false;
+              btn.disabled = false;
+              requestStoragePerm();
+              return;
+            }
           }
         }
         if (!saveSettingsOnly()) { toggleBusy = false; btn.disabled = false; return; }
@@ -1017,18 +1055,41 @@
       }
       setTimeout(() => { toggleBusy = false; btn.disabled = false; poll(); }, 900);
     }
+    let prevRunMode = 'normal';
+    async function onRunModeChange() {
+      const sel = document.getElementById('runMode');
+      if (!sel) return;
+      const next = sel.value;
+      if (next === 'root' && prevRunMode !== 'root') {
+        sel.value = prevRunMode;
+        const ok = await appConfirm('确认启用 Root 模式', '将以 Root (su) 身份运行被控服务，确认切换？');
+        if (!ok) { syncPermissions(); return; }
+        sel.value = 'root';
+      } else if (next === 'shizuku' && prevRunMode !== 'shizuku') {
+        sel.value = prevRunMode;
+        const ok = await appConfirm('确认启用 Shizuku 模式', '将通过 Shizuku (ADB shell) 运行被控服务，可免 Root 访问 Android/data 与远程屏幕（小米机型模拟触控需开启「USB 调试（安全设置）」）。确认切换？');
+        if (!ok) { syncPermissions(); return; }
+        sel.value = 'shizuku';
+      }
+      prevRunMode = sel.value;
+      syncPermissions();
+      paintShizukuStatus();
+    }
     function syncPermissions() {
       const hasRootDir = !!document.getElementById('rootDir').value.trim();
       const ro = document.getElementById('readOnly').checked;
-      const rootMode = document.getElementById('rootMode').checked;
+      const runMode = document.getElementById('runMode')?.value || 'normal';
+      const privileged = runMode === 'root' || runMode === 'shizuku';
       const exec = document.getElementById('allowExec');
       exec.disabled = hasRootDir || ro;
       if (exec.disabled) exec.checked = false;
       const desk = document.getElementById('allowDesktop');
       if (desk) {
-        desk.disabled = !rootMode || hasRootDir || ro;
+        desk.disabled = !privileged || hasRootDir || ro;
         if (desk.disabled) desk.checked = false;
       }
+      const shRow = document.getElementById('shizukuStatusRow');
+      if (shRow) shRow.classList.toggle('hidden', runMode !== 'shizuku');
     }
     for (const id of ['readOnly','rootDir']) document.getElementById(id).addEventListener('input', syncPermissions);
     document.getElementById('server').addEventListener('input', () => {
@@ -1052,15 +1113,13 @@
       r(!!ok);
     }
 
-    for (const id of ['rootMode','allowExec','allowDesktop']) document.getElementById(id).addEventListener('change', async e => {
+    for (const id of ['allowExec','allowDesktop']) document.getElementById(id).addEventListener('change', async e => {
       const el = e.target;
       if (!el.checked) { syncPermissions(); return; }
       el.checked = false;
-      const title = id === 'rootMode' ? '确认启用 Root 模式'
-        : id === 'allowDesktop' ? '确认开启远程屏幕操控'
-        : '确认授权完整控制';
-      const msg = id === 'rootMode' ? '将以 Root 身份运行被控服务，确认授权？'
-        : id === 'allowDesktop' ? '允许主控端获取手机屏幕画面并模拟触控与按键（需已开启 Root 模式），确认授权？'
+      const title = id === 'allowDesktop' ? '确认开启远程屏幕操控' : '确认授权完整控制';
+      const msg = id === 'allowDesktop'
+        ? '允许主控端获取手机屏幕画面并模拟触控与按键（需 Shizuku 或 Root 模式），确认授权？'
         : '允许远程执行系统命令，确认授权？';
       const ok = await appConfirm(title, msg);
       if (ok) el.checked = true;
@@ -1071,18 +1130,21 @@
       if (!el.checked) return
       el.checked = false
       const when = id === 'startOnBoot' ? '开机解锁后' : '打开应用时'
-      const mode = document.getElementById('rootMode').checked ? '将使用 Root 模式。' : ''
+      const rm = document.getElementById('runMode')?.value || 'normal'
+      const mode = rm === 'root' ? '将使用 Root 模式。' : (rm === 'shizuku' ? '将使用 Shizuku 模式。' : '')
       el.checked = await appConfirm('确认自动启动被控？',when+'会自动启动被控服务并连接中继。'+mode+'保存后生效。')
     })
     function saveSettingsOnly() {
       syncPermissions();
+      const runMode = document.getElementById('runMode')?.value || 'normal';
       const ok = AndroidBridge.saveSettings(JSON.stringify({
         server: document.getElementById('server').value.trim(),
         server_key: document.getElementById('serverKey').value.trim(),
         default_dir: document.getElementById('defaultDir').value.trim() || '/sdcard/Download',
         root_dir: document.getElementById('rootDir').value.trim(),
         static_code: document.getElementById('staticCode').value.trim(),
-        root_mode: document.getElementById('rootMode').checked,
+        run_mode: runMode,
+        root_mode: runMode === 'root',
         tls_pin: document.getElementById('tlsPin').value.trim(),
         allow_exec: document.getElementById('allowExec').checked,
         allow_desktop: document.getElementById('allowDesktop').checked,
@@ -1170,7 +1232,10 @@
           document.getElementById('txDefaultDir').value = dd;
           document.getElementById('rootDir').value = cur.settings.root_dir || '';
           document.getElementById('staticCode').value = cur.settings.static_code || '';
-          document.getElementById('rootMode').checked = !!cur.settings.root_mode;
+          const rmVal = cur.settings.run_mode || (cur.settings.root_mode ? 'root' : 'normal');
+          prevRunMode = rmVal;
+          const rmSel = document.getElementById('runMode');
+          if (rmSel) rmSel.value = rmVal;
           document.getElementById('tlsPin').value = cur.settings.tls_pin || '';
           document.getElementById('allowExec').checked = !!cur.settings.allow_exec;
           document.getElementById('allowDesktop').checked = !!cur.settings.allow_desktop;
