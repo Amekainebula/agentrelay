@@ -241,13 +241,17 @@ public class MainActivity extends Activity {
                 ed.putString("root_dir", o.optString("root_dir", "").trim());
                 ed.putString("default_dir", o.optString("default_dir", "/sdcard/Download").trim());
                 Secrets.put(ed, server, "static_code", code);
-                ed.putBoolean("allow_exec", o.optBoolean("allow_exec", false) && !o.optBoolean("read_only", false) && o.optString("root_dir", "").trim().isEmpty());
-                ed.putBoolean("read_only", o.optBoolean("read_only", false));
+                boolean rootMode = o.optBoolean("root_mode", false);
+                boolean readOnly = o.optBoolean("read_only", false);
+                boolean noRootDir = o.optString("root_dir", "").trim().isEmpty();
+                ed.putBoolean("allow_exec", o.optBoolean("allow_exec", false) && !readOnly && noRootDir);
+                ed.putBoolean("allow_desktop", o.optBoolean("allow_desktop", false) && rootMode && !readOnly && noRootDir);
+                ed.putBoolean("read_only", readOnly);
                 ed.putBoolean("require_confirm", o.optBoolean("require_confirm", false));
                 ed.putBoolean("start_on_boot", o.optBoolean("start_on_boot", false));
                 ed.putBoolean("start_on_open", o.optBoolean("start_on_open", false));
                 ed.remove("launch_error");
-                ed.putBoolean("root_mode", o.optBoolean("root_mode", false));
+                ed.putBoolean("root_mode", rootMode);
                 boolean ok = ed.commit();
                 if (ok) remoteBridge.stop();
                 return ok;
@@ -462,6 +466,94 @@ public class MainActivity extends Activity {
             try {
                 MediaScannerConnection.scanFile(MainActivity.this, new String[]{ path.trim() }, null, null);
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public String openLocalFile(String rawPath) {
+            try {
+                if (rawPath == null || rawPath.trim().isEmpty()) {
+                    return new JSONObject().put("ok", false).put("error", "文件路径为空").toString();
+                }
+                java.io.File target = new java.io.File(rawPath.trim());
+                if (!target.exists() || !target.isFile() || !target.canRead()) {
+                    boolean rootMode = getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getBoolean("root_mode", false);
+                    if (rootMode) {
+                        java.io.File staged = stageReadableCopyViaRoot(rawPath.trim());
+                        if (staged != null && staged.exists() && staged.isFile() && staged.canRead()) {
+                            target = staged;
+                        }
+                    }
+                }
+                if (!target.exists() || !target.isFile()) {
+                    return new JSONObject().put("ok", false).put("error", "本地文件不存在或已被删除").toString();
+                }
+                if (!target.canRead()) {
+                    return new JSONObject().put("ok", false).put("error", "无权限读取该文件，请在系统文件管理器中打开").toString();
+                }
+                final java.io.File openFile = target;
+                final Uri uri = LocalFileProvider.registerFile(openFile);
+                final String mime = LocalFileProvider.guessMimeType(openFile.getName());
+                final String[] launchErr = { null };
+                final Object lock = new Object();
+                runOnUiThread(() -> {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW);
+                        intent.setDataAndType(uri, mime);
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        try {
+                            startActivity(intent);
+                        } catch (android.content.ActivityNotFoundException e) {
+                            Intent fallback = new Intent(Intent.ACTION_VIEW);
+                            fallback.setDataAndType(uri, "*/*");
+                            fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(Intent.createChooser(fallback, "选择打开方式"));
+                        }
+                    } catch (android.content.ActivityNotFoundException e) {
+                        launchErr[0] = "手机上没有可打开该类型文件的应用";
+                    } catch (Exception e) {
+                        launchErr[0] = e.getMessage() != null ? e.getMessage() : "打开文件失败";
+                    }
+                    synchronized (lock) { lock.notifyAll(); }
+                });
+                synchronized (lock) {
+                    try { lock.wait(1500); } catch (InterruptedException ignored) {}
+                }
+                if (launchErr[0] != null) {
+                    return new JSONObject().put("ok", false).put("error", launchErr[0]).toString();
+                }
+                return new JSONObject().put("ok", true).toString();
+            } catch (Exception e) {
+                try {
+                    return new JSONObject().put("ok", false).put("error", e.getMessage() != null ? e.getMessage() : "打开文件失败").toString();
+                } catch (Exception ignored) {
+                    return "{\"ok\":false,\"error\":\"打开文件失败\"}";
+                }
+            }
+        }
+
+        private java.io.File stageReadableCopyViaRoot(String srcPath) {
+            try {
+                java.io.File dir = new java.io.File(getCacheDir(), "open_preview");
+                if (!dir.exists() && !dir.mkdirs()) return null;
+                java.io.File[] oldFiles = dir.listFiles();
+                if (oldFiles != null && oldFiles.length > 16) {
+                    for (java.io.File f : oldFiles) {
+                        if (System.currentTimeMillis() - f.lastModified() > 600_000L) f.delete();
+                    }
+                }
+                String base = new java.io.File(srcPath).getName();
+                if (base == null || base.isEmpty() || base.equals(".") || base.equals("..")) return null;
+                base = base.replaceAll("[/\\\\\\x00]", "_");
+                java.io.File dst = new java.io.File(dir, base);
+                String qSrc = "'" + srcPath.replace("'", "'\\''") + "'";
+                String qDst = "'" + dst.getAbsolutePath().replace("'", "'\\''") + "'";
+                String cmd = "test -f " + qSrc + " && sz=$(stat -c %s " + qSrc + " 2>/dev/null || wc -c < " + qSrc + ") && [ \"$sz\" -le 209715200 ] && cp -f " + qSrc + " " + qDst + " && chmod 644 " + qDst;
+                Process p = new ProcessBuilder("su", "-c", cmd).start();
+                if (p.waitFor() == 0 && dst.exists() && dst.canRead()) {
+                    return dst;
+                }
+            } catch (Exception ignored) {}
+            return null;
         }
 
         @JavascriptInterface

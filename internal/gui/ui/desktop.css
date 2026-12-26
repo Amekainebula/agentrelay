@@ -316,6 +316,9 @@ section[data-page=desktop]{display:flex;flex-direction:column;flex:1;min-height:
 .rd-keys-menu{position:absolute;top:calc(100% + 6px);right:0;min-width:210px;padding:6px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);box-shadow:0 14px 32px rgba(15,23,42,.22);z-index:40;display:flex;flex-direction:column;gap:2px}
 [data-theme=dark] .rd-keys-menu,.rd-stage:fullscreen .rd-keys-menu{background:#161d29;border-color:#334155;color:#eef3fd;box-shadow:0 16px 36px rgba(0,0,0,.55)}
 .rd-keys-menu button{display:flex;align-items:center;justify-content:space-between;gap:14px;width:100%;padding:7px 10px;border:none;border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:12.5px;cursor:pointer;text-align:left}
+.rd-km-sec{font-size:11px;font-weight:700;color:var(--muted);padding:6px 10px 3px;letter-spacing:.02em}
+.rd-km-sec:first-child{padding-top:3px}
+.rd-stage:fullscreen .rd-km-sec{color:#94a3b8}
 .rd-keys-menu button:hover{background:var(--tint);color:var(--accent)}
 .rd-stage:fullscreen .rd-keys-menu button:hover{background:#23334d;color:#93c5fd}
 .rd-keys-menu kbd{font:600 11px/1.2 var(--mono);color:var(--muted);padding:2px 5px;border-radius:4px;border:1px solid var(--border);background:var(--surface-soft)}

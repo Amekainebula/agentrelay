@@ -182,6 +182,9 @@ var monitorEnumCB = syscall.NewCallback(func(hmon, hdc, lprc, lparam uintptr) ui
 	return 1
 })
 
+// Supported reports whether this host can capture screen and inject input.
+func Supported() bool { return true }
+
 // ListScreens enumerates all active Windows monitors and cursor position.
 func ListScreens() (ScreenInfo, error) {
 	ensureDPIAwareness()

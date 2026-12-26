@@ -1092,8 +1092,17 @@ function rdSyncControlsUI(){
     canvas.classList.toggle('controlling', rdControlMode)
     canvas.classList.toggle('view-only', !rdControlMode)
   }
+  const targetOS = String(state.controller?.target?.os || state.controller?.sys_info?.os || '').toLowerCase()
+  const isAndroidTarget = targetOS === 'linux' || targetOS === 'android'
+  ui('rdAndroidKeys')?.classList.toggle('hidden', !isAndroidTarget)
+  ui('rdWinKeys')?.classList.toggle('hidden', isAndroidTarget)
   const hint = ui('rdHintFoot')
-  if (hint) hint.classList.toggle('hidden', !rdConnected || !rdControlMode)
+  if (hint) {
+    hint.textContent = isAndroidTarget
+      ? '左键点击=触控 · 按住拖动=滑动 · 长按=长按 · 右键=返回 · 中键=主页 · 滚轮=滚动'
+      : '点击画面以捕获键盘 · 支持中文输入法 · 对方按 Esc 可随时暂停操控'
+    hint.classList.toggle('hidden', !rdConnected || !rdControlMode)
+  }
 }
 
 function rdReleaseHeldInputs(){
@@ -1487,7 +1496,11 @@ function rdStartStream(manual){
           rdShowOverlay('对方已暂停桌面操控', tip, { hideHome: true, showRetry: true, showResumeSelf: isSelf, retryLabel: '重试' })
         } else if (msg.code === 'denied') {
           rdSetStatus('err', '未授权桌面')
-          rdShowOverlay('目标设备未开启桌面操控', msg.message || '请在目标设备的设置中开启「桌面画面与键鼠操控」，且不能处于只读或目录限制模式。', { hideHome: true, showRetry: true, retryLabel: '已开启，重试' })
+          const os = String(state.controller?.target?.os || state.controller?.sys_info?.os || '').toLowerCase()
+          const fallbackMsg = (os === 'linux' || os === 'android')
+            ? '请在手机端设置中开启「Root 模式」与「远程屏幕画面与触控」（且不能处于只读或目录限制模式），或申请单次提权。'
+            : '请在目标设备的设置中开启「桌面画面与键鼠操控」，且不能处于只读或目录限制模式。'
+          rdShowOverlay('目标设备未开启桌面操控', msg.message || fallbackMsg, { hideHome: true, showRetry: true, retryLabel: '已开启，重试' })
         } else if (msg.code === 'disconnected') {
           rdSetStatus('', '已断开')
           rdShowOverlay('远程连接已断开', msg.message || '请回到首页重新连接目标设备。', { hideHome: false, showRetry: false })
@@ -1866,9 +1879,9 @@ let lastCtrlPermEventSeq = -1
 
 function getCtrlMissingPerms(si, targetOS){
   const os = String(targetOS || si?.os || '').toLowerCase()
-  const isWinTarget = !os || os === 'windows'
+  const canDesktopTarget = !os || os === 'windows' || os === 'linux' || os === 'android'
   const needWrite = !!si?.read_only || !!si?.permissions?.file_read_only || si?.permissions?.allow_files===false
-  const needDesktop = isWinTarget && (!si?.allow_desktop || !!si?.desktop_view_only)
+  const needDesktop = canDesktopTarget && (!si?.allow_desktop || !!si?.desktop_view_only)
   const needExec = !!si?.files_only || !!si?.read_only
   return { needWrite, needDesktop, needExec, any: needWrite || needDesktop || needExec }
 }

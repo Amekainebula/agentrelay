@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -79,7 +78,7 @@ func (c *Client) effectivePermsLocked() protocol.DevicePermissions {
 func (c *Client) limitPermissions(p protocol.DevicePermissions) (protocol.DevicePermissions, error) {
 	p = protocol.NormalizePermissions(p)
 	if p.FullTrust {
-		p.AllowDesktop = runtime.GOOS == "windows"
+		p.AllowDesktop = desktop.Supported()
 		return p, nil
 	}
 	host := c.defaultHostPerms()
