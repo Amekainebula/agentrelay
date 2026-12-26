@@ -65,6 +65,7 @@ func main() {
 	machine := flag.Bool("status-json", false, "emit structured agent state to stdout")
 	secretInput := flag.Bool("credentials-stdin", false, "read first JSON line from stdin for credentials")
 	trustedFile := flag.String("trusted-file", "", "optional JSON file path to persist host device whitelist")
+	trustedStdio := flag.Bool("trusted-stdio", false, "read initial trusted peers from -credentials-stdin and emit trusted_peers_sync events on stdout")
 	ctrlBridge := flag.Bool("ctrl-bridge", false, "run loopback HTTP/WS remote controller bridge (for Android WebView)")
 	flag.Parse()
 	if *ctrlBridge {
@@ -95,10 +96,14 @@ func main() {
 		}
 		return
 	}
+	var stdinTrustedPeers []protocol.TrustedPeer
 	if *secretInput {
-		var input fileConfig
+		var input struct {
+			fileConfig
+			TrustedPeers []protocol.TrustedPeer `json:"trusted_peers,omitempty"`
+		}
 		var line []byte
-		for len(line) < 65536 {
+		for len(line) < 2<<20 {
 			var b [1]byte
 			if _, err := io.ReadFull(os.Stdin, b[:]); err != nil {
 				os.Exit(2)
@@ -112,6 +117,7 @@ func main() {
 			os.Exit(2)
 		}
 		*serverKey, *staticCode = input.ServerKey, input.StaticCode
+		stdinTrustedPeers = input.TrustedPeers
 	}
 
 	var fc fileConfig
@@ -209,8 +215,12 @@ func main() {
 	}
 	tf := strings.TrimSpace(*trustedFile)
 	if tf != "" {
-		trustedList = loadTrustedPeersFile(tf)
 		protPaths = append(protPaths, filepath.Dir(tf))
+	}
+	if *trustedStdio {
+		trustedList = stdinTrustedPeers
+	} else if tf != "" {
+		trustedList = loadTrustedPeersFile(tf)
 	}
 
 	client, err := agent.New(agent.Config{
@@ -233,6 +243,15 @@ func main() {
 		TrustedPeers:   trustedList,
 		ProtectedPaths: protPaths,
 		SaveTrustedPeers: func(list []protocol.TrustedPeer) error {
+			if *trustedStdio {
+				if enc == nil {
+					return fmt.Errorf("-trusted-stdio requires -status-json")
+				}
+				outMu.Lock()
+				err := enc.Encode(map[string]any{"event": "trusted_peers_sync", "peers": list})
+				outMu.Unlock()
+				return err
+			}
 			if tf != "" {
 				return saveTrustedPeersFile(tf, list)
 			}

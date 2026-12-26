@@ -27,10 +27,11 @@ const (
 	androidInputBin     = "/system/bin/input"
 	androidWMBin        = "/system/bin/wm"
 	androidCmdBin       = "/system/bin/cmd"
+	androidShellUID     = 2000
 )
 
 var (
-	errLinuxNoRootDesktop = errors.New("当前 Linux/Android 环境未启用 Root 远程屏幕操控（需要 Root 权限运行且存在 /system/bin/screencap 与 /system/bin/input）")
+	errLinuxNoRootDesktop = errors.New("当前 Linux/Android 环境未启用特权远程屏幕操控（需要 Root 或 Shizuku 权限运行且存在 /system/bin/screencap 与 /system/bin/input）")
 
 	linuxCaptureMu     sync.Mutex
 	linuxLastCaptureAt time.Time
@@ -60,13 +61,14 @@ func fileExecutable(path string) bool {
 	return err == nil && !info.IsDir() && (info.Mode()&0o111) != 0
 }
 
-func androidRootDesktopAvailable() bool {
-	return os.Geteuid() == 0 && fileExecutable(androidScreencapBin) && fileExecutable(androidInputBin)
+func androidPrivilegedDesktopAvailable() bool {
+	uid := os.Geteuid()
+	return (uid == 0 || uid == androidShellUID) && fileExecutable(androidScreencapBin) && fileExecutable(androidInputBin)
 }
 
 // Supported reports whether this Linux/Android host can capture screen and inject input.
 func Supported() bool {
-	return androidRootDesktopAvailable()
+	return androidPrivilegedDesktopAvailable()
 }
 
 func queryAndroidScreenSize() (int, int, error) {
@@ -136,6 +138,9 @@ func runAndroidInput(args ...string) error {
 	out, err := exec.CommandContext(ctx, androidInputBin, args...).CombinedOutput()
 	if err != nil {
 		detail := strings.TrimSpace(string(out))
+		if strings.Contains(detail, "INJECT_EVENTS") || strings.Contains(detail, "SecurityException") {
+			return errors.New("Android 系统拦截了触控/按键注入（小米/HyperOS 请在「开发者选项」开启「USB 调试（安全设置）」）")
+		}
 		if detail != "" {
 			return fmt.Errorf("Android 输入注入失败: %s (%v)", detail, err)
 		}
@@ -146,7 +151,7 @@ func runAndroidInput(args ...string) error {
 
 // ListScreens returns the primary Android display dimensions.
 func ListScreens() (ScreenInfo, error) {
-	if !androidRootDesktopAvailable() {
+	if !androidPrivilegedDesktopAvailable() {
 		return ScreenInfo{}, errLinuxNoRootDesktop
 	}
 	w, h, err := queryAndroidScreenSize()
@@ -190,7 +195,7 @@ func ReleaseCaptureBuffers() {
 
 // CaptureScreen captures the Android display via raw `/system/bin/screencap` (Root).
 func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
-	if !androidRootDesktopAvailable() {
+	if !androidPrivilegedDesktopAvailable() {
 		return CaptureResult{}, errLinuxNoRootDesktop
 	}
 	opts = NormalizeCaptureOptions(opts)
@@ -390,7 +395,7 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 
 // MouseAction translates PC mouse/trackpad actions into Android touch and navigation events.
 func MouseAction(opts MouseOptions) (MouseResult, error) {
-	if !androidRootDesktopAvailable() {
+	if !androidPrivilegedDesktopAvailable() {
 		return MouseResult{}, errLinuxNoRootDesktop
 	}
 	if opts.PartialPos {
@@ -635,7 +640,7 @@ func MouseAction(opts MouseOptions) (MouseResult, error) {
 
 // KeyboardAction injects keys, Android navigation shortcuts, or ASCII text via `/system/bin/input`.
 func KeyboardAction(opts KeyboardOptions) (KeyboardResult, error) {
-	if !androidRootDesktopAvailable() {
+	if !androidPrivilegedDesktopAvailable() {
 		return KeyboardResult{}, errLinuxNoRootDesktop
 	}
 	op := strings.ToLower(strings.TrimSpace(opts.Op))

@@ -40,6 +40,10 @@ public class AgentRelayService extends Service {
     public static final String ACTION_START = "com.agentrelay.app.START";
     public static final String ACTION_STOP = "com.agentrelay.app.STOP";
     public static final String ACTION_RESTART = "com.agentrelay.app.RESTART";
+    public static final String RUN_MODE_NORMAL = "normal";
+    public static final String RUN_MODE_SHIZUKU = "shizuku";
+    public static final String RUN_MODE_ROOT = "root";
+    private static final String SHIZUKU_TMP_DIR = "/data/local/tmp/agentrelay-tmp";
 
     private static final Pattern PAT_UPLOAD_DONE = Pattern.compile("^UPLOAD DONE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
     private static final Pattern PAT_WRITE = Pattern.compile("^WRITE\\s+(.+?)\\s+\\((\\d+)\\s+bytes\\)$");
@@ -58,7 +62,7 @@ public class AgentRelayService extends Service {
     private static volatile String sPaired = "";
     private static volatile String sPendingConfirm = "";
     private static long sDeadline;
-    private static boolean sReadOnly, sFilesOnly, sRequireConfirm, sAllowDesktop;
+    private static boolean sReadOnly, sFilesOnly, sRequireConfirm, sAllowDesktop, sDesktopActive;
     private static JSONArray sActive;
     private static JSONArray sTrustedPeers = new JSONArray();
     private static volatile String sPairedKeyId = "";
@@ -79,6 +83,7 @@ public class AgentRelayService extends Service {
     private static volatile boolean sTransfersLoaded = false;
     private static volatile BufferedWriter sStdin = null;
     private static volatile Process sProcess = null;
+    private static volatile String sRunningMode = RUN_MODE_NORMAL;
     private static volatile AgentRelayService sInstance = null;
 
     private PowerManager.WakeLock wakeLock;
@@ -127,9 +132,37 @@ public class AgentRelayService extends Service {
                 && ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
+    public static boolean isBatteryOptimizationIgnored(Context ctx) {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void refreshOverlay(Context ctx) {
+        boolean show;
+        boolean desktopAct;
+        synchronized (LOCK) {
+            show = sRunning && sReady && !sPaired.isEmpty();
+            desktopAct = sDesktopActive;
+        }
+        ControlOverlay.update(ctx, show, desktopAct, () -> sendCommand("d"));
+    }
+
+    public static String getRunMode(SharedPreferences sp) {
+        String mode = sp.getString("run_mode", "").trim().toLowerCase(java.util.Locale.US);
+        if (RUN_MODE_SHIZUKU.equals(mode) || RUN_MODE_ROOT.equals(mode) || RUN_MODE_NORMAL.equals(mode)) {
+            return mode;
+        }
+        return sp.getBoolean("root_mode", false) ? RUN_MODE_ROOT : RUN_MODE_NORMAL;
+    }
+
     public static boolean isRunningNonRoot(Context ctx) {
         synchronized (LOCK) {
-            return sRunning && !ctx.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("root_mode", false);
+            return sRunning && RUN_MODE_NORMAL.equals(sRunningMode);
         }
     }
 
@@ -170,8 +203,10 @@ public class AgentRelayService extends Service {
             final boolean allowExec = sp.getBoolean("allow_exec", false);
             final boolean readOnly = sp.getBoolean("read_only", false);
             final boolean confirm = sp.getBoolean("require_confirm", true);
-            final boolean rootMode = sp.getBoolean("root_mode", false);
-            final boolean allowDesktop = sp.getBoolean("allow_desktop", false) && rootMode && !readOnly && rootDir.isEmpty();
+            final String runMode = getRunMode(sp);
+            final boolean rootMode = RUN_MODE_ROOT.equals(runMode);
+            final boolean shizukuMode = RUN_MODE_SHIZUKU.equals(runMode);
+            final boolean allowDesktop = sp.getBoolean("allow_desktop", false) && (rootMode || shizukuMode) && !readOnly && rootDir.isEmpty();
 
             if (server.isEmpty()) {
                 sLastError = "请先填写中继服务器地址";
@@ -179,9 +214,31 @@ public class AgentRelayService extends Service {
                 stopSelf();
                 return;
             }
+            if (shizukuMode) {
+                String st = ShizukuClient.getStatus(this);
+                if ("not_installed".equals(st)) {
+                    sLastError = "未安装 Shizuku，请先安装并启动 Shizuku 或切换运行模式";
+                    stopForeground(true);
+                    stopSelf();
+                    return;
+                }
+                if ("not_running".equals(st)) {
+                    sLastError = "Shizuku 服务未运行，请先打开 Shizuku 并通过无线调试启动";
+                    stopForeground(true);
+                    stopSelf();
+                    return;
+                }
+                if ("unauthorized".equals(st)) {
+                    sLastError = "尚未授予 Shizuku 权限，请点击「去授权」后再启动被控";
+                    stopForeground(true);
+                    stopSelf();
+                    return;
+                }
+            }
 
             final String binPath = new File(getApplicationInfo().nativeLibraryDir, "libagentrelay.so").getAbsolutePath();
             final String trustedPath = new File(getFilesDir(), TRUSTED_PEERS_FILE).getAbsolutePath();
+            final JSONArray initialTrustedPeers = shizukuMode ? readTrustedPeersDisk(this) : null;
             final String savedDeviceId = sp.getString("device_id", "").trim();
             final List<String> args = new ArrayList<>();
             args.add(binPath);
@@ -197,6 +254,9 @@ public class AgentRelayService extends Service {
             args.add(server);
             args.add("-status-json");
             args.add("-credentials-stdin");
+            if (shizukuMode) {
+                args.add("-trusted-stdio");
+            }
             args.add("-trusted-file");
             args.add(trustedPath);
             if (savedDeviceId.matches("\\d{9}")) {
@@ -219,8 +279,10 @@ public class AgentRelayService extends Service {
             final long myGen = ++sRunGen;
             final Process prevProc = sProcess;
             final BufferedWriter prevIn = sStdin;
+            final String prevMode = sRunningMode;
             sProcess = null;
             sStdin = null;
+            sRunningMode = runMode;
 
             sRunning = true;
             sReady = false;
@@ -228,6 +290,7 @@ public class AgentRelayService extends Service {
             sDeviceId = "";
             sAccessCode = "";
             sPaired = "";
+            sDesktopActive = false;
             sPendingConfirm = "";
             sPairedKeyId = "";
             sPairedTrusted = false;
@@ -240,8 +303,9 @@ public class AgentRelayService extends Service {
             sLastElevKey = "";
             sLastBindOffer = null;
             sLastError = "";
-            appendLog("INFO", "启动 AgentRelay (" + (rootMode ? "Root" : "普通") + "模式)...");
-            if (!rootMode && !hasAllFilesPermission(this)) {
+            String modeLabel = rootMode ? "Root" : (shizukuMode ? "Shizuku" : "普通");
+            appendLog("INFO", "启动 AgentRelay (" + modeLabel + "模式)...");
+            if (!rootMode && !shizukuMode && !hasAllFilesPermission(this)) {
                 appendLog("SAFE", "未授予「所有文件访问权限」，非 Root 模式下外部存储文件列表可能为空，请前往授权后重启被控");
             }
 
@@ -250,20 +314,36 @@ public class AgentRelayService extends Service {
             }
 
             workerThread = new Thread(() -> {
-                // Ensure any previous process (including orphaned root children) is terminated before spawning the new one.
+                // Ensure any previous process (including orphaned root/shizuku children) is terminated before spawning the new one.
                 if (prevIn != null || prevProc != null) {
-                    terminatePair(prevIn, prevProc, rootMode);
-                } else if (rootMode) {
-                    killOrphanRootAgent();
+                    terminatePair(prevIn, prevProc, prevMode);
+                } else if (rootMode || shizukuMode) {
+                    killOrphanPrivilegedAgent(runMode);
                 }
                 synchronized (LOCK) {
                     if (sRunGen != myGen) return;
                 }
                 try {
-                    File defaultWorkDir = resolveDefaultDir(defaultDir, rootDir, rootMode);
+                    File defaultWorkDir = resolveDefaultDir(defaultDir, rootDir, rootMode, shizukuMode);
                     final String hostModel = (Build.MODEL != null && !Build.MODEL.trim().isEmpty()) ? Build.MODEL.trim() : "Android";
-                    ProcessBuilder pb;
-                    if (rootMode) {
+                    Process p;
+                    if (shizukuMode) {
+                        StringBuilder cmd = new StringBuilder();
+                        cmd.append("mkdir -p ").append(shellQuote(SHIZUKU_TMP_DIR))
+                           .append(" && chmod 700 ").append(shellQuote(SHIZUKU_TMP_DIR)).append(" 2>/dev/null || true; ")
+                           .append("mkdir -p ").append(shellQuote(defaultWorkDir.getAbsolutePath())).append(" 2>/dev/null || true; ")
+                           .append("cd ").append(shellQuote(defaultWorkDir.getAbsolutePath()))
+                           .append(" && TMPDIR=").append(shellQuote(SHIZUKU_TMP_DIR))
+                           .append(" HOME=").append(shellQuote(defaultWorkDir.getAbsolutePath()))
+                           .append(" AGENTRELAY_HOSTNAME=").append(shellQuote(hostModel))
+                           .append(" exec ");
+                        for (int i = 0; i < args.size(); i++) {
+                            if (i > 0) cmd.append(' ');
+                            cmd.append(shellQuote(args.get(i)));
+                        }
+                        cmd.append(" 2>&1");
+                        p = ShizukuClient.newProcess(new String[]{"sh", "-c", cmd.toString()}, null, null);
+                    } else if (rootMode) {
                         StringBuilder cmd = new StringBuilder();
                         cmd.append("cd ").append(shellQuote(defaultWorkDir.getAbsolutePath()))
                            .append(" && AGENTRELAY_HOSTNAME=").append(shellQuote(hostModel)).append(' ');
@@ -271,23 +351,35 @@ public class AgentRelayService extends Service {
                             if (i > 0) cmd.append(' ');
                             cmd.append(shellQuote(args.get(i)));
                         }
-                        pb = new ProcessBuilder("su", "-c", cmd.toString());
+                        ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd.toString());
+                        pb.environment().put("HOME", defaultWorkDir.getAbsolutePath());
+                        pb.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
+                        pb.environment().put("AGENTRELAY_HOSTNAME", hostModel);
+                        pb.directory(defaultWorkDir);
+                        pb.redirectErrorStream(true);
+                        p = pb.start();
                     } else {
-                        pb = new ProcessBuilder(args);
+                        ProcessBuilder pb = new ProcessBuilder(args);
+                        pb.environment().put("HOME", defaultWorkDir.getAbsolutePath());
+                        pb.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
+                        pb.environment().put("AGENTRELAY_HOSTNAME", hostModel);
+                        pb.directory(defaultWorkDir);
+                        pb.redirectErrorStream(true);
+                        p = pb.start();
                     }
-                    pb.environment().put("HOME", defaultWorkDir.getAbsolutePath());
-                    pb.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
-                    pb.environment().put("AGENTRELAY_HOSTNAME", hostModel);
-                    pb.directory(defaultWorkDir);
-                    pb.redirectErrorStream(true);
-                    Process p = pb.start();
                     BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), "UTF-8"));
                     synchronized (LOCK) {
                         if (sRunGen != myGen) {
-                            terminatePair(bw, p, rootMode);
+                            terminatePair(bw, p, runMode);
                             return;
                         }
-                        bw.write(new JSONObject().put("server_key", serverKey).put("static_code", staticCode).toString());
+                        JSONObject creds = new JSONObject()
+                                .put("server_key", serverKey)
+                                .put("static_code", staticCode);
+                        if (shizukuMode && initialTrustedPeers != null) {
+                            creds.put("trusted_peers", initialTrustedPeers);
+                        }
+                        bw.write(creds.toString());
                         bw.newLine();
                         bw.flush();
                         sProcess = p;
@@ -334,6 +426,7 @@ public class AgentRelayService extends Service {
                             sProcess = null;
                             sStdin = null;
                             sPaired = "";
+                            sDesktopActive = false;
                             sPendingConfirm = "";
                             sPairedKeyId = "";
                             sPairedTrusted = false;
@@ -352,6 +445,7 @@ public class AgentRelayService extends Service {
                         if (wakeLock != null && wakeLock.isHeld()) {
                             try { wakeLock.release(); } catch (Exception ignored) {}
                         }
+                        ControlOverlay.hide();
                         updateNotification("已停止");
                     }
                 }
@@ -376,6 +470,17 @@ public class AgentRelayService extends Service {
                 }
                 return;
             }
+            if ("trusted_peers_sync".equals(evt)) {
+                JSONArray peers = state.optJSONArray("peers");
+                if (peers == null) peers = new JSONArray();
+                try {
+                    writeTrustedPeersDisk(this, peers);
+                    sTrustedPeers = peers;
+                } catch (Exception err) {
+                    reportWhitelistError(err);
+                }
+                return;
+            }
             if (!state.has("ready")) return;
             sReady = state.getBoolean("ready");
             sActive = state.optJSONArray("active_transfers");
@@ -383,6 +488,7 @@ public class AgentRelayService extends Service {
             sFilesOnly = state.optBoolean("files_only", true);
             sRequireConfirm = state.optBoolean("require_confirm", true);
             sAllowDesktop = state.optBoolean("allow_desktop", false);
+            sDesktopActive = state.optBoolean("desktop_active", false);
             sRotations = state.optLong("rotations");
             sDeviceId = sReady ? state.optString("formatted_id") : "";
             sAccessCode = sReady ? state.optString("formatted_code") : "";
@@ -437,6 +543,7 @@ public class AgentRelayService extends Service {
                 trackTransfer(msg);
             }
             updateNotification();
+            ControlOverlay.update(this, sRunning && sReady && !sPaired.isEmpty(), sDesktopActive, () -> sendCommand("d"));
         } catch (org.json.JSONException e) {
             String trimmed = raw == null ? "" : raw.trim();
             if (trimmed.isEmpty()) return;
@@ -471,11 +578,12 @@ public class AgentRelayService extends Service {
     private void stopAgentProcess() {
         final Process oldProc;
         final BufferedWriter oldIn;
-        final boolean wasRoot = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("root_mode", false);
+        final String oldMode;
         synchronized (LOCK) {
             sRunGen++;
             oldProc = sProcess;
             oldIn = sStdin;
+            oldMode = sRunningMode;
             sRunning = false;
             sReady = false;
             sDeviceId = "";
@@ -483,6 +591,7 @@ public class AgentRelayService extends Service {
             sProcess = null;
             sStdin = null;
             sPaired = "";
+            sDesktopActive = false;
             sPendingConfirm = "";
             sPairedKeyId = "";
             sPairedTrusted = false;
@@ -497,15 +606,16 @@ public class AgentRelayService extends Service {
             sLastError = "";
         }
         cancelAlertNotification();
+        ControlOverlay.hide();
         if (oldIn != null || oldProc != null) {
-            new Thread(() -> terminatePair(oldIn, oldProc, wasRoot), "AgentRelayStopper").start();
+            new Thread(() -> terminatePair(oldIn, oldProc, oldMode), "AgentRelayStopper").start();
         }
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
         }
     }
 
-    private static void terminatePair(BufferedWriter bw, Process p, boolean rootMode) {
+    private static void terminatePair(BufferedWriter bw, Process p, String runMode) {
         if (bw != null) {
             try { bw.write("q\n"); bw.flush(); } catch (Exception ignored) {}
             try { bw.close(); } catch (Exception ignored) {}
@@ -515,16 +625,24 @@ public class AgentRelayService extends Service {
             try { p.destroy(); } catch (Exception ignored) {}
             try { p.destroyForcibly(); } catch (Exception ignored) {}
         }
-        if (rootMode) {
-            killOrphanRootAgent();
+        if (RUN_MODE_ROOT.equals(runMode) || RUN_MODE_SHIZUKU.equals(runMode)) {
+            killOrphanPrivilegedAgent(runMode);
         }
     }
 
-    private static void killOrphanRootAgent() {
+    private static void killOrphanPrivilegedAgent(String runMode) {
+        final String cmd = "pkill -f 'libagentrelay\\.so.*-status-json' 2>/dev/null || true";
         try {
             // Only terminate host agent instances (-status-json), never the -ctrl-bridge process.
-            Process kp = new ProcessBuilder("su", "-c", "pkill -f 'libagentrelay\\.so.*-status-json' 2>/dev/null || true").start();
-            kp.waitFor();
+            if (RUN_MODE_SHIZUKU.equals(runMode)) {
+                if (ShizukuClient.isBinderAlive() && ShizukuClient.checkPermission()) {
+                    Process kp = ShizukuClient.newProcess(new String[]{"sh", "-c", cmd}, null, null);
+                    kp.waitFor();
+                }
+            } else if (RUN_MODE_ROOT.equals(runMode)) {
+                Process kp = new ProcessBuilder("su", "-c", cmd).start();
+                kp.waitFor();
+            }
         } catch (Exception ignored) {}
     }
 
@@ -714,11 +832,20 @@ public class AgentRelayService extends Service {
 
     public static String getStateJson(Context ctx, boolean includeCredentials) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, MODE_PRIVATE);
+        final boolean storageGranted = hasAllFilesPermission(ctx);
+        final boolean overlayGranted = ControlOverlay.canDraw(ctx);
+        final boolean batteryIgnored = isBatteryOptimizationIgnored(ctx);
+        final String shizukuStatus = ShizukuClient.getStatus(ctx);
+        final int shizukuUid = ShizukuClient.getUid();
         JSONObject out = new JSONObject();
         synchronized (LOCK) {
             try {
                 out.put("running", sRunning);
-                out.put("storage_granted", hasAllFilesPermission(ctx));
+                out.put("storage_granted", storageGranted);
+                out.put("overlay_granted", overlayGranted);
+                out.put("battery_ignored", batteryIgnored);
+                out.put("shizuku_status", shizukuStatus);
+                out.put("shizuku_uid", shizukuUid);
                 out.put("model", Build.MODEL);
                 out.put("theme", sp.getString("theme", "system"));
                 out.put("system_dark", (ctx.getResources().getConfiguration().uiMode &
@@ -797,7 +924,9 @@ public class AgentRelayService extends Service {
                 st.put("allow_desktop", sp.getBoolean("allow_desktop", false));
                 st.put("read_only", sp.getBoolean("read_only", false));
                 st.put("require_confirm", sp.getBoolean("require_confirm", true));
-                st.put("root_mode", sp.getBoolean("root_mode", false));
+                String rm = getRunMode(sp);
+                st.put("run_mode", rm);
+                st.put("root_mode", RUN_MODE_ROOT.equals(rm));
                 out.put("settings", st);
             } catch (Exception ignored) {}
         }
@@ -882,10 +1011,10 @@ public class AgentRelayService extends Service {
         }
     }
 
-    private File resolveDefaultDir(String defaultDir, String configuredRoot, boolean rootMode) {
+    private File resolveDefaultDir(String defaultDir, String configuredRoot, boolean rootMode, boolean shizukuMode) {
         if (configuredRoot != null && !configuredRoot.isEmpty()) {
             File f = new File(configuredRoot);
-            if (f.isDirectory()) return f;
+            if (f.isDirectory() || rootMode || shizukuMode) return f;
         }
         String chosen = (defaultDir != null && !defaultDir.isEmpty()) ? defaultDir : DEFAULT_ANDROID_DIR;
         File dl = new File(chosen);
@@ -895,6 +1024,9 @@ public class AgentRelayService extends Service {
                     new ProcessBuilder("su", "-c", "mkdir -p " + shellQuote(chosen)).start().waitFor();
                 } catch (Exception ignored) {}
             }
+            return dl;
+        }
+        if (shizukuMode) {
             return dl;
         }
         if (!dl.exists()) {

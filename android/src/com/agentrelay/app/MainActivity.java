@@ -39,6 +39,11 @@ public class MainActivity extends Activity {
     private final RemoteBridgeManager remoteBridge = new RemoteBridgeManager();
     private boolean immersiveFullscreen = false;
     private boolean lastStorageGranted = false;
+    private final Runnable shizukuListener = () -> {
+        if (webView != null) {
+            webView.post(() -> webView.evaluateJavascript("window.poll && window.poll()", null));
+        }
+    };
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -98,6 +103,7 @@ public class MainActivity extends Activity {
         });
         applyTheme(getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getString("theme", "system"));
         lastStorageGranted = AgentRelayService.hasAllFilesPermission(this);
+        ShizukuClient.addStateListener(shizukuListener);
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         setContentView(webView);
         webView.loadUrl("file:///android_asset/index.html");
@@ -108,6 +114,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         checkStorageGrantTransition();
+        AgentRelayService.refreshOverlay(this);
     }
 
     @Override
@@ -205,6 +212,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ShizukuClient.removeStateListener(shizukuListener);
         remoteBridge.stop();
         if (filePathCallback != null) {
             filePathCallback.onReceiveValue(null);
@@ -265,6 +273,119 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getShizukuStatus() {
+            return ShizukuClient.getStatus(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void requestShizukuPermission() {
+            runOnUiThread(() -> {
+                String st = ShizukuClient.getStatus(MainActivity.this);
+                if ("ready".equals(st)) {
+                    Toast.makeText(MainActivity.this, "Shizuku 已授权就绪", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if ("unauthorized".equals(st)) {
+                    if (!ShizukuClient.requestPermission(1001)) {
+                        Toast.makeText(MainActivity.this, "发起 Shizuku 授权失败，请在 Shizuku 应用中手动授权", Toast.LENGTH_LONG).show();
+                    }
+                    return;
+                }
+                if ("not_running".equals(st)) {
+                    if (!ShizukuClient.openManager(MainActivity.this)) {
+                        Toast.makeText(MainActivity.this, "请打开 Shizuku 并通过无线调试启动服务", Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(MainActivity.this, "请在 Shizuku 中启动服务后返回 AgentRelay", Toast.LENGTH_LONG).show();
+                    }
+                    return;
+                }
+                Toast.makeText(MainActivity.this, "未检测到 Shizuku，请先安装 Shizuku 应用", Toast.LENGTH_LONG).show();
+            });
+        }
+
+        @JavascriptInterface
+        public void openShizukuManager() {
+            runOnUiThread(() -> {
+                if (!ShizukuClient.openManager(MainActivity.this)) {
+                    Toast.makeText(MainActivity.this, "未安装 Shizuku 应用", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void requestOverlayPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    try {
+                        Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(i);
+                        return;
+                    } catch (Exception ignored) {}
+                }
+                openAppDetailsSettings();
+            });
+        }
+
+        @JavascriptInterface
+        public void requestBatteryOptimization() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    if (!AgentRelayService.isBatteryOptimizationIgnored(MainActivity.this)) {
+                        try {
+                            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:" + getPackageName()));
+                            startActivity(i);
+                            return;
+                        } catch (Exception ignored) {}
+                        try {
+                            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                            return;
+                        } catch (Exception ignored) {}
+                    }
+                }
+                openBackgroundKeepAliveSettings();
+            });
+        }
+
+        @JavascriptInterface
+        public void openBackgroundKeepAliveSettings() {
+            runOnUiThread(() -> {
+                // Try OEM autostart / background power settings (Xiaomi HyperOS/MIUI, Huawei, OPPO, vivo), fallback to app details.
+                android.content.ComponentName[] targets = new android.content.ComponentName[] {
+                    new android.content.ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"),
+                    new android.content.ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+                    new android.content.ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                    new android.content.ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+                    new android.content.ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")
+                };
+                for (android.content.ComponentName cn : targets) {
+                    try {
+                        Intent i = new Intent();
+                        i.setComponent(cn);
+                        if ("com.miui.powerkeeper".equals(cn.getPackageName())) {
+                            i.putExtra("package_name", getPackageName());
+                            i.putExtra("package_label", "AgentRelay");
+                        }
+                        startActivity(i);
+                        return;
+                    } catch (Exception ignored) {}
+                }
+                openAppDetailsSettings();
+            });
+        }
+
+        private void openAppDetailsSettings() {
+            try {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception e) {
+                Toast.makeText(MainActivity.this, "请在系统应用设置中手动开启权限与后台无限制", Toast.LENGTH_LONG).show();
+            }
+        }
+
+        @JavascriptInterface
         public void requestStoragePermission() {
             runOnUiThread(() -> {
                 if (Build.VERSION.SDK_INT >= 30) {
@@ -311,16 +432,24 @@ public class MainActivity extends Activity {
                 ed.putString("root_dir", o.optString("root_dir", "").trim());
                 ed.putString("default_dir", o.optString("default_dir", "/sdcard/Download").trim());
                 Secrets.put(ed, server, "static_code", code);
-                boolean rootMode = o.optBoolean("root_mode", false);
+                String runMode = o.optString("run_mode", "").trim().toLowerCase(java.util.Locale.US);
+                if (!AgentRelayService.RUN_MODE_SHIZUKU.equals(runMode)
+                        && !AgentRelayService.RUN_MODE_ROOT.equals(runMode)
+                        && !AgentRelayService.RUN_MODE_NORMAL.equals(runMode)) {
+                    runMode = o.optBoolean("root_mode", false) ? AgentRelayService.RUN_MODE_ROOT : AgentRelayService.RUN_MODE_NORMAL;
+                }
+                boolean rootMode = AgentRelayService.RUN_MODE_ROOT.equals(runMode);
+                boolean privileged = rootMode || AgentRelayService.RUN_MODE_SHIZUKU.equals(runMode);
                 boolean readOnly = o.optBoolean("read_only", false);
                 boolean noRootDir = o.optString("root_dir", "").trim().isEmpty();
                 ed.putBoolean("allow_exec", o.optBoolean("allow_exec", false) && !readOnly && noRootDir);
-                ed.putBoolean("allow_desktop", o.optBoolean("allow_desktop", false) && rootMode && !readOnly && noRootDir);
+                ed.putBoolean("allow_desktop", o.optBoolean("allow_desktop", false) && privileged && !readOnly && noRootDir);
                 ed.putBoolean("read_only", readOnly);
                 ed.putBoolean("require_confirm", o.optBoolean("require_confirm", false));
                 ed.putBoolean("start_on_boot", o.optBoolean("start_on_boot", false));
                 ed.putBoolean("start_on_open", o.optBoolean("start_on_open", false));
                 ed.remove("launch_error");
+                ed.putString("run_mode", runMode);
                 ed.putBoolean("root_mode", rootMode);
                 boolean ok = ed.commit();
                 if (ok) remoteBridge.stop();
@@ -546,9 +675,14 @@ public class MainActivity extends Activity {
                 }
                 java.io.File target = new java.io.File(rawPath.trim());
                 if (!target.exists() || !target.isFile() || !target.canRead()) {
-                    boolean rootMode = getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE).getBoolean("root_mode", false);
-                    if (rootMode) {
+                    String runMode = AgentRelayService.getRunMode(getSharedPreferences(AgentRelayService.PREFS, MODE_PRIVATE));
+                    if (AgentRelayService.RUN_MODE_ROOT.equals(runMode)) {
                         java.io.File staged = stageReadableCopyViaRoot(rawPath.trim());
+                        if (staged != null && staged.exists() && staged.isFile() && staged.canRead()) {
+                            target = staged;
+                        }
+                    } else if (AgentRelayService.RUN_MODE_SHIZUKU.equals(runMode)) {
+                        java.io.File staged = stageReadableCopyViaShizuku(rawPath.trim());
                         if (staged != null && staged.exists() && staged.isFile() && staged.canRead()) {
                             target = staged;
                         }
@@ -599,6 +733,56 @@ public class MainActivity extends Activity {
                     return "{\"ok\":false,\"error\":\"打开文件失败\"}";
                 }
             }
+        }
+
+        private java.io.File stageReadableCopyViaShizuku(String srcPath) {
+            if (!ShizukuClient.isBinderAlive() || !ShizukuClient.checkPermission()) return null;
+            final long maxBytes = 209715200L;
+            Process p = null;
+            java.io.File dst = null;
+            try {
+                java.io.File dir = new java.io.File(getCacheDir(), "open_preview");
+                if (!dir.exists() && !dir.mkdirs()) return null;
+                java.io.File[] oldFiles = dir.listFiles();
+                if (oldFiles != null && oldFiles.length > 16) {
+                    for (java.io.File f : oldFiles) {
+                        if (System.currentTimeMillis() - f.lastModified() > 600_000L) f.delete();
+                    }
+                }
+                String base = new java.io.File(srcPath).getName();
+                if (base == null || base.isEmpty() || base.equals(".") || base.equals("..")) return null;
+                base = base.replaceAll("[/\\\\\\x00]", "_");
+                dst = new java.io.File(dir, base);
+                String qSrc = "'" + srcPath.replace("'", "'\\''") + "'";
+                String cmd = "test -f " + qSrc + " && sz=$(stat -c %s " + qSrc + " 2>/dev/null || wc -c < " + qSrc + ") && [ \"$sz\" -le " + maxBytes + " ] && cat " + qSrc + " 2>/dev/null";
+                p = ShizukuClient.newProcess(new String[]{"sh", "-c", cmd}, null, null);
+                long copied = 0;
+                boolean exceeded = false;
+                try (java.io.InputStream in = p.getInputStream();
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(dst)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        copied += n;
+                        if (copied > maxBytes) {
+                            exceeded = true;
+                            break;
+                        }
+                        out.write(buf, 0, n);
+                    }
+                }
+                if (!exceeded && p.waitFor() == 0 && dst.exists() && dst.canRead()) {
+                    return dst;
+                }
+                dst.delete();
+            } catch (Exception ignored) {
+                if (dst != null) dst.delete();
+            } finally {
+                if (p != null) {
+                    try { p.destroy(); } catch (Throwable ignored) {}
+                }
+            }
+            return null;
         }
 
         private java.io.File stageReadableCopyViaRoot(String srcPath) {
