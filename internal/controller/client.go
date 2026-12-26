@@ -392,6 +392,13 @@ func (c *Client) callBinary(ctx context.Context, action string, reqPayload any, 
 	select {
 	case resp := <-ch:
 		if resp.Error != "" {
+			if action == protocol.ActionCopyPath || action == protocol.ActionMovePath {
+				var fe protocol.FileError
+				if json.Unmarshal(resp.Payload, &fe) == nil && fe.Code != "" {
+					fe.Message = resp.Error
+					return nil, &fe
+				}
+			}
 			return nil, errors.New(resp.Error)
 		}
 		if respOut != nil && len(resp.Payload) > 0 {

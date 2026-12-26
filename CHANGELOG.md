@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 2026-12-27 · `fix/v0.5.1-integrity` → `main`（v0.5.1 本地修复）
+
+- **文件完整性**　复制和移动均在提交前复核最终路径，禁止覆盖源的祖先目录，且支持 `AutoRename` 安全重命名保存与 `target_exists` 冲突返回；恢复 `copyRegularFile` 零权限（`0000`）回退为 `0644`。仅在跨卷错误时转为复制，逐项核对源文件的身份、时间、大小和内容摘要，再清理已复制的原件。出现新增、改写或未清空的目录时保留现场，并报告目标已保存、源尚未清理完。
+- **取消与冲突**　两端停止派发新任务并取消在途请求；修复取消触发 `AbortError` 误计入失败/进度的问题。被控端在分块复制、提交前和跨卷源清理时检查取消，已提交的项目不回滚。补齐 PC 端 `/api/ctrl/{copy,move}` 返回 `protocol.FileErrorResponse(err)`（`error_code: "target_exists"`）并兼容旧端提示。双端同名冲突弹窗统一升级为「覆盖 / 保留两者 / 跳过」（点空白或 Esc 安全跳过，修复此前移动端「取消」按钮误触发自动改名继续执行的问题）。手机端不因网络异常重发复制或移动。
+- **白名单**　Shizuku 模式下由 Java 写盘后按序号确认，成功后才更新名单。保存失败或回执超时会提示并停止被控（修复重复 `cmd_error` 与停机快照覆盖 `sLastError` 的问题；`trustCurrentPeer` 同步增加 stdin 就绪保护与「正在保存」非乐观提示），用户应在重启前核对名单并重试。独立处理回执，避免持有客户端状态锁等待外部写入，状态快照与输出锁分离。
+- **工程文档与细项**　同步 [AGENTS.md](AGENTS.md) 中的本地 Android 工具链路径与 `javac -bootclasspath` 要求；移动端白名单弹窗文案更新为「Shizuku / Root 屏幕操控」，并补齐移动端弹窗 `Escape` 键安全跳过支持。
+- **关键路径**　文件逻辑位于 `internal/fsutil/{fsutil,file_ops_test}.go`、`internal/protocol/file_error.go`、`internal/{agent,controller}/client.go`、`internal/gui/server.go`、`internal/mobilebridge/bridge.go`、`internal/gui/ui/{desktop.js,index.html}`、`android/assets/{index.html,mobile.js}`。白名单涉及 `cmd/agent/{main,trust_sync,trust_sync_test}.go`、`internal/agent/{trust,trust_sync_test}.go`、`android/src/com/agentrelay/app/{AgentRelayService,TrustedPeerStore}.java`。新增回归用例并同步 [版本路线](ROADMAP.md)、[待办](TODO.md) 与 [AGENTS.md](AGENTS.md)。
+- **本地验证**　Windows 的 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...` 和 Windows GUI 构建通过。Android arm64 交叉构建、`go vet ./...`、JDK 17 编译和 D8 转换通过。两端 JS 语法检查和 `node --test internal/gui/permissions.test.cjs`（11/11，覆盖三选项冲突与取消）通过。额外 C → D 盘实测确认移动期间新增文件留在源目录，系统报告部分完成。
+- **双端界面与 Android 12 实机**　Redmi K30 5G 已完成 `v0.5.1`（`versionCode=6`）正式签名 APK 覆盖安装验收：完整 4 页界面无错位无报错、Shizuku Binder 握手与系统授权回调（`allowed=true`）、Shizuku 模式拉起被控并上线、白名单改权限写盘回执（`正在保存白名单`）与冷重启持久化均通过。PC 端 WebUI 与移动端 WebUI（真实 `cmd/agent -ctrl-bridge` + 隔离 `v0.5.1` 被控端）均实测通过同名冲突三选项（`全部跳过` / `全部保留两者` / `全部覆盖`）与 24 × 80 MB 批量复制中途点「取消」（中止 4 路在途请求、停止后续排队、零 `.agentrelay-copy-*` 残留、零控制台报错）。
+
+
 ---
 
 ## [v0.5.0] - 2026-12-26
@@ -33,9 +44,11 @@
 - **Android 11–16 所有文件访问权限**：声明 `MANAGE_EXTERNAL_STORAGE`，增加首页/设置权限状态展示、一键跳转授权与授权后自动重启被控服务，修复非 Root Android 16 目录列表为空的问题。
 - **远程文件复制 / 剪切 / 移动 / 重命名与批量交互**：新增 `copy_path` / `move_path` RPC（100% 在被控端本地执行），支持 4 路并发批量管线、进度条与取消、冲突策略、PC 端框选与 `Ctrl+A`/`Ctrl+C`/`Ctrl+X`/`Ctrl+V`/`F2`、右键菜单与移动端多选操作表。
 - **安全加固**：修复相对符号链接跨沙箱复制、覆盖替换原子性及批量目录竞态；新增 `TestCopyAndMove` 单元测试。
+- **补记**　关键路径包括 `internal/fsutil/{fsutil,fsutil_test}.go`、`internal/{agent,controller}/client.go`、`internal/protocol/messages.go`、`internal/gui/server.go`、`internal/mobilebridge/bridge.go`、`internal/gui/ui/`、`android/AndroidManifest.xml`、`android/assets/` 及 `android/src/com/agentrelay/app/{AgentRelayService,MainActivity}.java`。v0.5.0 复查时原有 `go test -count=1 ./...` 通过，新增覆盖祖先、跨卷并发写入用例失败，后续修复见 Unreleased。
 
 ### 2026-12-26 · `da60ac3`（Android 非 Root `SIGSYS` 修复）
 - Android 端 `libagentrelay.so` 切换为 `GOOS=android GOARCH=arm64` 编译，解决非 Root Android 16 下 `faccessat2` 触发 `SIGSYS` 崩溃的问题，并在被控端 UI 透出真实 stderr 输出。
+- **补记**　源码路径为 `android/src/com/agentrelay/app/AgentRelayService.java`。用 `go version -m` 复核 v0.5.0 APK 中的子进程为 Android 构建，在 Android 12 上可启动并配对。原提交未单列 Android 16 的验证命令。
 
 ---
 

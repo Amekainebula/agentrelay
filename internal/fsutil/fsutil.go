@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -595,47 +597,127 @@ func pickUniquePath(dst string, isCopy bool, isDir bool) string {
 	return filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, time.Now().UnixNano(), ext))
 }
 
-type plainWriter struct{ w io.Writer }
+// A staged move records exactly which objects were copied. Never recursively
+// delete a live source tree after enumerating it.
+type movedEntry struct {
+	path   string
+	info   os.FileInfo
+	digest [sha256.Size]byte
+}
 
-func (p plainWriter) Write(b []byte) (int, error) { return p.w.Write(b) }
+type stagedCopy struct {
+	ctx      context.Context
+	buf      []byte
+	entries  int
+	bytes    int64
+	moving   bool
+	manifest []movedEntry
+}
 
-func (m *Manager) copyRegularFile(src, dst string, mode os.FileMode) (int64, error) {
-	in, err := os.Open(src)
-	if err != nil {
+type cancelReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r cancelReader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
-	defer in.Close()
+	return r.r.Read(b)
+}
 
-	perm := mode.Perm()
+// Mask ReaderFrom and WriterTo so even large files observe cancellation between chunks.
+func (op *stagedCopy) stream(dst io.Writer, src io.Reader) (int64, error) {
+	if op.buf == nil {
+		op.buf = make([]byte, 1<<20)
+	}
+	return io.CopyBuffer(struct{ io.Writer }{dst}, cancelReader{op.ctx, src}, op.buf)
+}
+
+func (op *stagedCopy) copyRegularFile(src, dst string, entry *movedEntry) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	perm := entry.info.Mode().Perm()
 	if perm == 0 {
 		perm = 0o644
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	var n int64
-	var cerr error
-	if runtime.GOOS == "android" {
-		// Bypass Go's 32 KiB ReadFrom fallback on Android FUSE to minimize FUSE IPC round-trips.
-		buf := make([]byte, 1<<20)
-		n, cerr = io.CopyBuffer(plainWriter{w: out}, in, buf)
-	} else {
-		n, cerr = io.Copy(out, in)
+	var w io.Writer = out
+	h := sha256.New()
+	if op.moving {
+		w = io.MultiWriter(out, h)
 	}
-	serr := out.Close()
-	if cerr != nil {
-		_ = os.Remove(dst)
-		return 0, cerr
+	n, err := op.stream(w, in)
+	if err == nil && op.moving {
+		err = out.Sync()
 	}
-	if serr != nil {
-		_ = os.Remove(dst)
-		return 0, serr
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
 	}
-	return n, nil
+	if err != nil {
+		return err
+	}
+	if n != entry.info.Size() {
+		return fmt.Errorf("复制期间文件大小已变化: %s", src)
+	}
+	if op.moving {
+		copy(entry.digest[:], h.Sum(nil))
+	}
+	op.bytes += n
+	return nil
 }
 
-func (m *Manager) copyEntryRecursive(src, dst, finalDst string, entries *int, totalBytes *int64) error {
+func unchanged(entry movedEntry) bool {
+	cur, err := os.Lstat(entry.path)
+	return err == nil && os.SameFile(entry.info, cur) && entry.info.Mode() == cur.Mode() &&
+		(cur.IsDir() || (cur.Size() == entry.info.Size() && cur.ModTime().Equal(entry.info.ModTime())))
+}
+
+func (op *stagedCopy) cleanSource() error {
+	// Entries are in postorder. Remove refuses nonempty directories, including
+	// files created after the copy. Preserve edited or replaced files as well.
+	for _, entry := range op.manifest {
+		if err := op.ctx.Err(); err != nil {
+			return err
+		}
+		if !unchanged(entry) {
+			return fmt.Errorf("源项目已变化: %s", entry.path)
+		}
+		if entry.info.Mode().IsRegular() {
+			in, err := os.Open(entry.path)
+			if err != nil {
+				return err
+			}
+			h := sha256.New()
+			_, err = op.stream(h, in)
+			in.Close()
+			if err != nil {
+				return err
+			}
+			if [sha256.Size]byte(h.Sum(nil)) != entry.digest || !unchanged(entry) {
+				return fmt.Errorf("源文件已变化: %s", entry.path)
+			}
+		}
+		if err := op.ctx.Err(); err != nil {
+			return err
+		}
+		if err := os.Remove(entry.path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) copyEntryRecursive(src, dst, finalDst string, op *stagedCopy) error {
+	if err := op.ctx.Err(); err != nil {
+		return err
+	}
 	if m.isProtected(src) {
 		return errors.New("安全拦截：禁止复制受保护的 AgentRelay 配置目录")
 	}
@@ -643,6 +725,7 @@ func (m *Manager) copyEntryRecursive(src, dst, finalDst string, entries *int, to
 	if err != nil {
 		return err
 	}
+	entry := movedEntry{path: src, info: info}
 	mode := info.Mode()
 	if mode&os.ModeSymlink != 0 {
 		linkTarget, err := os.Readlink(src)
@@ -661,10 +744,7 @@ func (m *Manager) copyEntryRecursive(src, dst, finalDst string, entries *int, to
 		if err := os.Symlink(linkTarget, dst); err != nil {
 			return err
 		}
-		*entries++
-		return nil
-	}
-	if info.IsDir() {
+	} else if info.IsDir() {
 		perm := mode.Perm()
 		if perm == 0 {
 			perm = 0o755
@@ -672,7 +752,6 @@ func (m *Manager) copyEntryRecursive(src, dst, finalDst string, entries *int, to
 		if err := os.MkdirAll(dst, perm|0o700); err != nil {
 			return err
 		}
-		*entries++
 		items, err := os.ReadDir(src)
 		if err != nil {
 			return err
@@ -682,23 +761,20 @@ func (m *Manager) copyEntryRecursive(src, dst, finalDst string, entries *int, to
 				filepath.Join(src, item.Name()),
 				filepath.Join(dst, item.Name()),
 				filepath.Join(finalDst, item.Name()),
-				entries,
-				totalBytes,
+				op,
 			); err != nil {
 				return err
 			}
 		}
-		return nil
-	}
-	if !mode.IsRegular() {
+	} else if !mode.IsRegular() {
 		return fmt.Errorf("不支持复制特殊文件类型: %s", filepath.Base(src))
-	}
-	n, err := m.copyRegularFile(src, dst, mode)
-	if err != nil {
+	} else if err := op.copyRegularFile(src, dst, &entry); err != nil {
 		return err
 	}
-	*entries++
-	*totalBytes += n
+	op.entries++
+	if op.moving {
+		op.manifest = append(op.manifest, entry)
+	}
 	return nil
 }
 
@@ -710,44 +786,86 @@ func uniqueStagePath(parentDir, prefix string) string {
 	return filepath.Join(parentDir, fmt.Sprintf(".agentrelay-%s-%s", prefix, nonce))
 }
 
-// commitStagedReplace atomically moves stagePath to dstClean under m.commitMu.
-// If dstClean exists and overwrite is true, backs it up first so a failed rename restores dstClean.
-func (m *Manager) commitStagedReplace(stagePath, dstClean string, overwrite, autoRename, isCopy, isDir bool) (string, error) {
+// commitPath handles both staged copies and same-volume moves. All checks
+// after conflict resolution apply to the final destination under the commit lock.
+func (m *Manager) commitPath(ctx context.Context, src, stage, dst string, overwrite, autoRename, isCopy, isDir bool) (string, error) {
 	m.commitMu.Lock()
 	defer m.commitMu.Unlock()
-
-	if _, serr := os.Lstat(dstClean); serr == nil {
-		if autoRename {
-			dstClean = pickUniquePath(dstClean, isCopy, isDir)
-		} else if !overwrite {
-			return "", errors.New("目标已存在: " + filepath.Base(dstClean))
-		} else {
-			if filepath.Dir(dstClean) == dstClean || (m.rootDir != "" && sameCanonicalPath(dstClean, m.rootDir)) {
-				return "", errors.New("禁止覆盖根目录")
-			}
-			backupPath := uniqueStagePath(filepath.Dir(dstClean), "bak")
-			if err := os.Rename(dstClean, backupPath); err != nil {
-				return "", err
-			}
-			if err := os.Rename(stagePath, dstClean); err != nil {
-				_ = os.Rename(backupPath, dstClean)
-				return "", err
-			}
-			_ = os.RemoveAll(backupPath)
-			return dstClean, nil
-		}
-	} else if !os.IsNotExist(serr) {
-		return "", serr
-	}
-
-	if err := os.Rename(stagePath, dstClean); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return dstClean, nil
+	_, err := os.Lstat(dst)
+	exists := err == nil
+	if exists {
+		if autoRename {
+			dst = pickUniquePath(dst, isCopy, isDir)
+			exists = false
+		} else if !overwrite {
+			return "", protocol.TargetExists(filepath.Base(dst))
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if _, err := m.Resolve(dst); err != nil {
+		return "", err
+	}
+	if filepath.Dir(dst) == dst || (m.rootDir != "" && sameCanonicalPath(dst, m.rootDir)) {
+		return "", errors.New("禁止覆盖根目录")
+	}
+	if err := checkDestination(src, dst, isDir); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	var backup string
+	if exists {
+		backup = uniqueStagePath(filepath.Dir(dst), "bak")
+		if err := os.Rename(dst, backup); err != nil {
+			return "", err
+		}
+	}
+	if err := os.Rename(stage, dst); err != nil {
+		if backup != "" {
+			if restore := os.Rename(backup, dst); restore != nil {
+				return "", fmt.Errorf("还原失败，原项目保留在 %s: %w", backup, restore)
+			}
+		}
+		return "", err
+	}
+	if backup != "" {
+		_ = os.RemoveAll(backup)
+	}
+	return dst, nil
+}
+
+func checkDestination(src, dst string, isDir bool) error {
+	sr, err := resolveWithExistingAncestor(src)
+	if err != nil {
+		return err
+	}
+	dr, err := resolveWithExistingAncestor(dst)
+	if err != nil {
+		return err
+	}
+	if sameCanonicalPath(sr, dr) || sameOrChildPath(dst, src) || isStrictChildPath(dr, sr) {
+		return errors.New("不能覆盖源项目或其父目录")
+	}
+	if isDir && (isStrictChildPath(src, dst) || isStrictChildPath(sr, dr)) {
+		return errors.New("不能将文件夹放到其子目录中")
+	}
+	return nil
 }
 
 // Copy copies a file or directory on the target filesystem.
 func (m *Manager) Copy(req protocol.CopyReq) (protocol.CopyResp, error) {
+	return m.CopyContext(context.Background(), req)
+}
+
+func (m *Manager) CopyContext(ctx context.Context, req protocol.CopyReq) (protocol.CopyResp, error) {
+	if err := ctx.Err(); err != nil {
+		return protocol.CopyResp{}, err
+	}
 	if m.readOnly {
 		return protocol.CopyResp{}, errors.New("agent is running in read-only mode")
 	}
@@ -788,14 +906,14 @@ func (m *Manager) Copy(req protocol.CopyReq) (protocol.CopyResp, error) {
 	same := sameCanonicalPath(srcClean, dstClean)
 	if same {
 		if !req.AutoRename {
-			return protocol.CopyResp{}, errors.New("目标已存在: " + filepath.Base(dstClean))
+			return protocol.CopyResp{}, protocol.TargetExists(filepath.Base(dstClean))
 		}
 		dstClean = pickUniquePath(dstClean, true, srcInfo.IsDir())
 	} else if _, serr := os.Lstat(dstClean); serr == nil {
 		if req.AutoRename {
 			dstClean = pickUniquePath(dstClean, true, srcInfo.IsDir())
 		} else if !req.Overwrite {
-			return protocol.CopyResp{}, errors.New("目标已存在: " + filepath.Base(dstClean))
+			return protocol.CopyResp{}, protocol.TargetExists(filepath.Base(dstClean))
 		} else if filepath.Dir(dstClean) == dstClean || (m.rootDir != "" && sameCanonicalPath(dstClean, m.rootDir)) {
 			return protocol.CopyResp{}, errors.New("禁止覆盖根目录")
 		}
@@ -803,6 +921,12 @@ func (m *Manager) Copy(req protocol.CopyReq) (protocol.CopyResp, error) {
 		return protocol.CopyResp{}, serr
 	}
 
+	if _, err := m.Resolve(dstClean); err != nil {
+		return protocol.CopyResp{}, err
+	}
+	if err := checkDestination(srcClean, dstClean, srcInfo.IsDir()); err != nil {
+		return protocol.CopyResp{}, err
+	}
 	parentDir := filepath.Dir(dstClean)
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return protocol.CopyResp{}, err
@@ -810,14 +934,13 @@ func (m *Manager) Copy(req protocol.CopyReq) (protocol.CopyResp, error) {
 
 	// Copy into a unique sibling staging path without holding commitMu so concurrent I/O is not blocked.
 	stagePath := uniqueStagePath(parentDir, "copy")
-	var entries int
-	var totalBytes int64
-	if err := m.copyEntryRecursive(srcClean, stagePath, dstClean, &entries, &totalBytes); err != nil {
+	op := &stagedCopy{ctx: ctx}
+	if err := m.copyEntryRecursive(srcClean, stagePath, dstClean, op); err != nil {
 		_ = os.RemoveAll(stagePath)
 		return protocol.CopyResp{}, err
 	}
 
-	committedDst, err := m.commitStagedReplace(stagePath, dstClean, req.Overwrite, req.AutoRename, true, srcInfo.IsDir())
+	committedDst, err := m.commitPath(ctx, srcClean, stagePath, dstClean, req.Overwrite, req.AutoRename, true, srcInfo.IsDir())
 	if err != nil {
 		_ = os.RemoveAll(stagePath)
 		return protocol.CopyResp{}, err
@@ -827,14 +950,21 @@ func (m *Manager) Copy(req protocol.CopyReq) (protocol.CopyResp, error) {
 		Src:     srcClean,
 		Dst:     committedDst,
 		IsDir:   srcInfo.IsDir(),
-		Entries: entries,
-		Bytes:   totalBytes,
+		Entries: op.entries,
+		Bytes:   op.bytes,
 	}, nil
 }
 
 // Move moves or renames a file or directory on the target filesystem.
 // Falls back to copy+remove if os.Rename fails across filesystems/volumes.
 func (m *Manager) Move(req protocol.MoveReq) (protocol.MoveResp, error) {
+	return m.MoveContext(context.Background(), req)
+}
+
+func (m *Manager) MoveContext(ctx context.Context, req protocol.MoveReq) (protocol.MoveResp, error) {
+	if err := ctx.Err(); err != nil {
+		return protocol.MoveResp{}, err
+	}
 	if m.readOnly {
 		return protocol.MoveResp{}, errors.New("agent is running in read-only mode")
 	}
@@ -878,9 +1008,6 @@ func (m *Manager) Move(req protocol.MoveReq) (protocol.MoveResp, error) {
 	if srcInfo.IsDir() && (isStrictChildPath(srcClean, dstClean) || isStrictChildPath(srcRes, dstRes)) {
 		return protocol.MoveResp{}, errors.New("不能将文件夹移动到自身或其子目录中")
 	}
-	if isStrictChildPath(dstClean, srcClean) || isStrictChildPath(dstRes, srcRes) {
-		return protocol.MoveResp{}, errors.New("不能将项目移动到其自身父目录路径上")
-	}
 
 	// Same path: no-op if exact match; allow case-only rename on Windows (never match symlinks to target).
 	if sameCanonicalPath(srcClean, dstClean) {
@@ -888,7 +1015,10 @@ func (m *Manager) Move(req protocol.MoveReq) (protocol.MoveResp, error) {
 			return protocol.MoveResp{Src: srcClean, Dst: dstClean, IsDir: srcInfo.IsDir()}, nil
 		}
 		m.commitMu.Lock()
-		err := os.Rename(srcClean, dstClean)
+		err := ctx.Err()
+		if err == nil {
+			err = os.Rename(srcClean, dstClean)
+		}
 		m.commitMu.Unlock()
 		if err != nil {
 			return protocol.MoveResp{}, err
@@ -901,63 +1031,27 @@ func (m *Manager) Move(req protocol.MoveReq) (protocol.MoveResp, error) {
 		return protocol.MoveResp{}, err
 	}
 
-	// Fast path: atomic same-filesystem rename under commitMu.
-	fastRes, fastDone, fastErr := func() (protocol.MoveResp, bool, error) {
-		m.commitMu.Lock()
-		defer m.commitMu.Unlock()
-
-		targetDst := dstClean
-		dstExists := false
-		if _, serr := os.Lstat(targetDst); serr == nil {
-			if req.AutoRename {
-				targetDst = pickUniquePath(targetDst, false, srcInfo.IsDir())
-			} else if !req.Overwrite {
-				return protocol.MoveResp{}, true, errors.New("目标已存在: " + filepath.Base(targetDst))
-			} else {
-				if filepath.Dir(targetDst) == targetDst || (m.rootDir != "" && sameCanonicalPath(targetDst, m.rootDir)) {
-					return protocol.MoveResp{}, true, errors.New("禁止覆盖根目录")
-				}
-				dstExists = true
-			}
-		} else if !os.IsNotExist(serr) {
-			return protocol.MoveResp{}, true, serr
-		}
-
-		if !dstExists {
-			if err := os.Rename(srcClean, targetDst); err == nil {
-				return protocol.MoveResp{Src: srcClean, Dst: targetDst, IsDir: srcInfo.IsDir()}, true, nil
-			}
-		} else {
-			backupPath := uniqueStagePath(filepath.Dir(targetDst), "bak")
-			if err := os.Rename(targetDst, backupPath); err == nil {
-				if err := os.Rename(srcClean, targetDst); err == nil {
-					_ = os.RemoveAll(backupPath)
-					return protocol.MoveResp{Src: srcClean, Dst: targetDst, IsDir: srcInfo.IsDir()}, true, nil
-				}
-				_ = os.Rename(backupPath, targetDst)
-			}
-		}
-		return protocol.MoveResp{}, false, nil
-	}()
-	if fastDone {
-		return fastRes, fastErr
+	movedTo, err := m.commitPath(ctx, srcClean, srcClean, dstClean, req.Overwrite, req.AutoRename, false, srcInfo.IsDir())
+	if err == nil {
+		return protocol.MoveResp{Src: srcClean, Dst: movedTo, IsDir: srcInfo.IsDir()}, nil
 	}
-
-	// Cross-filesystem fallback: copy to staging path without holding commitMu, commit atomically, then remove src.
+	// Windows returns ERROR_NOT_SAME_DEVICE (17) rather than POSIX EXDEV.
+	if !errors.Is(err, syscall.EXDEV) && !(runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(17))) {
+		return protocol.MoveResp{}, err
+	}
 	stagePath := uniqueStagePath(parentDir, "move")
-	var entries int
-	var totalBytes int64
-	if err := m.copyEntryRecursive(srcClean, stagePath, dstClean, &entries, &totalBytes); err != nil {
+	op := &stagedCopy{ctx: ctx, moving: true}
+	if err := m.copyEntryRecursive(srcClean, stagePath, dstClean, op); err != nil {
 		_ = os.RemoveAll(stagePath)
 		return protocol.MoveResp{}, err
 	}
-	committedDst, err := m.commitStagedReplace(stagePath, dstClean, req.Overwrite, req.AutoRename, false, srcInfo.IsDir())
+	committedDst, err := m.commitPath(ctx, srcClean, stagePath, dstClean, req.Overwrite, req.AutoRename, false, srcInfo.IsDir())
 	if err != nil {
 		_ = os.RemoveAll(stagePath)
 		return protocol.MoveResp{}, err
 	}
-	if err := os.RemoveAll(srcClean); err != nil {
-		return protocol.MoveResp{}, fmt.Errorf("已复制到目标位置，但清理源文件失败: %w", err)
+	if err := op.cleanSource(); err != nil {
+		return protocol.MoveResp{}, fmt.Errorf("目标已保存到 %s，源项目未全部清理，请核对两处内容: %w", committedDst, err)
 	}
 	return protocol.MoveResp{Src: srcClean, Dst: committedDst, IsDir: srcInfo.IsDir()}, nil
 }
