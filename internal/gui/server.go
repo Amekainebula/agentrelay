@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"agentrelay/android"
 	"agentrelay/internal/agent"
 	"agentrelay/internal/controller"
 	"agentrelay/internal/credentials"
@@ -958,6 +959,11 @@ func (a *App) handler() http.Handler {
 		}
 	}
 
+	mux.HandleFunc("/interaction.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = io.WriteString(w, webassets.InteractionJS)
+	})
 	for _, file := range []string{"desktop.js", "desktop.css"} {
 		mux.HandleFunc("/"+file, func(w http.ResponseWriter, r *http.Request) {
 			b, err := embeddedFS.ReadFile("ui/" + file)

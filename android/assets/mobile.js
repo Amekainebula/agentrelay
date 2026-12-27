@@ -606,6 +606,7 @@ let rmTouchMode='trackpad' // 'trackpad' | 'direct'
 let rmDragLocked=false
 let rmScrollRailOpen=false
 let rmCurX=640,rmCurY=360,rmCurInit=false
+let rmPointerOutside=false
 let rmZoom=1,rmPanX=0,rmPanY=0
 let rmStatusTimer=null
 let rmFabIdleTimer=null
@@ -1242,6 +1243,7 @@ function rmSyncImmersive(){
 function rmToggleOrientation(){
  rmManualOrient=true
  rmLandscape=!rmLandscape
+ rmApplyConfig()
  rmResetZoom()
  rmSyncImmersive()
  setTimeout(rmPlaceFab,180)
@@ -1304,9 +1306,25 @@ function rmShowOverlay(title,desc){
 }
 function rmHideOverlay(){mobile('rmOverlay').classList.add('hidden')}
 
+const rmInteraction=new DesktopInteraction({
+ correct(point){
+  rmPointerOutside=rmInteraction.separate&&!point
+  if(!rmControlMode||rmTouchMode!=='trackpad')return
+  if(point){rmCurX=point.x;rmCurY=point.y}
+  rmUpdateCursorEl()
+ },
+ changed:()=>rmApplyConfig(),
+ recover(){
+  rmDrawQueue=[];rmNeedKeyframe=true
+  rmSend({type:'force_frame'})
+ }
+})
+
 function rmSend(obj){
  if(rmDesktopViewOnly&&(obj.type==='key'||obj.type==='mouse'))return false
  if(!rmWS||rmWS.readyState!==WebSocket.OPEN)return false
+ if (rmInteraction.blocked && (obj.type === 'mouse' || obj.type === 'key') && obj.op !== 'up') return false
+  rmInteraction.input(obj)
  try{rmWS.send(JSON.stringify(obj));return true}catch{return false}
 }
 
@@ -1462,6 +1480,12 @@ function rmSelectWidth(w){
 }
 
 function rmApplyConfig(){
+ if(!rmWS||rmWS.readyState!==WebSocket.OPEN)return
+ globalThis.rmCancelTouch?.()
+ rmInteraction.cancelMove()
+ rmReleaseDragLock()
+ rmReleaseHardwareInputs()
+ rmDrawQueue=[];rmNeedKeyframe=true
  const disp=parseInt(mobile('rmDisplay')?.value??'0',10)
  rmSend({
   type:'config',
@@ -1472,7 +1496,8 @@ function rmApplyConfig(){
   max_bitrate_kbps:rmStreamCfg.max_bitrate_kbps||0,
   audio_enabled:!!rmStreamCfg.audio_enabled,
   mute_host:!!rmStreamCfg.mute_host,
-  draw_cursor:true
+  input_window: rmControlMode&&!rmDesktopViewOnly && mobile('rmPipeline')?.checked ? 2 : 1,
+    ...rmInteraction.configure(rmTargetOS!=='android'&&rmTargetOS!=='linux'&&rmControlMode&&!rmDesktopViewOnly&&rmTouchMode==='trackpad'&&mobile('rmSeparate').checked)
  })
 }
 
@@ -1499,7 +1524,8 @@ function rmPopulateDisplays(displays){
 function rmUpdateCursorEl(){
  const c=mobile('rmCursor'),cv=mobile('rmCanvas')
  if(!c||!cv||!cv.width||!cv.height)return
- const show=rmTouchMode==='trackpad'&&rmStreamLive&&rmControlMode
+ const nativePointer=rmTargetOS==='windows'
+ const show=rmTouchMode==='trackpad'&&rmStreamLive&&rmControlMode&&!rmPointerOutside&&(!nativePointer||rmInteraction.separate)
  c.classList.toggle('hidden',!show)
  c.classList.toggle('dragging',rmDragLocked)
  if(show){
@@ -1586,6 +1612,8 @@ function rmDecodeBlob(blob){
 }
 
 function rmEnqueueFrame(blob,meta){
+ if(!rmInteraction.current(meta))return
+ meta.received=performance.now()
  if(!meta||!meta.incremental){
   rmNeedKeyframe=false
   rmDrawQueue=[{blob,meta,token:rmStreamToken}]
@@ -1605,6 +1633,7 @@ function rmDrainQueue(){
  if(rmDecoding||!rmDrawQueue.length)return
  const next=rmDrawQueue.shift()
  if(next.token!==rmStreamToken){if(rmDrawQueue.length)rmDrainQueue();return}
+ if(!rmInteraction.begin(next.meta)){rmDrainQueue();return}
  rmDecoding=true
  const cv=mobile('rmCanvas'),ctx=cv.getContext('2d')
  const done=()=>{rmDecoding=false;if(rmDrawQueue.length)rmDrainQueue()}
@@ -1613,6 +1642,8 @@ function rmDrainQueue(){
   rmStreamLive=true
   if(!rmCurInit)rmLayoutDesktop()
   if(!rmCurInit&&cv.width&&cv.height){rmCurX=Math.round(cv.width/2);rmCurY=Math.round(cv.height/2);rmCurInit=true}
+  rmInteraction.painted(next.meta)
+  if (!next.meta.incremental) rmInteraction.render(mobile('rmTiming'))
   rmHideOverlay()
   rmSyncControlUI()
   rmSetStatus('ok',rmControlMode?'操控中':'仅查看')
@@ -1626,11 +1657,12 @@ function rmDrainQueue(){
   const tiles=meta.tiles
   Promise.allSettled(tiles.map(t=>rmDecodeBlob(blob.slice(t.offset,t.offset+t.length,'image/jpeg')))).then(rs=>{
    const bad=rs.some(r=>r.status!=='fulfilled')
-   if(bad||next.token!==rmStreamToken){
+   if(bad||next.token!==rmStreamToken||!rmInteraction.current(meta)){
     for(const r of rs)if(r.status==='fulfilled'&&r.value?.close)r.value.close()
-    if(bad&&next.token===rmStreamToken){rmDrawQueue=[];rmNeedKeyframe=true;rmSend({type:'force_frame'})}
+    if(bad&&next.token===rmStreamToken&&rmInteraction.current(meta)){rmDrawQueue=[];rmNeedKeyframe=true;rmSend({type:'force_frame'})}
     done();return
    }
+   rmInteraction.decoded(meta)
    for(let i=0;i<rs.length;i++){
     const b=rs[i].value
     ctx.drawImage(b,tiles[i].x,tiles[i].y)
@@ -1641,9 +1673,15 @@ function rmDrainQueue(){
   return
  }
  rmDecodeBlob(blob).then(b=>{
-  if(next.token!==rmStreamToken){if(b.close)b.close();done();return}
+  if(next.token!==rmStreamToken||!rmInteraction.current(meta)){if(b.close)b.close();done();return}
+  rmInteraction.decoded(meta)
   const w=b.width||b.naturalWidth,h=b.height||b.naturalHeight
   if(w&&h&&(cv.width!==w||cv.height!==h)){
+   if(rmStreamLive && (cv.width>cv.height)!==(w>h)){
+    globalThis.rmCancelTouch?.()
+    rmReleaseDragLock()
+    rmReleaseHardwareInputs()
+   }
    cv.width=w;cv.height=h
    if(!rmManualOrient&&!rmIsTablet()){
     const wantLandscape=w>h
@@ -1661,7 +1699,10 @@ function rmDrainQueue(){
   ctx.drawImage(b,0,0)
   if(b.close)b.close()
   ready();done()
- }).catch(()=>done())
+ }).catch(()=>{
+  if(next.token===rmStreamToken&&rmInteraction.current(meta))rmInteraction.recover()
+  done()
+ })
 }
 
 function rmStartStream(){
@@ -1670,6 +1711,10 @@ function rmStartStream(){
  let b
  try{b=rmEnsureBridge()}catch(e){rmShowOverlay('启动失败',e.message);return}
  rmStreamToken++
+ rmInteraction.reset()
+ rmPointerOutside=false
+ rmCurInit=false
+ mobile('rmTiming').textContent='等待画面…'
  rmStreamLive=false
  rmPendingMeta=null
  rmPendingAudioMeta=null
@@ -1678,6 +1723,7 @@ function rmStartStream(){
  rmNeedKeyframe=true
  rmSetStatus('','连接画面...')
  rmShowOverlay('正在连接远程桌面…','正在拉取屏幕画面')
+ rmInteraction.connecting()
  const ws=new WebSocket(`${b.ws_url}/api/desktop/ws?token=${encodeURIComponent(b.token)}`)
  ws.binaryType='blob'
  rmWS=ws
@@ -1687,14 +1733,17 @@ function rmStartStream(){
   if(typeof ev.data==='string'){
    let msg
    try{msg=JSON.parse(ev.data)}catch{return}
+   rmInteraction.sample(msg)
    if(msg.type==='screens')rmPopulateDisplays(msg.displays)
    else if(msg.type==='frame_meta'){
-    rmPendingMeta=msg
-    rmPendingBinKind=msg.unchanged?'':'frame'
+    if(!rmInteraction.receive(msg)){rmPendingMeta=null;rmPendingBinKind='';return}
+    rmInteraction.render(mobile('rmTiming'))
+    rmPendingMeta=!msg.unchanged&&msg.bytes>0?msg:null
+    rmPendingBinKind=rmPendingMeta?'frame':''
     const fpsTxt=msg.unchanged?'静止':`${(msg.fps||0).toFixed(0)} FPS`
     const mbpsTxt=msg.bitrate_kbps?` · ${(msg.bitrate_kbps/1000).toFixed(1)} Mbps`:''
     const statsEl=mobile('rmStats')
-    if(statsEl)statsEl.textContent=`${fpsTxt} · ${msg.rtt_ms??'--'}ms${mbpsTxt}`
+    if(statsEl)statsEl.textContent=`${fpsTxt} · 截图 ${msg.rtt_ms??'--'}ms${mbpsTxt}`
    }else if(msg.type==='audio_meta'){
     rmHostMutedLive=!!msg.host_muted
     rmSyncAudioUI()
@@ -1711,7 +1760,13 @@ function rmStartStream(){
    }else if(msg.type==='audio_error'){
     showAlert('warn','电脑声音不可用',msg.message||'',3200)
    }else if(msg.type==='error'){
+    globalThis.rmCancelTouch?.()
+    rmReleaseHardwareInputs()
     rmStreamLive=false
+    rmUpdateCursorEl()
+    rmStreamToken++
+    rmDrawQueue=[];rmNeedKeyframe=true
+    rmInteraction.cancelMove()
     rmReleaseDragLock()
     rmSetStatus('err',msg.code==='paused'?'对方已暂停':'无法看屏')
     const title=msg.code==='paused'?'对方已暂停画面操控（连接仍保持）':'无法获取远程画面'
@@ -1723,7 +1778,10 @@ function rmStartStream(){
    rmPendingBinKind=''
    if(kind==='audio'){
     const am=rmPendingAudioMeta;rmPendingAudioMeta=null
-    ev.data.arrayBuffer().then(ab=>rmAudioPlayPCM(ab,am?.sample_rate,am?.channels)).catch(()=>{})
+    const token=rmStreamToken
+    ev.data.arrayBuffer().then(ab=>{
+     if(token===rmStreamToken&&rmWS===ws&&rmStreamCfg.audio_enabled)rmAudioPlayPCM(ab,am?.sample_rate,am?.channels)
+    }).catch(()=>{})
     return
    }
    const m=rmPendingMeta;rmPendingMeta=null
@@ -1733,7 +1791,12 @@ function rmStartStream(){
  ws.onclose=()=>{
   if(rmWS!==ws)return
   rmStreamToken++
+  rmInteraction.finish(mobile('rmTiming'))
+  rmCurInit=false
   rmWS=null;rmStreamLive=false;rmDrawQueue=[]
+  globalThis.rmCancelTouch?.()
+  rmReleaseHardwareInputs()
+  rmUpdateCursorEl()
   rmReleaseDragLock()
   rmAudioStop()
   rmSetStatus('','已停止')
@@ -1742,10 +1805,13 @@ function rmStartStream(){
 
 function rmStopStream(){
  rmCloseKeyboard(true)
+ globalThis.rmCancelTouch?.()
  rmReleaseDragLock()
  rmReleaseHardwareInputs()
  rmAudioStop()
  rmStreamToken++
+ rmInteraction.finish(mobile('rmTiming'))
+ rmCurInit=false
  const ws=rmWS
  rmWS=null;rmStreamLive=false;rmPendingMeta=null;rmPendingAudioMeta=null;rmPendingBinKind='';rmDrawQueue=[];rmNeedKeyframe=false
  if(ws){try{ws.close()}catch{}}
@@ -1757,7 +1823,7 @@ function rmRetryStream(){
  if(rmWS&&rmWS.readyState===WebSocket.OPEN){
   rmSetStatus('','重试中...')
   rmSend({type:'refresh_screens'})
-  rmSend({type:'force_frame'})
+  rmApplyConfig()
   return
  }
  rmStopStream()
@@ -1767,7 +1833,7 @@ function rmRetryStream(){
 function rmRefresh(){rmRetryStream();rmCloseDrawer()}
 
 function rmSyncControlUI(){
- if(rmDesktopViewOnly&&rmControlMode){rmControlMode=false;rmReleaseDragLock();rmReleaseHardwareInputs()}
+ if(rmDesktopViewOnly&&rmControlMode){rmControlMode=false;rmReleaseDragLock();rmReleaseHardwareInputs();rmApplyConfig()}
  mobile('rmKeyboardBtn').disabled=!rmControlMode
  if(!rmControlMode)rmCloseKeyboard(true)
  const tm=mobile('rmTouchModeBtn')
@@ -1818,6 +1884,7 @@ function rmWheelStep(dy,dx=0){
 function rmToggleTouchMode(){
  rmReleaseDragLock()
  rmTouchMode=rmTouchMode==='trackpad'?'direct':'trackpad'
+ rmApplyConfig()
  rmSyncControlUI()
  rmUpdateCursorEl()
 }
@@ -1826,6 +1893,7 @@ function rmToggleControl(){
  if(rmDesktopViewOnly)return
  rmControlMode=!rmControlMode
  if(!rmControlMode){rmReleaseDragLock();rmReleaseHardwareInputs()}
+ rmApplyConfig()
  rmSyncControlUI()
  if(rmStreamLive)rmSetStatus('ok',rmControlMode?'操控中':'仅查看')
  rmUpdateCursorEl()
@@ -2014,14 +2082,16 @@ function rmPlaceFab(){
   return {x:r.left+rmCurX/Math.max(1,cv.width-1)*r.width,y:r.top+rmCurY/Math.max(1,cv.height-1)*r.height}
  }
  const sendMove=(x,y,force)=>{
-  const now=performance.now()
-  if(!force&&now-lastMoveSend<20)return
-  lastMoveSend=now
-  rmSend({type:'mouse',op:'move',x:Math.round(x),y:Math.round(y),ref_w:cv.width,ref_h:cv.height})
+  const pos={x:Math.round(x),y:Math.round(y),ref_w:cv.width,ref_h:cv.height}
+  rmInteraction.move(()=>{
+   if(!rmControlMode||!rmStreamLive||pos.ref_w!==cv.width||pos.ref_h!==cv.height)return
+   lastMoveSend=performance.now()
+   rmSend({type:'mouse',op:'move',...pos})
+  },force?0:20-(performance.now()-lastMoveSend))
  }
 
  vp.addEventListener('touchstart',e=>{
-  if(!rmStreamLive)return
+  if(!rmStreamLive||rmInteraction.blocked)return
   clearTimeout(longTimer);longTimer=null
   if(e.touches.length===1){
    const t=e.touches[0],now=performance.now()
@@ -2054,7 +2124,7 @@ function rmPlaceFab(){
  },{passive:true})
 
  vp.addEventListener('touchmove',e=>{
-  if(!rmStreamLive)return
+  if(!rmStreamLive||rmInteraction.blocked)return
   e.preventDefault()
   if(e.touches.length===1&&(mode==='one'||mode==='direct_drag'||mode==='tap_drag')){
    const t=e.touches[0],now=performance.now()
@@ -2073,6 +2143,8 @@ function rmPlaceFab(){
      rmSend({type:'mouse',op:'down',button:'left',x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
      mobile('rmCursor')?.classList.add('dragging')
     }
+    const sampled=now
+    rmPointerOutside=false
     const speed=Math.hypot(dx,dy)/dt // px per ms
     const accel=1+Math.min(1.3,speed*0.95)
     const rect=cv.getBoundingClientRect()
@@ -2080,6 +2152,7 @@ function rmPlaceFab(){
     rmCurX=Math.max(0,Math.min(cv.width-1,rmCurX+dx*scale*(cv.width/Math.max(1,rect.width))))
     rmCurY=Math.max(0,Math.min(cv.height-1,rmCurY+dy*scale*(cv.height/Math.max(1,rect.height))))
     rmUpdateCursorEl()
+    rmInteraction.record('localCursor',performance.now()-sampled)
     sendMove(rmCurX,rmCurY,false)
    }else if(moved){
     const p=toImg(t.clientX,t.clientY)
@@ -2140,12 +2213,14 @@ function rmPlaceFab(){
   }
  },{passive:false})
 
- vp.addEventListener('touchcancel',()=>{
-  clearTimeout(longTimer)
+ window.rmCancelTouch=()=>{
+  clearTimeout(longTimer);longTimer=null
+  rmInteraction.cancelMove()
   if(mode==='direct_drag'||mode==='tap_drag')rmSend({type:'mouse',op:'up',button:'left',x:Math.round(rmCurX),y:Math.round(rmCurY),ref_w:cv.width,ref_h:cv.height})
-  mode='';lastTapTime=0
+  mode='';lastTapTime=0;twoScrollPt=null
   mobile('rmCursor')?.classList.toggle('dragging',rmDragLocked)
- })
+ }
+ vp.addEventListener('touchcancel',rmCancelTouch)
  vp.addEventListener('touchend',e=>{
   clearTimeout(longTimer);longTimer=null
   if(!rmStreamLive)return
@@ -2160,7 +2235,7 @@ function rmPlaceFab(){
    if(rmDragLocked){rmReleaseDragLock();mode='';return}
    const p=rmTouchMode==='direct'?toImg(t0X,t0Y):{x:Math.round(rmCurX),y:Math.round(rmCurY)}
    if(p){
-    rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
+    rmPointerOutside=false;rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
     const now=performance.now()
     const clicks=1 // Each physical tap contributes one click.
     lastTapTime=lastTapTime&&now-lastTapTime<310?0:now
@@ -2238,6 +2313,7 @@ function rmPlaceFab(){
  const btnName=b=>b===0?'left':b===1?'middle':b===2?'right':''
  const heldBtns=new Set(),heldKeys=new Set()
  window.rmReleaseHardwareInputs=()=>{
+  rmInteraction.cancelMove()
   for(const b of [...heldBtns]){heldBtns.delete(b);rmSend({type:'mouse',op:'up',button:b})}
   for(const k of [...heldKeys]){heldKeys.delete(k);rmSend({type:'key',op:'up',key:k})}
  }
@@ -2247,7 +2323,7 @@ function rmPlaceFab(){
   const p=toImg(e.clientX,e.clientY),btn=btnName(e.button)
   if(!p||!btn)return
   e.preventDefault()
-  rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
+  rmPointerOutside=false;rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
   heldBtns.add(btn)
   try{vp.setPointerCapture(e.pointerId)}catch{}
   rmSend({type:'mouse',op:'down',button:btn,x:p.x,y:p.y,ref_w:cv.width,ref_h:cv.height})
@@ -2256,7 +2332,7 @@ function rmPlaceFab(){
   if(e.pointerType==='touch'||!rmDesktopOpen||!rmStreamLive||!rmControlMode||rmDrawerOpen)return
   const p=toImg(e.clientX,e.clientY)
   if(!p)return
-  rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
+  rmPointerOutside=false;rmCurX=p.x;rmCurY=p.y;rmUpdateCursorEl()
   sendMove(p.x,p.y,false)
  })
  vp.addEventListener('pointerup',e=>{
@@ -2297,8 +2373,10 @@ function rmPlaceFab(){
   heldKeys.delete(key)
   rmSend({type:'key',op:'up',key})
  })
- window.addEventListener('blur',rmReleaseHardwareInputs)
- document.addEventListener('visibilitychange',()=>{if(document.hidden)rmReleaseHardwareInputs()})
+ const releaseOnBlur=()=>{rmCancelTouch();rmReleaseDragLock();rmReleaseHardwareInputs();rmSend({type:'input_reset'})}
+ window.addEventListener('blur',releaseOnBlur)
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseOnBlur()})
+ window.addEventListener('orientationchange',()=>{if(rmDesktopOpen)rmApplyConfig()})
 })()
 
 // ---- Mobile Remote File Browser & Transfers ----

@@ -31,3 +31,5 @@ func MouseAction(MouseOptions) (MouseResult, error) {
 func KeyboardAction(KeyboardOptions) (KeyboardResult, error) {
 	return KeyboardResult{}, errUnsupportedPlatform
 }
+
+func CancelMouseHold(string) error { return errUnsupportedPlatform }

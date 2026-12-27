@@ -346,6 +346,12 @@
 
         <div class="rm-drawer-body">
           <div class="rm-drawer-col">
+            <label class="interaction-option"><input type="checkbox" id="rmSeparate" checked onchange="rmApplyConfig()"> 独立光标（支持时）</label>
+            <label class="interaction-option"><input type="checkbox" id="rmPipeline" onchange="rmApplyConfig()"> 允许两条输入在途（实验）</label>
+            <details class="interaction-details">
+              <summary>交互延迟与样本</summary>
+              <div id="rmTiming">等待画面…</div>
+            </details>
             <div class="rm-action-grid">
               <button id="rmTouchModeBtn" class="rm-tile active" onclick="rmToggleTouchMode()">
                 <span class="rm-tile-k">触控板</span>
@@ -784,6 +790,7 @@
     </div>
   </div>
 
+<script src="interaction.js"></script>
 <script src="mobile.js"></script>
   <script>
     let cur = {};

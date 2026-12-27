@@ -192,6 +192,9 @@ func (c *Client) installBaseLocked(raw protocol.DevicePermissions) {
 	c.cancelElevationLocked()
 	p, err := c.limitPermissions(raw)
 	c.sessionBasePerms = &p
+	if !p.AllowDesktop || p.DesktopViewOnly || p.ReadOnly {
+		c.inputs.invalidate(0)
+	}
 	c.rebuildSessionFSLocked(p)
 	if err != nil {
 		c.sessionFSError = err.Error()
@@ -448,6 +451,9 @@ func (c *Client) RemoveTrustedPeer(keyID string) error {
 		return err
 	}
 	kickNow := c.pairedKeyID == kid && c.paired != ""
+	if kickNow {
+		c.inputs.invalidate(0)
+	}
 	c.mu.Unlock()
 
 	c.notifyTrustedPeers()
@@ -621,6 +627,7 @@ func (c *Client) handlePairedEvent(conn *wsutil.Conn, p protocol.PairedPayload) 
 	approvedBind := c.approvedBind
 	c.approvedBind = ""
 	devID := c.deviceID
+	c.inputs.invalidate(0)
 	c.paired = fmt.Sprintf("%s (%s)", p.ClientName, p.RemoteAddr)
 	c.pairedClientName = strings.TrimSpace(p.ClientName)
 	c.pairedAuthMode = p.AuthMode
@@ -891,6 +898,9 @@ func (c *Client) RevokeElevation() bool {
 	had := c.sessionElevation != nil
 	c.sessionElevation = nil
 	base := c.effectivePermsLocked()
+	if had && (!base.AllowDesktop || base.DesktopViewOnly || base.ReadOnly) {
+		c.inputs.invalidate(0)
+	}
 	if had {
 		c.rebuildSessionFSLocked(base)
 	}

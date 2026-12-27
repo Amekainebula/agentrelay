@@ -40,13 +40,13 @@ var (
 	linuxScreenW       int
 	linuxScreenH       int
 
-	linuxInputMu    sync.Mutex
-	linuxCursorX    int
-	linuxCursorY    int
-	linuxDownState  androidDownState
-	linuxHeldMods   = map[string]bool{}
-	wmSizeOverride  = regexp.MustCompile(`Override size:\s*(\d+)x(\d+)`)
-	wmSizePhysical  = regexp.MustCompile(`Physical size:\s*(\d+)x(\d+)`)
+	linuxInputMu   sync.Mutex
+	linuxCursorX   int
+	linuxCursorY   int
+	linuxDownState androidDownState
+	linuxHeldMods  = map[string]bool{}
+	wmSizeOverride = regexp.MustCompile(`Override size:\s*(\d+)x(\d+)`)
+	wmSizePhysical = regexp.MustCompile(`Physical size:\s*(\d+)x(\d+)`)
 )
 
 type androidDownState struct {
@@ -252,6 +252,9 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 	cx, cy = fullRect.Clamp(cx, cy)
 	curImgX, curImgY, curIn := ScreenToImage(cx, cy, rect, outW, outH)
 
+	if opts.PixelsReady != nil {
+		opts.PixelsReady()
+	}
 	// Dirty-tile incremental path for interactive JPEG streaming.
 	if opts.TileMode && opts.Format == "jpeg" {
 		tileKey := fmt.Sprintf("%d:%d,%d,%d,%d:%dx%d:q%d", displayID, rect.Left, rect.Top, rect.Width, rect.Height, outW, outH, opts.Quality)
@@ -983,4 +986,14 @@ func absInt(v int) int {
 		return -v
 	}
 	return v
+}
+
+// Android defers the gesture until "up". Abandoning it must not inject a tap.
+func CancelMouseHold(button string) error {
+	linuxInputMu.Lock()
+	defer linuxInputMu.Unlock()
+	if linuxDownState.button == button {
+		linuxDownState = androidDownState{}
+	}
+	return nil
 }

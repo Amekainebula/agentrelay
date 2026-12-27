@@ -142,6 +142,7 @@ type Client struct {
 	overlay           *desktop.Overlay
 	lastCapture       *desktop.CaptureResult
 	desktopActive     bool
+	inputs            inputLane
 	desktopPaused     bool
 	desktopSeq        uint64
 	desktopReleaseSeq uint64
@@ -441,6 +442,7 @@ func (c *Client) Run(ctx context.Context) error {
 func (c *Client) Stop() {
 	c.once.Do(func() {
 		close(c.quitCh)
+		c.inputs.invalidate(0)
 		c.mu.Lock()
 		conn := c.conn
 		c.mu.Unlock()
@@ -478,6 +480,7 @@ func (c *Client) RefreshCode() error {
 func (c *Client) Kick() error {
 	c.mu.Lock()
 	conn, paired := c.conn, c.paired
+	c.inputs.invalidate(0)
 	c.mu.Unlock()
 	if conn == nil || paired == "" {
 		return fmt.Errorf("当前无主控连接")
@@ -595,6 +598,8 @@ func (c *Client) runOnce(ctx context.Context) error {
 		close(desktopCh)
 		desktopWG.Wait()
 	}()
+	inputJobs, stopInput := c.startInputWorker()
+	defer stopInput()
 
 	for {
 		var msg protocol.Envelope
@@ -619,6 +624,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 			c.handlePairedEvent(conn, p)
 
 		case protocol.TypeUnpaired:
+			c.inputs.invalidate(0)
 			c.overlay.Hide()
 			desktop.StopAudioCapture()
 			desktop.ReleaseCaptureBuffers()
@@ -667,6 +673,17 @@ func (c *Client) runOnce(ctx context.Context) error {
 
 		case protocol.TypeReq:
 			switch msg.Action {
+			case protocol.ActionDesktopOpen, protocol.ActionDesktopInput, protocol.ActionDesktopClose:
+				// Negotiated windows are smaller than the queue. Never block the reader
+				// behind an overflowing sender: release this stream and reject the RPC.
+				if len(inputJobs) == cap(inputJobs) {
+					c.inputs.invalidate(0)
+					if err := conn.WriteEnvelope(protocol.Envelope{Type: protocol.TypeResp, ID: msg.ID, Action: msg.Action, Error: "键鼠输入队列已满"}); err != nil {
+						return err
+					}
+					continue
+				}
+				inputJobs <- c.prepareStreamInput(ctx, conn, msg)
 			case protocol.ActionScreenCapture:
 				seq := c.nextDesktopSeq()
 				desktopCh <- c.prepareReq(ctx, conn, msg, seq)
@@ -741,26 +758,46 @@ func (c *Client) handlePairConfirm(conn *wsutil.Conn, p protocol.PairConfirmPayl
 
 // Register cancellation before dispatch. A cancel may be the very next frame.
 func (c *Client) prepareReq(parentCtx context.Context, conn *wsutil.Conn, msg protocol.Envelope, desktopSeq uint64) func() {
-	reqCtx, cancel := context.WithCancel(parentCtx)
+	var queued time.Time
+	if msg.Action == protocol.ActionScreenCapture {
+		queued = time.Now()
+	}
+	return c.prepareTask(parentCtx, msg.ID, nil, func(reqCtx context.Context) {
+		var queueUS int64
+		if !queued.IsZero() {
+			queueUS = time.Since(queued).Microseconds()
+		}
+		c.handleReq(reqCtx, conn, msg, desktopSeq, queueUS)
+	})
+}
+
+func (c *Client) prepareTask(parent context.Context, id string, revoked func(), run func(context.Context)) func() {
+	task, cancel := context.WithCancel(parent)
+	stop := context.CancelFunc(func() {
+		cancel()
+		if revoked != nil {
+			revoked()
+		}
+	})
 	c.mu.Lock()
-	c.cancels[msg.ID] = &cancel
+	c.cancels[id] = &stop
 	c.mu.Unlock()
 	return func() {
 		defer func() {
 			cancel()
 			c.mu.Lock()
-			if c.cancels[msg.ID] == &cancel {
-				delete(c.cancels, msg.ID)
+			if c.cancels[id] == &stop {
+				delete(c.cancels, id)
 			}
 			c.mu.Unlock()
 		}()
-		if reqCtx.Err() == nil {
-			c.handleReq(reqCtx, conn, msg, desktopSeq)
+		if task.Err() == nil {
+			run(task)
 		}
 	}
 }
 
-func (c *Client) handleReq(reqCtx context.Context, conn *wsutil.Conn, msg protocol.Envelope, desktopSeq uint64) {
+func (c *Client) handleReq(reqCtx context.Context, conn *wsutil.Conn, msg protocol.Envelope, desktopSeq uint64, queueUS int64) {
 	var (
 		res any
 		err error
@@ -1085,6 +1122,14 @@ func (c *Client) handleReq(reqCtx context.Context, conn *wsutil.Conn, msg protoc
 		}
 		res = map[string]bool{"ok": true}
 
+	case protocol.ActionDesktopPing:
+		if err = c.checkDesktopAllowed(); err != nil {
+			break
+		}
+		var ping protocol.DesktopPing
+		if err = json.Unmarshal(msg.Payload, &ping); err == nil {
+			res = ping
+		}
 	case protocol.ActionScreenList:
 		if err = c.checkDesktopAllowed(); err != nil {
 			break
@@ -1103,7 +1148,15 @@ func (c *Client) handleReq(reqCtx context.Context, conn *wsutil.Conn, msg protoc
 					DPIScale: d.DPIScale,
 				})
 			}
+			caps := []string{protocol.DesktopTimingV1}
+			if c.checkDesktopInputAllowed() == nil {
+				caps = append(caps, protocol.DesktopInputFIFO)
+				if runtime.GOOS == "windows" {
+					caps = append(caps, protocol.DesktopCursorV1)
+				}
+			}
 			res = protocol.ScreenListResp{
+				DesktopCaps: caps,
 				Displays:    displays,
 				VirtualRect: protocol.ScreenRect{Left: info.VirtualRect.Left, Top: info.VirtualRect.Top, Width: info.VirtualRect.Width, Height: info.VirtualRect.Height},
 				CursorX:     info.CursorX,
@@ -1124,6 +1177,9 @@ func (c *Client) handleReq(reqCtx context.Context, conn *wsutil.Conn, msg protoc
 			var out protocol.ScreenCaptureResp
 			out, respBin, err = c.captureScreenResp(req, relayBin, desktopSeq)
 			if err == nil {
+				if out.Timing != nil {
+					out.Timing.QueueUS = queueUS
+				}
 				res = out
 				if !req.Stream {
 					c.logf("SCREEN CAPTURE display=%d %dx%d (%d bytes)", out.DisplayID, out.ImageWidth, out.ImageHeight, out.Bytes)
@@ -1746,6 +1802,7 @@ func normalizeAgentURL(raw string) string {
 func (c *Client) StopDesktopControl() {
 	c.mu.Lock()
 	c.desktopPaused = true
+	c.inputs.invalidate(0)
 	wasActive := c.desktopActive
 	c.desktopActive = false
 	c.lastCapture = nil
@@ -1877,7 +1934,10 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool,
 			maxBytes = 1400 << 10
 		}
 	}
+	var ready time.Time
+	start := time.Now()
 	capRes, err := desktop.CaptureScreen(desktop.CaptureOptions{
+		PixelsReady:   func() { ready = time.Now() },
 		DisplayID:     req.DisplayID,
 		Region:        reg,
 		MaxWidth:      req.MaxWidth,
@@ -1893,6 +1953,7 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool,
 	if err != nil {
 		return protocol.ScreenCaptureResp{}, nil, err
 	}
+	finished := time.Now()
 	cp := capRes
 	cp.Data = nil
 	cp.Tiles = nil
@@ -1927,6 +1988,9 @@ func (c *Client) captureScreenResp(req protocol.ScreenCaptureReq, relayBin bool,
 		BaseFrameID:   capRes.BaseFrameID,
 		Incremental:   capRes.Incremental,
 		Tiles:         protoTiles,
+	}
+	if req.Stream && !ready.IsZero() {
+		out.Timing = &protocol.CaptureTiming{CaptureUS: ready.Sub(start).Microseconds(), EncodeUS: finished.Sub(ready).Microseconds()}
 	}
 	if capRes.Unchanged {
 		return out, nil, nil

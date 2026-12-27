@@ -1,0 +1,162 @@
+{
+  "version": "0.6.0",
+  "status": "design_only",
+  "description": "场景彼此独立，按 events 的数组顺序驱动测试。每项 expect 只断言所列字段。事件是测试描述，尚未接入运行器。",
+  "stages": {"A":"兼容与计时","B":"光标与显示","C":"输入与清理","D":"抓屏与反馈"},
+  "cases": [
+    {
+      "id": "A01",
+      "title": "旧被控端没有能力字段",
+      "given": {"peer":"v0.5.1"},
+      "events": ["screens","key_down:A","key_up:A","ack:down","ack:up"],
+      "expect": {"mode":"legacy","max_inflight":1,"open_calls":0,"ping_calls":0,"embedded_cursor":true,"session_rtt_ms":null}
+    },
+    {
+      "id": "A02",
+      "title": "截图耗时与会话往返分开",
+      "given": {"caps":["timing_v1"],"clock":"controller_ms"},
+      "events": ["0:capture_start","5:ping_sent","45:pong","130:capture_end"],
+      "expect": {"session_rtt_ms":40,"capture_rpc_ms":130,"rtt_ms":130}
+    },
+    {
+      "id": "A03",
+      "title": "旧界面没有选择独立光标",
+      "given": {"caps":["cursor_v1"],"ui":"legacy"},
+      "events": ["screens","config:default","full_frame"],
+      "expect": {"embedded_cursor":true,"prediction":false}
+    },
+    {
+      "id": "B01",
+      "title": "静止画面仍接收零坐标",
+      "given": {"mode":"separate","cursor_in_image":true,"drawn_frame":16},
+      "events": ["unchanged:cursor=0,0"],
+      "expect": {"cursor":[0,0],"binary_reads":0,"drawn_frame":16,"new_visual_samples":0}
+    },
+    {
+      "id": "B02",
+      "title": "迟到的坐标不得覆盖新触控",
+      "given": {"mode":"separate","ui":"android_trackpad","stream":"S"},
+      "events": ["move:seq=3,x=30","move:seq=4,x=40","frame:applied=3,x=30","ack:3","ack:4","frame:applied=4,x=39"],
+      "expect": {"cursor_x_after_each":[30,40,40,40,40,39]}
+    },
+    {
+      "id": "B03",
+      "title": "旋转使旧解码结果和旧移动失效",
+      "given": {"cfg_gen":3,"held":["left"],"queued_moves":1},
+      "events": ["decode_start:gen=3","rotate:gen=4","decode_finish:gen=3","full_frame:gen=4"],
+      "expect": {"displayed_generations":[4],"sent_old_moves":0,"held":[],"full_frame_requests":1}
+    },
+    {
+      "id": "B04",
+      "title": "安卓被控仅有最近输入位置",
+      "given": {"target":"android","cursor_source":"last_input","ui":"direct_touch"},
+      "events": ["touch:12,34","frame:cursor=6,8"],
+      "expect": {"native_cursor_corrections":0,"touch_feedback":true}
+    },
+    {
+      "id": "B05",
+      "title": "切换光标与画面同步",
+      "given": {"embedded_cursor":true,"caps":["cursor_v1"],"input_mode":"legacy"},
+      "events": ["opt_in","old_frame","full_frame:draw_cursor=false","move:x=50","frame:x=20","ack:move","new_capture:x=49"],
+      "expect": {"separate_after_each":[false,false,true,true,true,true,true],"cursor_x_after_move":[50,50,50,49]}
+    },
+    {
+      "id": "C01",
+      "title": "按下与释放隔开移动合并区间",
+      "given": {"mode":"ordered","sender":"blocked"},
+      "events": ["move:1","move:2","down:10","move:20","move:30","up:40","drain"],
+      "expect": {"applied":["move:2","down:10","move:30","up:40"],"input_seq":[1,2,3,4],"held":[]}
+    },
+    {
+      "id": "C02",
+      "title": "执行顺序与回执到达顺序分离",
+      "given": {"mode":"ordered","peer_limit":2,"local_limit":2},
+      "events": ["send:1=down","send:2=up","apply:1","apply:2","ack:2","ack:1"],
+      "expect": {"max_inflight":2,"applied":["down","up"],"ack_frontier_after_each_ack":[0,2],"held":[]}
+    },
+    {
+      "id": "C03",
+      "title": "满载时释放有预留容量",
+      "given": {"mode":"ordered","held":["Ctrl"],"free_normal":0,"reserved_releases":1},
+      "events": ["key_down:B","key_up:Ctrl","drain"],
+      "expect": {"rejected":["key_down:B"],"applied_from_events":["key_up:Ctrl"],"held":[]}
+    },
+    {
+      "id": "C04",
+      "title": "排队期间撤销控制权限",
+      "given": {"mode":"ordered","held":["left"],"view_allowed":true},
+      "events": ["enqueue:drag","revoke_control","drain"],
+      "expect": {"applied_from_events":[],"cleanup_releases":["left"],"mode":"view_only","pending":0}
+    },
+    {
+      "id": "C05",
+      "title": "断线后释放本流所有按键",
+      "given": {"mode":"ordered","held":["Shift","left"],"pending":1},
+      "events": ["disconnect","drain"],
+      "expect": {"released_set":["Shift","left"],"pending":0,"active_streams":0,"replayed":0}
+    },
+    {
+      "id": "C06",
+      "title": "旧流关闭通知迟到",
+      "given": {"stream":"B","held":["left"]},
+      "events": ["release:stream=A","ack:stream=A,seq=1"],
+      "expect": {"stream":"B","held":["left"],"cleanup_releases":[],"ack_frontier":0}
+    },
+    {
+      "id": "C07",
+      "title": "点击超时后不重试",
+      "given": {"stream":"A","mode":"ordered"},
+      "events": ["send:1=click","timeout:1","close:A","open:B"],
+      "expect": {"click_writes":1,"replayed":0,"legacy_retries":0,"stream":"B"}
+    },
+    {
+      "id": "C08",
+      "title": "取消产生序号缺口",
+      "given": {"mode":"ordered","applied_input_seq":6},
+      "events": ["enqueue:7","enqueue:8","cancel:7","drain"],
+      "expect": {"applied_from_events":[],"last_applied_before_close":6,"pending":0,"stream_closed":true}
+    },
+    {
+      "id": "C09",
+      "title": "暂停与系统调用相遇",
+      "given": {"mode":"ordered","held":[]},
+      "events": ["start_system_call:down","enqueue:move","pause","finish_system_call:down","drain"],
+      "expect": {"cleanup_releases":["left"],"moves_applied":0,"held":[],"accept_input":false}
+    },
+    {
+      "id": "C10",
+      "title": "对方只允许串行执行",
+      "given": {"mode":"ordered","peer_limit":1,"local_limit":2},
+      "events": ["submit:down","submit:up","ack:1","ack:2"],
+      "expect": {"max_inflight":1,"writes_before_first_ack":1,"applied":["down","up"]}
+    },
+    {
+      "id": "D01",
+      "title": "提前抓屏早于输入执行",
+      "given": {"mode":"ordered","applied_input_seq":8,"idle_ms":180},
+      "events": ["write:9","capture_start:applied=8","frame:marker=8","ack:9","capture_start:applied=9","frame:marker=9"],
+      "expect": {"interrupted_idle":true,"followup_captures":1,"first_verified_marker_for_9":9,"forced_keyframes":0}
+    },
+    {
+      "id": "D02",
+      "title": "多次唤醒合并且不超出槽位",
+      "given": {"capture_slots":3,"captures_inflight":3},
+      "events": ["write:1","write:2","capture_slot_freed","dispatch"],
+      "expect": {"max_captures_inflight":3,"additional_captures":1,"pending_wake":false}
+    },
+    {
+      "id": "D03",
+      "title": "增量帧基线断裂",
+      "given": {"drawn_frame":40},
+      "events": ["tile:frame=43,base=42","tile:frame=44,base=43","full:frame=45"],
+      "expect": {"drawn_ids":[45],"full_frame_requests":1,"drawn_frame":45}
+    },
+    {
+      "id": "D04",
+      "title": "执行后画面未变",
+      "given": {"mode":"ordered","drawn_frame":5},
+      "events": ["write:3","ack:3","unchanged:applied=3","idle"],
+      "expect": {"verified_click_samples":0,"drawn_frame":5,"forced_keyframes":0,"pending_wake":false}
+    }
+  ]
+}

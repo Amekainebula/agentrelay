@@ -2,7 +2,60 @@
 
 本文件记录 AgentRelay 每次功能添加、重要修复与分支合并的留痕（日期、分支、变更摘要、关键文件与验证记录）。
 
-## [Unreleased]
+## [v0.6.0] - 2026-12-27
+
+### 2026-12-27 · `feat/v0.6.0-architecture` → `main` · v0.6.0 拉取基线固定与 P1 帧序修复
+
+- **P1 主控帧序与基线修复**　`internal/controller/client.go` 新增 `beginCaptureScreen` 复用 `beginBinary` 先写后等语义；`internal/controller/desktop_stream.go` 保留 `pipelineDepth = 3` 并发等待并将请求写出顺序与 `inflight` 结果槽绑定，引入 `frameBaselineState` 确保仅成功交付的非空图像帧推进 `lastSentFrameID`、`Unchanged` 绝不推进基线也不冒充已绘制、保留迟到可接续增量帧并在真断链时合并补帧请求。新增 [desktop_frame_order_test.go](internal/controller/desktop_frame_order_test.go) 覆盖 5 组单元与真实 `ServeWS` 集成回归。
+- **Android 版本号升级**　`android/AndroidManifest.xml` 升级至 `versionCode="7"`、`versionName="0.6.0"`。
+- **实机验收与基线结论**　在 Redmi K30 5G（Android 12，真实 WebView）与 Windows 11 主机完成四轮定向实机验收并离线复算（`diffs = 0`）：
+  - **R1 单击对照（1,800 次）**：80 ms P95 `292.4 ms`（v0.5.1 `286.1 ms`，`−2.20%`），150 ms P95 `359.6 ms`（v0.5.1 `362.2 ms`，`+0.72%`）；确认仅靠现有拉取管线未达原定 `−25%` 单击 P95 目标，固定为拉取基线，延迟优化转由后续 v0.6.2 推流、v0.7.0 直连与 v0.9.0 DXGI/H.264 推进。
+  - **R2 失焦释放与长尾定位**：候选主控 10/10 失焦 100 ms 内释放左键与 Shift（旧主控保留既有拖放锁限制）；定位并修复 80 ms `>500 ms` 慢点击根因。
+  - **P1 修复后 80 ms 长尾复测（400 次正式单击）**：`400/400` 命中，`>400 ms` 尖刺降至 **`0`**（关闭/开启独立光标 P95 `296.2 / 295.0 ms`，Max `320.8 / 305.7 ms`），零意外完整帧、零补帧/恢复/丢帧。
+  - **R3 弱网清晰帧在途基线（500 kbps / 80 ms RTT，AB/BA 30+30）**：静止态 ACK / 标记 P50 `110.6 / 622.0 ms`，清晰帧在途态 `1,742.8 / 3,149.7 ms`（单连接队头阻塞 + `maxDebtSeconds=0.95s` 硬节拍，留作后续优化基线）。
+  - **剩余兼容性与功能实机矩阵（4/4 Suite 全通过，走旧 `v0.5.1` 中继）**：直触、中文输入、横竖屏旋转、仅查看/恢复、音频开关、并发 2 MiB 上传/下载 SHA-256 + 点击、PC 桌面主控 → Windows 被控、PC 桌面主控 → Android 被控（`1080×2400` 竖屏真机帧 + 1 MiB 往返）、新旧双向混合版本均实机通过。物理多屏负坐标仅由 Go 单测覆盖。
+
+### 2026-12-27 · feat/v0.6.0-architecture → main · 版本路线与 JPEG 推流设计
+
+- [ROADMAP.md](ROADMAP.md) 和 [TODO.md](TODO.md) 将 JPEG 主动推流实验排在 v0.6.2，先于直连和硬件编码。v0.6.0 验收条件保持不变。
+- 新增[架构提案](docs/v0.6.2/jpeg-push.md)及[对照实验方案](docs/v0.6.2/jpeg-push-experiment.md)，记录配对归属、旧端回退、增量帧恢复、低码率预算及三组实验。
+- 仅文档变更。检查 Markdown 本地链接、表格、`git diff --check` 和验收快照差异。等待 Gemini 完成 v0.6.0 验收后再开始实现，尚无推流实测结果。
+
+### 2026-12-27 · feat/v0.6.0-architecture → main（待合入）· D3 收尾与 v0.6.0 整体验收首轮
+
+- [D3 两项 P1](docs/v0.6.0/d3-p1-validation.md)通过 Redmi K30 5G 共存包及桥接复测。用 `python ../../checks/codex-d3-p1-review/recompute.py` 复核 23 组 2771 条记录。延迟和缺省配置各 3 轮无超时，14 次停滚各补 1 张清晰帧。保留短时超出目标码率和小字需缩放的说明。
+- 新增[版本验收表](docs/v0.6.0/acceptance.md)，更新 ROADMAP.md、TODO.md 和交互设计。通过 `go test -count=1 -json ./...`、`go vet ./...`、五包竞态检测、28 项 Node 测试、Chromium 回放、2400 条离线光标样本和跨平台编译。Windows GUI、Windows agent 和 Android arm64 Go 二进制与复测件逐字节一致。
+- 单击至画布标记的 P95、当前混合版本实机回归、真实登录和签名包升级待验。未启用提前抓屏。
+
+### 2026-12-27 · feat/v0.6.0-architecture → main（待合入）· D3 弱网预览与停滚恢复
+
+- `internal/controller/desktop_stream.go` 在首份视频配置到达前只允许一张小预览在途。客户端显式选择不限速仍按原配置运行。
+- `internal/controller/desktop_bitrate.go` 在持续运动转静止、码率预算足够时请求一次清晰帧，采纳编码器返回的实际宽度并记录画面字节。新增诊断标记 `preview` 和 `idle_refresh`。
+- `internal/controller/desktop_bitrate_test.go` 和 `internal/relay/desktop_control_test.go` 覆盖静止预算、重复滚动和预览切换。控制器与中继测试、合成画面回放通过。[复现命令与数据](docs/v0.6.0/d3-p1-validation.md)。后续手机定向复测通过，见上方收尾记录。
+
+### 2026-12-27 · feat/v0.6.0-architecture → main（待合入）· D3 低码率
+
+- 在 `internal/controller/desktop_bitrate.go`、`desktop_stream.go` 和 `internal/desktop/capture_windows.go` 集成按画面负载调节码率、从原帧重新采样和独立首份视频配置通知。对持续的大帧调节 JPEG 质量。
+- `android/assets/interaction.js`、`mobile.js`、`internal/gui/ui/desktop.js` 分开显示收帧、解码完成和画布提交时间。
+- 全量 Go 测试、四包竞态检测、go vet、28 项 Node 测试和双端 Chromium 回放通过。500 kbps 离线文字回放在起始宽 1280、质量 60 下从 2.72 提高到 3.82 FPS。后续手机验收发现两项 P1，见上方修复记录。命令、条件与局限见 [D3 验证记录](docs/v0.6.0/d3-validation.md)。
+
+### 2026-12-27 · feat/v0.6.0-architecture · Windows 静默启动白屏修复
+
+- `internal/gui/launch_windows.go` 在静默启动和收回托盘期间同步隐藏主窗口和 WebView2，阻止单独显示外层窗口。用户主动恢复时等待对应的绘制确认。托盘注册失败仍打开主界面。
+- `internal/gui/ui/index.html` 在首次内容绘制后等待两次动画帧，回传本次显示序号。首次显示缺少绘制确认时最多等待 6 秒，已确认绘制过的窗口保留 600 毫秒兜底。
+- `internal/gui/launch_windows_test.go` 和 `internal/gui/interaction.test.cjs` 覆盖隐式显示、过期回调与开关顺序。通过 `go vet ./...`、`go test -count=1 ./...`、`go test -race -count=1 ./internal/gui`、27 项 Node 测试、Chromium 模拟绘制、Windows GUI 编译及 8 组隔离 WebView2 测试。尚未重新登录 Windows 验证正式开机项。
+
+### 2026-12-27 · feat/v0.6.0-architecture · C1/C2 本地开发中
+
+- C1 在 `internal/{agent,controller}/desktop_input.go`、`internal/protocol/messages.go` 与 `internal/controller/desktop_stream.go` 接入有序输入、释放预留、撤权及断开清理。旧端串行兼容。Android 中断时取消未完成的模拟手势。
+- C2 在 `internal/controller/client.go` 分离写出和等待。Windows 和 Android 的 `internal/gui/ui/`、`android/assets/` 提供实验选项。默认窗口 1，双方支持且主动选择时上限为 2。
+- 两阶段依次通过 `go vet ./...`、`go test -count=1 ./...`、五包竞态检查、Node、Chromium 与 Windows/Android arm64 编译。[复现及验证边界](docs/v0.6.0/c-validation.md)列出命令与构建来源。后续手机桥接测试显示窗口 2 改善连续输入，单击耗时接近窗口 1。
+
+### 2026-12-27 · feat/v0.6.0-architecture · A/B 本地开发中
+
+- 在 `internal/agent`、`internal/controller`、`internal/desktop` 和 `internal/protocol` 中增加会话、输入、截图与编码计时。沿用 v0.5.1 的取消与权限判断。
+- 桌面端和安卓端复用 `android/assets/interaction.js`，提供交互统计与 Windows 独立光标，切屏时清理旧输入和解码结果。保留串行输入。
+- [验证与复现](docs/v0.6.0/ab-validation.md)记录 Go、Node、Chromium、本机回环、Android 交叉编译和 Windows 合成回放。该轮本地验证未安装 APK 或验证公网延迟。
 
 ---
 

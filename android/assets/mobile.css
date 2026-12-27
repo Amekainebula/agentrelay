@@ -308,3 +308,7 @@ nav .active i{background:var(--tint)}
  nav .active i{background:transparent}
  main{padding:20px 36px 36px calc(188px + 36px)}
 }
+
+.interaction-option,.interaction-details{display:block;font-size:12px;line-height:1.6}
+.interaction-details summary{cursor:pointer}
+.interaction-details div{white-space:pre-line;font-variant-numeric:tabular-nums;margin-top:6px;user-select:text}

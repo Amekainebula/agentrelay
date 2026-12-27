@@ -35,10 +35,12 @@ jobs:
               new vm.Script(m[1], { filename: `${f}#${i}` });
             }
           }
-          for (const f of ["internal/gui/ui/desktop.js", "android/assets/mobile.js"]) {
+          for (const f of ["internal/gui/ui/desktop.js", "android/assets/mobile.js", "android/assets/interaction.js"]) {
             new vm.Script(fs.readFileSync(f, "utf8"), { filename: f });
           }
           '
+      - name: Desktop interaction regression tests
+        run: node --test internal/gui/interaction.test.cjs
       - name: Verify README CLI examples
         run: |
           grep -q 'write --content "hello"' README.md

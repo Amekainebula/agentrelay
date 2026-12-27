@@ -348,6 +348,16 @@ func (c *Client) Call(ctx context.Context, action string, reqPayload any, respOu
 }
 
 func (c *Client) callBinary(ctx context.Context, action string, reqPayload any, reqBin []byte, respOut any) ([]byte, error) {
+	wait, err := c.beginBinary(ctx, action, reqPayload, reqBin, respOut)
+	if err != nil {
+		return nil, err
+	}
+	return wait()
+}
+
+// beginBinary registers the response and completes the write before returning.
+// The caller must invoke the returned function exactly once, even on shutdown.
+func (c *Client) beginBinary(ctx context.Context, action string, reqPayload any, reqBin []byte, respOut any) (func() ([]byte, error), error) {
 	c.mu.Lock()
 	conn := c.conn
 	c.mu.Unlock()
@@ -389,34 +399,36 @@ func (c *Client) callBinary(ctx context.Context, action string, reqPayload any, 
 		return nil, err
 	}
 
-	select {
-	case resp := <-ch:
-		if resp.Error != "" {
-			if action == protocol.ActionCopyPath || action == protocol.ActionMovePath {
-				var fe protocol.FileError
-				if json.Unmarshal(resp.Payload, &fe) == nil && fe.Code != "" {
-					fe.Message = resp.Error
-					return nil, &fe
+	return func() ([]byte, error) {
+		select {
+		case resp := <-ch:
+			if resp.Error != "" {
+				if action == protocol.ActionCopyPath || action == protocol.ActionMovePath {
+					var fe protocol.FileError
+					if json.Unmarshal(resp.Payload, &fe) == nil && fe.Code != "" {
+						fe.Message = resp.Error
+						return nil, &fe
+					}
+				}
+				return nil, errors.New(resp.Error)
+			}
+			if respOut != nil && len(resp.Payload) > 0 {
+				if err := json.Unmarshal(resp.Payload, respOut); err != nil {
+					return nil, err
 				}
 			}
-			return nil, errors.New(resp.Error)
+			return resp.Binary, nil
+		case <-ctx.Done():
+			_ = conn.WriteJSON(protocol.Envelope{
+				Type: protocol.TypeCancel,
+				ID:   id,
+			})
+			c.pendMu.Lock()
+			delete(c.pending, id)
+			c.pendMu.Unlock()
+			return nil, ctx.Err()
 		}
-		if respOut != nil && len(resp.Payload) > 0 {
-			if err := json.Unmarshal(resp.Payload, respOut); err != nil {
-				return nil, err
-			}
-		}
-		return resp.Binary, nil
-	case <-ctx.Done():
-		_ = conn.WriteJSON(protocol.Envelope{
-			Type: protocol.TypeCancel,
-			ID:   id,
-		})
-		c.pendMu.Lock()
-		delete(c.pending, id)
-		c.pendMu.Unlock()
-		return nil, ctx.Err()
-	}
+	}, nil
 }
 
 // SysInfo fetches remote target metadata.
@@ -524,22 +536,39 @@ func decodeScreenPayload(img *protocol.ScreenCaptureResp, rawBin []byte) ([]byte
 	return rawBin, nil
 }
 
-// CaptureScreen grabs a screenshot from the target machine, preferring binary frames when supported.
-func (c *Client) CaptureScreen(ctx context.Context, req protocol.ScreenCaptureReq) (protocol.ScreenCaptureResp, []byte, error) {
+// beginCaptureScreen writes a screen_capture RPC request immediately and returns
+// a wait function that blocks until the matching response arrives or ctx ends.
+// Callers must invoke the returned wait function exactly once when err == nil.
+func (c *Client) beginCaptureScreen(ctx context.Context, req protocol.ScreenCaptureReq) (func() (protocol.ScreenCaptureResp, []byte, error), error) {
 	c.mu.Lock()
 	binOK := c.target.BinaryFrames
 	c.mu.Unlock()
 	req.Binary = binOK
 	var resp protocol.ScreenCaptureResp
-	rawBin, err := c.callBinary(ctx, protocol.ActionScreenCapture, req, nil, &resp)
+	wait, err := c.beginBinary(ctx, protocol.ActionScreenCapture, req, nil, &resp)
+	if err != nil {
+		return nil, err
+	}
+	return func() (protocol.ScreenCaptureResp, []byte, error) {
+		rawBin, err := wait()
+		if err != nil {
+			return protocol.ScreenCaptureResp{}, nil, err
+		}
+		data, err := decodeScreenPayload(&resp, rawBin)
+		if err != nil {
+			return protocol.ScreenCaptureResp{}, nil, err
+		}
+		return resp, data, nil
+	}, nil
+}
+
+// CaptureScreen grabs a screenshot from the target machine, preferring binary frames when supported.
+func (c *Client) CaptureScreen(ctx context.Context, req protocol.ScreenCaptureReq) (protocol.ScreenCaptureResp, []byte, error) {
+	wait, err := c.beginCaptureScreen(ctx, req)
 	if err != nil {
 		return protocol.ScreenCaptureResp{}, nil, err
 	}
-	data, err := decodeScreenPayload(&resp, rawBin)
-	if err != nil {
-		return protocol.ScreenCaptureResp{}, nil, err
-	}
-	return resp, data, nil
+	return wait()
 }
 
 // MouseInput executes a mouse action on the target desktop.
