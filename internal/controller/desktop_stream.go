@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,15 @@ func DefaultDesktopStreamConfig() DesktopStreamConfig {
 	}
 }
 
+// An old client may never send a config. Keep the preview bounded without
+// changing the defaults inherited by partial configs or explicit auto mode.
+func captureConfig(cfg DesktopStreamConfig, configured bool) DesktopStreamConfig {
+	if !configured {
+		cfg.MaxWidth, cfg.Quality, cfg.FPS, cfg.MaxBitrateKbps = 640, 50, 8, 500
+	}
+	return cfg
+}
+
 // NormalizeDesktopStreamConfig clamps streaming parameters to safe ranges.
 func NormalizeDesktopStreamConfig(cfg DesktopStreamConfig) DesktopStreamConfig {
 	if cfg.MaxWidth < 480 {
@@ -70,6 +80,11 @@ func NormalizeDesktopStreamConfig(cfg DesktopStreamConfig) DesktopStreamConfig {
 }
 
 type desktopClientMsg struct {
+	InputWindow    *int     `json:"input_window,omitempty"`
+	EventID        uint64   `json:"event_id,omitempty"`
+	ConfigID       *uint64  `json:"config_id,omitempty"`
+	SeparateCursor *bool    `json:"separate_cursor,omitempty"`
+	Metrics        *bool    `json:"metrics,omitempty"`
 	Type           string   `json:"type"` // config | mouse | key | refresh_screens | force_frame
 	DisplayID      *int     `json:"display_id,omitempty"`
 	MaxWidth       *int     `json:"max_width,omitempty"`
@@ -79,58 +94,136 @@ type desktopClientMsg struct {
 	DrawCursor     *bool    `json:"draw_cursor,omitempty"`
 	AudioEnabled   *bool    `json:"audio_enabled,omitempty"`
 	MuteHost       *bool    `json:"mute_host,omitempty"`
-	Op         string   `json:"op,omitempty"`
-	X          *int     `json:"x,omitempty"`
-	Y          *int     `json:"y,omitempty"`
-	ToX        int      `json:"to_x,omitempty"`
-	ToY        int      `json:"to_y,omitempty"`
-	Button     string   `json:"button,omitempty"`
-	Clicks     int      `json:"clicks,omitempty"`
-	DeltaX     int      `json:"dx,omitempty"`
-	DeltaY     int      `json:"dy,omitempty"`
-	RefWidth   int      `json:"ref_w,omitempty"`
-	RefHeight  int      `json:"ref_h,omitempty"`
-	Key        string   `json:"key,omitempty"`
-	Modifiers  []string `json:"modifiers,omitempty"`
-	Text       string   `json:"text,omitempty"`
+	Op             string   `json:"op,omitempty"`
+	X              *int     `json:"x,omitempty"`
+	Y              *int     `json:"y,omitempty"`
+	ToX            int      `json:"to_x,omitempty"`
+	ToY            int      `json:"to_y,omitempty"`
+	Button         string   `json:"button,omitempty"`
+	Clicks         int      `json:"clicks,omitempty"`
+	DeltaX         int      `json:"dx,omitempty"`
+	DeltaY         int      `json:"dy,omitempty"`
+	RefWidth       int      `json:"ref_w,omitempty"`
+	RefHeight      int      `json:"ref_h,omitempty"`
+	Key            string   `json:"key,omitempty"`
+	Modifiers      []string `json:"modifiers,omitempty"`
+	Text           string   `json:"text,omitempty"`
 }
 
 // DesktopInputItem is one queued input event (either mouse or keyboard).
 type DesktopInputItem struct {
-	seq   uint64
-	Mouse *protocol.MouseInputReq
-	Key   *protocol.KeyboardInputReq
+	enqueued   time.Time
+	eventID    uint64
+	configID   uint64
+	coalesced  int
+	reset      bool
+	generation uint64
+	Mouse      *protocol.MouseInputReq
+	Key        *protocol.KeyboardInputReq
 }
 
-// DesktopInputQueue coalesces rapid mouse moves while keeping discrete/release events ordered.
-type DesktopInputQueue struct {
-	mu          sync.Mutex
-	cond        *sync.Cond
-	seq         uint64
-	moveSeq     uint64
-	pendingMove *protocol.MouseInputReq
-	events      []DesktopInputItem
-	closed      bool
+func obsoleteInput(item DesktopInputItem, configID uint64) bool {
+	return item.configID != configID && !isReleaseInputItem(item)
 }
 
-// NewDesktopInputQueue creates a ready-to-use input queue.
-func NewDesktopInputQueue() *DesktopInputQueue {
-	q := &DesktopInputQueue{}
-	q.cond = sync.NewCond(&q.mu)
-	return q
+func missingFrameBase(r protocol.ScreenCaptureResp, size int, newConfig bool) bool {
+	return (!r.Unchanged && size == 0) || (newConfig && (r.Unchanged || r.Incremental))
 }
 
-// PushMove records the latest mouse move, overwriting any older unconsumed move.
-func (q *DesktopInputQueue) PushMove(req protocol.MouseInputReq) {
-	q.mu.Lock()
-	if !q.closed {
-		q.seq++
-		q.moveSeq = q.seq
-		cp := req
-		q.pendingMove = &cp
-		q.cond.Signal()
+type frameDeliverAction uint8
+
+const (
+	frameDeliverOK frameDeliverAction = iota
+	frameDropStale
+	frameDropMissingBase
+	frameDropBrokenChain
+	frameDropUnseenUnchanged
+)
+
+type frameDeliverDecision struct {
+	action          frameDeliverAction
+	requestKeyframe bool
+	newGeneration   bool
+}
+
+// frameBaselineState tracks the last successfully delivered image frame baseline
+// per stream generation. Unchanged notifications never advance lastSentFrameID.
+type frameBaselineState struct {
+	lastDeliveredGen     uint64
+	lastSentFrameID      uint64
+	unseenUnchangedCount int
+	recoveryPending      bool
+}
+
+func (s *frameBaselineState) onError() {
+	s.recoveryPending = false
+	s.unseenUnchangedCount = 0
+}
+
+func (s *frameBaselineState) evaluate(gen uint64, resp protocol.ScreenCaptureResp, dataLen int, hasQueuedSibling bool) frameDeliverDecision {
+	newGen := gen != s.lastDeliveredGen
+	if missingFrameBase(resp, dataLen, newGen) {
+		return frameDeliverDecision{action: frameDropMissingBase, requestKeyframe: true, newGeneration: newGen}
 	}
-	q.mu.Unlock()
+	if newGen {
+		return frameDeliverDecision{action: frameDeliverOK, newGeneration: true}
+	}
+	if resp.Unchanged {
+		// Legacy peers omit FrameID (0); pass through without touching baseline.
+		if resp.FrameID == 0 {
+			return frameDeliverDecision{action: frameDeliverOK}
+		}
+		if resp.FrameID == s.lastSentFrameID {
+			return frameDeliverDecision{action: frameDeliverOK}
+		}
+		if resp.FrameID < s.lastSentFrameID {
+			return frameDeliverDecision{action: frameDropStale}
+		}
+		// Unchanged references a newer image baseline that has not been drawn yet.
+		// Never advance lastSentFrameID or forward it as drawn. If a sibling capture
+		// is still queued behind it, wait before requesting recovery so a late
+		// continuable incremental frame can heal without a full keyframe; otherwise
+		// coalesce a single keyframe request.
+		s.unseenUnchangedCount++
+		reqKF := false
+		if (!hasQueuedSibling || s.unseenUnchangedCount >= 2) && !s.recoveryPending {
+			s.recoveryPending = true
+			reqKF = true
+		}
+		return frameDeliverDecision{action: frameDropUnseenUnchanged, requestKeyframe: reqKF}
+	}
+	if resp.FrameID != 0 && resp.FrameID < s.lastSentFrameID {
+		return frameDeliverDecision{action: frameDropStale}
+	}
+	if resp.Incremental && (resp.BaseFrameID == 0 || resp.BaseFrameID != s.lastSentFrameID) {
+		reqKF := false
+		if !s.recoveryPending {
+			s.recoveryPending = true
+			reqKF = true
+		}
+		return frameDeliverDecision{action: frameDropBrokenChain, requestKeyframe: reqKF}
+	}
+	return frameDeliverDecision{action: frameDeliverOK}
+}
+
+func (s *frameBaselineState) markDelivered(gen uint64, resp protocol.ScreenCaptureResp, dataLen int) {
+	if gen != s.lastDeliveredGen {
+		s.lastDeliveredGen = gen
+		s.lastSentFrameID = 0
+		s.unseenUnchangedCount = 0
+		s.recoveryPending = false
+	}
+	if resp.Unchanged {
+		s.unseenUnchangedCount = 0
+		return
+	}
+	if dataLen > 0 {
+		if resp.FrameID != 0 {
+			s.lastSentFrameID = resp.FrameID
+		}
+		s.unseenUnchangedCount = 0
+		s.recoveryPending = false
+	}
 }
 
 func isReleaseInputItem(item DesktopInputItem) bool {
@@ -141,55 +234,6 @@ func isReleaseInputItem(item DesktopInputItem) bool {
 		return true
 	}
 	return false
-}
-
-// PushEvent appends a discrete mouse/keyboard event without ever dropping release events under normal load.
-func (q *DesktopInputQueue) PushEvent(item DesktopInputItem) {
-	q.mu.Lock()
-	if !q.closed {
-		limit := 64
-		if isReleaseInputItem(item) {
-			limit = 128
-		}
-		if len(q.events) < limit {
-			q.seq++
-			item.seq = q.seq
-			q.events = append(q.events, item)
-			q.cond.Signal()
-		}
-	}
-	q.mu.Unlock()
-}
-
-// Close wakes all waiters and prevents further enqueueing.
-func (q *DesktopInputQueue) Close() {
-	q.mu.Lock()
-	q.closed = true
-	q.cond.Broadcast()
-	q.mu.Unlock()
-}
-
-// Pop returns the next input event in order, preserving post-down drag moves.
-func (q *DesktopInputQueue) Pop() (DesktopInputItem, bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for !q.closed && len(q.events) == 0 && q.pendingMove == nil {
-		q.cond.Wait()
-	}
-	if q.closed {
-		return DesktopInputItem{}, false
-	}
-	if len(q.events) > 0 {
-		item := q.events[0]
-		q.events = q.events[1:]
-		if item.Mouse != nil && item.Mouse.X != nil && item.Mouse.Y != nil && q.moveSeq < item.seq {
-			q.pendingMove = nil
-		}
-		return item, true
-	}
-	mv := q.pendingMove
-	q.pendingMove = nil
-	return DesktopInputItem{Mouse: mv}, true
 }
 
 // ClassifyDesktopError maps a target desktop error string to a stable UI error code.
@@ -210,11 +254,26 @@ func ClassifyDesktopError(err error) string {
 	}
 }
 
+// Clients that configure after receiving screens get a short grace period.
+// A control wake (e.g. force_frame) must not release the first capture.
+func waitForVideoConfig(ctx context.Context, ready <-chan struct{}, grace time.Duration) bool {
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-ready:
+	case <-timer.C: // Compatibility with clients that never send config.
+	}
+	return ctx.Err() == nil
+}
+
 // DesktopStreamManager tracks a single active interactive WebSocket stream over a controller Client.
 type DesktopStreamManager struct {
 	mu           sync.Mutex
 	cancel       context.CancelFunc
 	streamID     uint64
+	done         chan struct{}
 	allowNullOrg bool // true for Android WebView loaded from file:///android_asset/
 }
 
@@ -263,17 +322,33 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 	}
 	defer conn.Close()
 
+	// Bind to the peer selected before waiting for any previous local stream.
+	if ctrl != nil {
+		ctrl.mu.Lock()
+		peerConn := ctrl.conn
+		ctrl.mu.Unlock()
+		if peerConn != nil {
+			r = r.WithContext(context.WithValue(r.Context(), boundSession{}, peerConn))
+		}
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
 	m.mu.Lock()
 	prevCancel := m.cancel
+	previous := m.done
+	done := make(chan struct{})
+	m.done = done
 	m.streamID++
 	myID := m.streamID
 	m.cancel = cancel
 	m.mu.Unlock()
 	if prevCancel != nil {
 		prevCancel()
+	}
+	defer close(done)
+	if previous != nil {
+		<-previous
 	}
 	defer func() {
 		m.mu.Lock()
@@ -311,20 +386,46 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 		})
 	}
 
-	if ctrl == nil || !ctrl.Connected() {
+	if ctrl == nil || ctx.Value(boundSession{}) == nil || !ctrl.Connected() {
 		sendError("disconnected", "尚未连接到目标设备，请先配对连接。")
 		return
 	}
 
+	if ctx.Err() != nil {
+		return
+	}
 	var cfgMu sync.Mutex
 	cfg := DefaultDesktopStreamConfig()
 	var cfgGen uint64 = 1
+	var configID uint64
+	requestedWindow := 1
+	var wantSeparate, hasCursor bool
+	var metrics, canPing, ordered atomic.Bool
+	firstVideoConfig := make(chan struct{})
+	var configured bool // guarded by cfgMu
+	inputReady := make(chan struct{})
+	var negotiated sync.Once
+	var lastPointer, lastClick atomic.Uint64
 	needKeyframe := true
 	resetErrNotice := false
-	wakeCh := make(chan struct{}, 1)
-	signalWake := func() {
+	ctrlWakeCh := make(chan struct{}, 1)
+	signalCtrlWake := func() {
 		select {
-		case wakeCh <- struct{}{}:
+		case ctrlWakeCh <- struct{}{}:
+		default:
+		}
+	}
+	inputWakeCh := make(chan struct{}, 1)
+	signalInputWake := func() {
+		select {
+		case inputWakeCh <- struct{}{}:
+		default:
+		}
+	}
+	pacerWakeCh := make(chan struct{}, 1)
+	signalPacerWake := func() {
+		select {
+		case pacerWakeCh <- struct{}{}:
 		default:
 		}
 	}
@@ -338,6 +439,8 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 
 	var lastRectMu sync.Mutex
 	var lastCaptureRect *protocol.ScreenRect
+	var pacer desktopBitratePacer
+	pacer.reset(cfgGen, time.Now())
 
 	fetchScreens := func() bool {
 		sctx, scancel := context.WithTimeout(ctx, 8*time.Second)
@@ -347,8 +450,22 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			sendError(ClassifyDesktopError(serr), serr.Error())
 			return false
 		}
+		cfgMu.Lock()
+		if supported := slices.Contains(info.DesktopCaps, protocol.DesktopCursorV1); supported != hasCursor {
+			hasCursor = supported
+			cfgGen++
+			pacer.reset(cfgGen, time.Now())
+			needKeyframe = true
+		}
+		canPing.Store(slices.Contains(info.DesktopCaps, protocol.DesktopTimingV1))
+		if slices.Contains(info.DesktopCaps, protocol.DesktopInputFIFO) {
+			ordered.Store(true)
+		}
+		negotiated.Do(func() { close(inputReady) })
+		cfgMu.Unlock()
 		_ = sendJSON(map[string]any{
 			"type":         "screens",
+			"desktop_caps": info.DesktopCaps,
 			"displays":     info.Displays,
 			"virtual_rect": info.VirtualRect,
 		})
@@ -370,52 +487,134 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 	}()
 
 	var wg sync.WaitGroup
-	wg.Add(1)
+	// Never let a slow local diagnostics consumer block input or the next capture.
+	samples := make(chan any, 64)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for {
-			item, ok := inQueue.Pop()
-			if !ok || ctx.Err() != nil {
+			select {
+			case <-ctx.Done():
 				return
-			}
-			if !ctrl.Connected() {
-				continue
-			}
-			ictx, icancel := context.WithTimeout(ctx, 4*time.Second)
-			var ierr error
-			if item.Mouse != nil {
-				req := *item.Mouse
-				req.Stream = true
-				lastRectMu.Lock()
-				if req.CaptureRect == nil && lastCaptureRect != nil {
-					cp := *lastCaptureRect
-					req.CaptureRect = &cp
+			case sample := <-samples:
+				if sendJSON(sample) != nil {
+					cancel()
+					return
 				}
-				lastRectMu.Unlock()
-				_, ierr = ctrl.MouseInput(ictx, req)
-			} else if item.Key != nil {
-				req := *item.Key
-				req.Stream = true
-				_, ierr = ctrl.KeyboardInput(ictx, req)
 			}
-			icancel()
-			if ierr != nil {
-				code := ClassifyDesktopError(ierr)
-				if code == "paused" || code == "denied" || code == "disconnected" {
-					sendError(code, ierr.Error())
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		runDesktopProbes(ctx, ctrl, func() bool { return metrics.Load() && canPing.Load() }, samples)
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-ctx.Done():
+			return
+		case <-inputReady:
+		}
+		sender := desktopSender{client: ctrl}
+		defer sender.close(ctx)
+		dispatch := inputDispatcher{
+			reset: func() error { return sender.close(ctx) },
+			begin: func(ictx context.Context, p *inputDelivery) (func() error, error) {
+				item := p.item
+				cfgMu.Lock()
+				activeConfig := configID
+				requested := requestedWindow
+				cfgMu.Unlock()
+				if obsoleteInput(item, activeConfig) {
+					if metrics.Load() {
+						emitSample(samples, map[string]any{"type": "input_cancelled"})
+					}
+					return nil, nil
 				}
-			} else {
-				signalWake()
-			}
+				kind := "key"
+				if req := item.Mouse; req != nil {
+					req.Stream = true
+					lastRectMu.Lock()
+					if item.configID != activeConfig {
+						req.X, req.Y = nil, nil
+						req.DisplayID = 0
+					} else if req.CaptureRect == nil && lastCaptureRect != nil {
+						cp := *lastCaptureRect
+						req.CaptureRect = &cp
+					}
+					lastRectMu.Unlock()
+					kind = "mouse"
+					if req.Op == "move" {
+						kind = "move"
+					}
+				} else {
+					item.Key.Stream = true
+				}
+				p.kind = kind
+				if ordered.Load() && sender.stream.StreamID == 0 {
+					if err := sender.open(ictx); err != nil {
+						return nil, err
+					}
+					emitSample(samples, map[string]any{"type": "input_state", "config_id": item.configID, "ordered": true, "input_window": inputWindow(requested, sender.stream.MaxWindow)})
+				}
+				// A focus or configuration change may have arrived while open was waiting.
+				if !inQueue.current(item) {
+					return nil, nil
+				}
+				p.window = inputWindow(requested, sender.stream.MaxWindow)
+				return sender.start(ictx, p)
+			},
+			complete: func(r inputReceipt) {
+				p := r.p
+				item := p.item
+				if metrics.Load() {
+					sample := inputSample(item, p.kind, p.written, r.finished, r.err)
+					sample["input_window"] = p.window
+					sample["input_depth"] = p.depth
+					sample["input_seq"] = p.seq
+					sample["ordered"] = p.streamID != 0
+					emitSample(samples, sample)
+				}
+				if r.err != nil {
+					if p.streamID == 0 {
+						code := ClassifyDesktopError(r.err)
+						if code == "paused" || code == "denied" {
+							sendError(code, r.err.Error())
+						}
+					}
+					return
+				}
+				if req := item.Mouse; req != nil && req.X != nil && req.Y != nil {
+					lastPointer.Store(item.eventID)
+					if req.Op == "click" || req.Op == "down" {
+						lastClick.Store(item.eventID)
+					}
+				}
+				signalInputWake()
+			},
+		}
+		if err := dispatch.run(ctx, inQueue); err != nil && ctx.Err() == nil {
+			sendError(ClassifyDesktopError(err), err.Error())
+			cancel()
 		}
 	}()
 
 	type frameJobResult struct {
-		gen     uint64
-		resp    protocol.ScreenCaptureResp
-		data    []byte
-		elapsed time.Duration
-		err     error
+		pointer, click uint64
+		gen            uint64
+		reserved       float64
+		reqMaxWidth    int
+		cfgMaxWidth    int
+		reqQuality     int
+		reqWidthCause  string
+		processed      chan struct{}
+		idleRefresh    bool
+		preview        bool
+		resp           protocol.ScreenCaptureResp
+		data           []byte
+		elapsed        time.Duration
+		err            error
 	}
 	type byteSample struct {
 		at    time.Time
@@ -426,34 +625,26 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 	var inflightRPCs sync.WaitGroup
 	var consecutiveUnchanged atomic.Int32
 	var streamErrBackoff atomic.Bool
-	var measuredKbps atomic.Int64
 	var effQuality atomic.Int32
 	effQuality.Store(int32(cfg.Quality))
+	var effMaxWidth atomic.Int32
+	effMaxWidth.Store(int32(cfg.MaxWidth))
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		var lastErrSent string
-		var lastSentFrameID uint64
-		var lastDeliveredGen uint64
+		var baseline frameBaselineState
 		var frameTimes []time.Time
 		var byteSamples []byteSample
 		var rollingBytes int
 
-		for ch := range inflight {
-			var res frameJobResult
-			select {
-			case <-ctx.Done():
-				return
-			case res = <-ch:
-			}
-			if ctx.Err() != nil {
-				return
-			}
-
+		deliver := func(res frameJobResult) {
 			cfgMu.Lock()
 			curGen := cfgGen
-			curCfg := cfg
+			curCfg := captureConfig(cfg, configured)
+			responseConfig := configID
+			separate := hasCursor && wantSeparate
 			if resetErrNotice {
 				lastErrSent = ""
 				resetErrNotice = false
@@ -461,10 +652,11 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			cfgMu.Unlock()
 
 			if res.gen < curGen {
-				continue
+				return
 			}
 
 			if res.err != nil {
+				baseline.onError()
 				streamErrBackoff.Store(true)
 				code := ClassifyDesktopError(res.err)
 				if res.err.Error() != lastErrSent {
@@ -478,26 +670,40 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 				cfgMu.Lock()
 				needKeyframe = true
 				cfgMu.Unlock()
-				continue
+				return
 			}
 
-			streamErrBackoff.Store(false)
-			lastErrSent = ""
-
-			if res.gen == lastDeliveredGen && res.resp.FrameID != 0 && res.resp.FrameID < lastSentFrameID {
-				continue
-			}
-			if res.resp.Incremental && (res.gen != lastDeliveredGen || res.resp.BaseFrameID == 0 || res.resp.BaseFrameID != lastSentFrameID) {
+			dec := baseline.evaluate(res.gen, res.resp, len(res.data), len(inflight) > 0)
+			switch dec.action {
+			case frameDropMissingBase:
 				cfgMu.Lock()
 				needKeyframe = true
 				cfgMu.Unlock()
-				signalWake()
-				continue
+				// Rate-limit retries from peers that cannot supply a complete frame.
+				streamErrBackoff.Store(true)
+				if lastErrSent == "" {
+					lastErrSent = "正在等待完整画面"
+					sendError("frame", lastErrSent)
+				}
+				return
+			case frameDropStale:
+				return
+			case frameDropBrokenChain, frameDropUnseenUnchanged:
+				if dec.requestKeyframe {
+					cfgMu.Lock()
+					needKeyframe = true
+					cfgMu.Unlock()
+					signalCtrlWake()
+				}
+				return
 			}
+			streamErrBackoff.Store(false)
+			lastErrSent = ""
 
-			lastDeliveredGen = res.gen
-			if res.resp.FrameID != 0 {
-				lastSentFrameID = res.resp.FrameID
+			if dec.newGeneration {
+				frameTimes = nil
+				byteSamples = nil
+				rollingBytes = 0
 			}
 			if res.resp.CaptureRect.Width > 0 && res.resp.CaptureRect.Height > 0 {
 				lastRectMu.Lock()
@@ -540,41 +746,35 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 				rollingBytes = 0
 			}
 			kbps := int64(rollingBytes) * 8 / 1000
-			measuredKbps.Store(kbps)
 
-			// Closed-loop bitrate quality adaptation when a target bitrate cap is configured.
-			if curCfg.MaxBitrateKbps > 0 && !res.resp.Unchanged {
-				target := int64(curCfg.MaxBitrateKbps)
-				q := int(effQuality.Load())
-				if kbps > target*115/100 && q > 35 {
-					q -= 6
-					if q < 35 {
-						q = 35
-					}
-					effQuality.Store(int32(q))
-				} else if kbps < target*75/100 && q < curCfg.Quality {
-					q += 3
-					if q > curCfg.Quality {
-						q = curCfg.Quality
-					}
-					effQuality.Store(int32(q))
-				}
+			// Charge the transmitted JPEG payload and adopt the encoded width.
+			if curCfg.MaxBitrateKbps > 0 {
+				pacer.onFrame(now, res.gen, curCfg, len(res.data), res.resp.ImageWidth, res.resp.Unchanged, res.resp.Incremental, &effQuality, &effMaxWidth)
 			}
 
-			meta := map[string]any{
-				"type":         "frame_meta",
-				"display_id":   res.resp.DisplayID,
-				"capture_rect": res.resp.CaptureRect,
-				"image_width":  res.resp.ImageWidth,
-				"image_height": res.resp.ImageHeight,
-				"dpi_scale":    res.resp.DPIScale,
-				"bytes":        len(res.data),
-				"bitrate_kbps": kbps,
-				"rtt_ms":       res.elapsed.Milliseconds(),
-				"fps":          fps,
-				"unchanged":    res.resp.Unchanged,
-				"incremental":  res.resp.Incremental,
-				"tiles":        res.resp.Tiles,
+			delivery := FrameDelivery{
+				ConfigID: responseConfig, Generation: res.gen,
+				Pointer: res.pointer, Click: res.click, Separate: separate,
+				Elapsed: res.elapsed, Kbps: kbps, FPS: fps,
+			}
+			meta := delivery.Metadata(res.resp, len(res.data))
+			if metrics.Load() {
+				meta["idle_refresh"] = res.idleRefresh
+				meta["preview"] = res.preview
+				meta["req_max_width"] = res.reqMaxWidth
+				meta["cfg_max_width"] = res.cfgMaxWidth
+				meta["eff_quality"] = res.reqQuality
+				decision := "native"
+				if res.resp.ImageWidth > 0 && res.reqMaxWidth > 0 && res.resp.ImageWidth < res.reqMaxWidth {
+					decision = "encoder"
+				} else if res.reqMaxWidth > 0 && res.cfgMaxWidth > 0 && res.reqMaxWidth < res.cfgMaxWidth {
+					if res.reqWidthCause == "controller" {
+						decision = "controller"
+					} else {
+						decision = "adopted_encoder"
+					}
+				}
+				meta["width_decision"] = decision
 			}
 			if res.resp.Unchanged {
 				if err := sendJSON(meta); err != nil {
@@ -586,6 +786,28 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 					cancel()
 					return
 				}
+			}
+			baseline.markDelivered(res.gen, res.resp, len(res.data))
+		}
+		for ch := range inflight {
+			var res frameJobResult
+			select {
+			case <-ctx.Done():
+				return
+			case res = <-ch:
+			}
+			if ctx.Err() != nil {
+				return
+			}
+
+			deliver(res)
+			// Do not expose an unreserved gap between receipt and accounting.
+			if res.reserved > 0 {
+				pacer.release(res.gen, res.reserved)
+				signalPacerWake()
+			}
+			if res.processed != nil {
+				close(res.processed)
 			}
 		}
 	}()
@@ -673,7 +895,7 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			}
 		}
 		if wasEnabled && ctrl.Connected() {
-			actx, acancel := context.WithTimeout(context.Background(), 2*time.Second)
+			actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			_, _, _ = ctrl.AudioPull(actx, protocol.AudioPullReq{Enable: false, MuteHost: false})
 			acancel()
 		}
@@ -684,17 +906,30 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 		defer wg.Done()
 		defer close(inflight)
 		ready := fetchScreens()
+		firstCapture := true
 
-		waitNext := func(d time.Duration) bool {
+		waitNext := func(d time.Duration, allowInputWake bool) bool {
 			if d <= 0 {
 				return ctx.Err() == nil
 			}
 			t := time.NewTimer(d)
 			defer t.Stop()
+			if allowInputWake {
+				select {
+				case <-ctx.Done():
+					return false
+				case <-ctrlWakeCh:
+					return ctx.Err() == nil
+				case <-inputWakeCh:
+					return ctx.Err() == nil
+				case <-t.C:
+					return ctx.Err() == nil
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return false
-			case <-wakeCh:
+			case <-ctrlWakeCh:
 				return ctx.Err() == nil
 			case <-t.C:
 				return ctx.Err() == nil
@@ -702,29 +937,68 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 		}
 
 		for ctx.Err() == nil {
+		restartLoop:
 			if !ctrl.Connected() {
 				sendError("disconnected", "远程连接已断开")
 				return
 			}
 			if !ready {
-				if !waitNext(1000 * time.Millisecond) {
+				if !waitNext(1000*time.Millisecond, false) {
 					return
 				}
 				ready = fetchScreens()
 				continue
 			}
+			if firstCapture {
+				if !waitForVideoConfig(ctx, firstVideoConfig, 150*time.Millisecond) {
+					return
+				}
+				firstCapture = false
+			}
 			if streamErrBackoff.Load() {
-				if !waitNext(900 * time.Millisecond) {
+				if !waitNext(900*time.Millisecond, false) {
 					return
 				}
 			}
 
+			// Enforce hard bitrate pacing BEFORE consuming needKeyframe or dispatching.
+			// Input wakes intentionally do NOT interrupt bitrate pacing; only config/force_frame or pacer updates do.
 			cfgMu.Lock()
-			cur := cfg
-			gen := cfgGen
-			forceKF := needKeyframe
-			needKeyframe = false
+			peekBitrate := captureConfig(cfg, configured).MaxBitrateKbps
+			peekGen := cfgGen
 			cfgMu.Unlock()
+			if peekBitrate > 0 {
+				for {
+					hardGap := pacer.hardPacingGap(time.Now(), peekGen, peekBitrate)
+					if hardGap <= 0 {
+						break
+					}
+					t := time.NewTimer(hardGap)
+					select {
+					case <-ctx.Done():
+						t.Stop()
+						return
+					case <-ctrlWakeCh:
+						t.Stop()
+						goto restartLoop
+					case <-pacerWakeCh:
+						t.Stop()
+					case <-t.C:
+					}
+				}
+			}
+
+			cfgMu.Lock()
+			preview := !configured
+			cur := captureConfig(cfg, configured)
+			if wantSeparate && hasCursor {
+				cur.DrawCursor = false
+			}
+			gen := cfgGen
+			refresh := !preview && !needKeyframe && cur.MaxBitrateKbps > 0 &&
+				pacer.takeIdleRefresh(time.Now(), gen, cur, &effQuality, &effMaxWidth)
+			forceKF := needKeyframe || refresh
+			needKeyframe = false
 
 			dc := cur.DrawCursor
 			q := cur.Quality
@@ -733,20 +1007,25 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 				if eq := int(effQuality.Load()); eq >= 35 && eq <= cur.Quality {
 					q = eq
 				}
-				perFrame := (cur.MaxBitrateKbps * 1000 / 8) / max(1, cur.FPS)
-				if forceKF {
-					perFrame = perFrame * 5 / 2
+				maxFrameBytes = streamFrameBudget(cur.MaxBitrateKbps, cur.FPS, forceKF)
+			}
+			reqW := cur.MaxWidth
+			reqCause := "native"
+			if cur.MaxBitrateKbps > 0 {
+				if ew := int(effMaxWidth.Load()); ew >= 320 && ew < reqW {
+					reqW = ew
+					reqCause = pacer.currentWidthCause()
 				}
-				if perFrame < 16<<10 {
-					perFrame = 16 << 10
-				} else if perFrame > 1400<<10 {
-					perFrame = 1400 << 10
-				}
-				maxFrameBytes = perFrame
+			}
+			cfgMu.Unlock()
+			if preview {
+				maxFrameBytes = min(maxFrameBytes, 32<<10)
+			} else if refresh {
+				maxFrameBytes = idleFrameBudget(cur.MaxBitrateKbps)
 			}
 			req := protocol.ScreenCaptureReq{
 				DisplayID:     cur.DisplayID,
-				MaxWidth:      cur.MaxWidth,
+				MaxWidth:      reqW,
 				Format:        "jpeg",
 				Quality:       q,
 				MaxBytes:      maxFrameBytes,
@@ -763,35 +1042,82 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			case inflight <- resCh:
 			}
 
-			inflightRPCs.Add(1)
-			go func(r protocol.ScreenCaptureReq, g uint64, out chan<- frameJobResult) {
-				defer inflightRPCs.Done()
-				start := time.Now()
-				cctx, ccancel := context.WithTimeout(ctx, 10*time.Second)
-				resp, data, cerr := ctrl.CaptureScreen(cctx, r)
+			// Preview and refinement frames must finish before another RPC
+			// can queue behind them. The reader can still accept new configs.
+			var processed chan struct{}
+			if preview || refresh {
+				processed = make(chan struct{})
+			}
+			reserved := pacer.reserve(time.Now(), gen, cur.MaxBitrateKbps, forceKF, maxFrameBytes)
+			// Local watermark sampled BEFORE writing capture request. Does not prove app redraw.
+			pointer, click := lastPointer.Load(), lastClick.Load()
+			start := time.Now()
+			cctx, ccancel := context.WithTimeout(ctx, 10*time.Second)
+			wait, werr := ctrl.beginCaptureScreen(cctx, req)
+			if werr != nil {
 				ccancel()
-				out <- frameJobResult{
-					gen:     g,
-					resp:    resp,
-					data:    data,
-					elapsed: time.Since(start),
-					err:     cerr,
+				resCh <- frameJobResult{
+					pointer:       pointer,
+					click:         click,
+					gen:           gen,
+					reserved:      reserved,
+					reqMaxWidth:   req.MaxWidth,
+					cfgMaxWidth:   cur.MaxWidth,
+					reqQuality:    req.Quality,
+					reqWidthCause: reqCause,
+					processed:     processed,
+					idleRefresh:   refresh,
+					preview:       preview,
+					elapsed:       time.Since(start),
+					err:           werr,
 				}
-			}(req, gen, resCh)
+			} else {
+				inflightRPCs.Add(1)
+				go func(
+					waitFn func() (protocol.ScreenCaptureResp, []byte, error),
+					cancelFn context.CancelFunc,
+					r protocol.ScreenCaptureReq,
+					g uint64,
+					resv float64,
+					cfgW int,
+					rCause string,
+					ptr, clk uint64,
+					st time.Time,
+					proc chan struct{},
+					idleRef, prev bool,
+					out chan<- frameJobResult,
+				) {
+					defer inflightRPCs.Done()
+					defer cancelFn()
+					resp, data, cerr := waitFn()
+					out <- frameJobResult{
+						pointer:       ptr,
+						click:         clk,
+						gen:           g,
+						reserved:      resv,
+						reqMaxWidth:   r.MaxWidth,
+						cfgMaxWidth:   cfgW,
+						reqQuality:    r.Quality,
+						reqWidthCause: rCause,
+						processed:     proc,
+						idleRefresh:   idleRef,
+						preview:       prev,
+						resp:          resp,
+						data:          data,
+						elapsed:       time.Since(st),
+						err:           cerr,
+					}
+				}(wait, ccancel, req, gen, reserved, cur.MaxWidth, reqCause, pointer, click, start, processed, refresh, preview, resCh)
+			}
 
-			targetGap := time.Second / time.Duration(cur.FPS)
-			if cur.MaxBitrateKbps > 0 {
-				if curKbps := measuredKbps.Load(); curKbps > int64(cur.MaxBitrateKbps)*125/100 {
-					ratio := float64(curKbps) / float64(cur.MaxBitrateKbps)
-					if ratio > 3.0 {
-						ratio = 3.0
-					}
-					paced := time.Duration(float64(targetGap) * ratio)
-					if paced > targetGap {
-						targetGap = paced
-					}
+			if processed != nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-processed:
 				}
 			}
+			targetGap := time.Second / time.Duration(cur.FPS)
 			idle := consecutiveUnchanged.Load()
 			if idle > 0 {
 				idleGap := time.Duration(min(int(idle)*45+60, 180)) * time.Millisecond
@@ -799,7 +1125,7 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 					targetGap = idleGap
 				}
 			}
-			if !waitNext(targetGap) {
+			if !waitNext(targetGap, true) {
 				return
 			}
 		}
@@ -837,7 +1163,31 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			if msg.DrawCursor != nil {
 				cfg.DrawCursor = *msg.DrawCursor
 			}
-			videoChanged := msg.DisplayID != nil || msg.MaxWidth != nil || msg.Quality != nil || msg.FPS != nil || msg.MaxBitrateKbps != nil || msg.DrawCursor != nil
+			if msg.InputWindow != nil {
+				next := inputWindow(*msg.InputWindow, 2)
+				if requestedWindow != next && ordered.Load() {
+					inQueue.interrupt()
+				}
+				requestedWindow = next
+			}
+			if msg.ConfigID != nil {
+				if configID != *msg.ConfigID {
+					if ordered.Load() {
+						inQueue.interrupt()
+					}
+					lastRectMu.Lock()
+					lastCaptureRect = nil
+					lastRectMu.Unlock()
+				}
+				configID = *msg.ConfigID
+			}
+			if msg.Metrics != nil {
+				metrics.Store(*msg.Metrics)
+			}
+			if msg.SeparateCursor != nil {
+				wantSeparate = *msg.SeparateCursor
+			}
+			videoChanged := msg.ConfigID != nil || msg.SeparateCursor != nil || msg.DisplayID != nil || msg.MaxWidth != nil || msg.Quality != nil || msg.FPS != nil || msg.MaxBitrateKbps != nil || msg.DrawCursor != nil
 			audioChanged := false
 			if msg.AudioEnabled != nil {
 				if cfg.AudioEnabled != *msg.AudioEnabled {
@@ -853,14 +1203,20 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 			}
 			cfg = NormalizeDesktopStreamConfig(cfg)
 			if videoChanged {
-				effQuality.Store(int32(cfg.Quality))
 				cfgGen++
+				pacer.reset(cfgGen, time.Now())
+				effQuality.Store(int32(cfg.Quality))
+				effMaxWidth.Store(int32(cfg.MaxWidth))
 				needKeyframe = true
+				if !configured {
+					configured = true
+					close(firstVideoConfig)
+				}
 			}
 			cfgMu.Unlock()
 			if videoChanged {
 				consecutiveUnchanged.Store(0)
-				signalWake()
+				signalCtrlWake()
 			}
 			if audioChanged {
 				signalAudioWake()
@@ -869,12 +1225,15 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 		case "force_frame":
 			cfgMu.Lock()
 			cfgGen++
+			pacer.reset(cfgGen, time.Now())
+			effQuality.Store(int32(cfg.Quality))
+			effMaxWidth.Store(int32(cfg.MaxWidth))
 			needKeyframe = true
 			resetErrNotice = true
 			cfgMu.Unlock()
 			consecutiveUnchanged.Store(0)
 			streamErrBackoff.Store(false)
-			signalWake()
+			signalCtrlWake()
 
 		case "refresh_screens":
 			if refreshingScreens.CompareAndSwap(false, true) {
@@ -888,17 +1247,30 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 					if fetchScreens() {
 						cfgMu.Lock()
 						cfgGen++
+						pacer.reset(cfgGen, time.Now())
+						effQuality.Store(int32(cfg.Quality))
+						effMaxWidth.Store(int32(cfg.MaxWidth))
 						needKeyframe = true
 						resetErrNotice = true
 						cfgMu.Unlock()
 						consecutiveUnchanged.Store(0)
 						streamErrBackoff.Store(false)
-						signalWake()
+						signalCtrlWake()
 					}
 				}()
 			}
 
+		case "input_reset":
+			if ordered.Load() {
+				inQueue.interrupt()
+			}
 		case "mouse":
+			select {
+			case <-inputReady:
+			default:
+				sendError("not_ready", "桌面协商尚未完成")
+				continue
+			}
 			cfgMu.Lock()
 			dispID := cfg.DisplayID
 			cfgMu.Unlock()
@@ -918,19 +1290,33 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 				DisplayID:  dispID,
 			}
 			if strings.EqualFold(strings.TrimSpace(msg.Op), "move") {
-				inQueue.PushMove(req)
+				if !inQueue.pushMove(req, msg.EventID, configID) {
+					emitSample(samples, map[string]any{"type": "input_cancelled"})
+				}
 			} else {
-				inQueue.PushEvent(DesktopInputItem{Mouse: &req})
+				if !inQueue.PushEvent(DesktopInputItem{Mouse: &req, eventID: msg.EventID, configID: configID}) {
+					sendError("input_full", "输入队列已满，已停止本次桌面操控")
+					cancel()
+				}
 			}
 
 		case "key":
+			select {
+			case <-inputReady:
+			default:
+				sendError("not_ready", "桌面协商尚未完成")
+				continue
+			}
 			req := protocol.KeyboardInputReq{
 				Op:        msg.Op,
 				Key:       msg.Key,
 				Modifiers: msg.Modifiers,
 				Text:      msg.Text,
 			}
-			inQueue.PushEvent(DesktopInputItem{Key: &req})
+			if !inQueue.PushEvent(DesktopInputItem{Key: &req, eventID: msg.EventID, configID: configID}) {
+				sendError("input_full", "输入队列已满，已停止本次桌面操控")
+				cancel()
+			}
 		}
 	}
 
@@ -944,7 +1330,8 @@ func (m *DesktopStreamManager) ServeWS(w http.ResponseWriter, r *http.Request, c
 		isLatest := m.streamID == myID
 		m.mu.Unlock()
 		if isLatest {
-			rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			// The original stream may finish draining after a new device connects.
+			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			_ = ctrl.ReleaseDesktop(rctx)
 			rcancel()
 		}

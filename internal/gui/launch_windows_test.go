@@ -3,6 +3,8 @@
 package gui
 
 import (
+	"runtime"
+	"syscall"
 	"testing"
 	"unsafe"
 
@@ -62,4 +64,71 @@ func TestTrayNotifyIconDataLayoutAndCopyUTF16(t *testing.T) {
 	if small[3] != 0 {
 		t.Fatalf("expected null terminator at index 3, got %v", small)
 	}
+}
+
+// Exercise the real window manager and wndProc, including SWP_NOSENDCHANGING.
+// The test window is offscreen, has no WebView and never requests activation.
+func TestTrayDoesNotExposeEmptyHost(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	inst, _, _ := procGetModuleHandleW.Call(0)
+	class, _ := syscall.UTF16PtrFromString("AgentRelayTrayVisibilityTest")
+	wc := wndClassExW{hInstance: inst, lpszClassName: class, lpfnWndProc: syscall.NewCallback(func(h uintptr, m uint32, w, l uintptr) uintptr {
+		if m == wmDestroy {
+			return 0
+		}
+		return wndProc(h, m, w, l)
+	})}
+	wc.cbSize = uint32(unsafe.Sizeof(wc))
+	if a, _, e := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); a == 0 {
+		t.Fatal(e)
+	}
+	defer user32.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(class)), inst)
+	off := int32(-16000)
+	h, _, e := procCreateWindowExW.Call(wsExToolWindow|0x08000000, uintptr(unsafe.Pointer(class)), 0, wsOverlappedWindow, uintptr(off), uintptr(off), 400, 300, 0, 0, inst, 0)
+	if h == 0 {
+		t.Fatal(e)
+	}
+	defer procDestroyWindow.Call(h)
+	defer func() {
+		trayOnly = false
+		chromReady.Store(false)
+		pendingRestore.Store(false)
+		uncloakGen.Add(1)
+		setWindowCloaked(h, false)
+	}()
+	visible := func() bool { v, _, _ := procIsWindowVisible.Call(h); return v != 0 }
+	const show = swpShowWindow | swpNoActivate | swpNoSize | swpNoMove | swpNoZOrder
+	const noChanging = 0x0400
+	hideWindowToTray(h)
+	for _, flags := range []uintptr{show, show | noChanging} {
+		if ok, _, err := procSetWindowPos.Call(h, 0, 0, 0, 0, 0, flags); ok == 0 {
+			t.Fatal(err)
+		}
+		if visible() {
+			t.Errorf("implicit show exposed empty host (flags=%x)", flags)
+		}
+	}
+	restoreWindowFromTray(h)
+	if !pendingRestore.Load() || visible() {
+		t.Error("restore before embed must wait for WebView2")
+	}
+	chromReady.Store(true)
+	restoreWindowFromTray(h)
+	if !visible() {
+		t.Fatal("explicit restore was blocked")
+	}
+	old := uncloakGen.Load()
+	hideWindowToTray(h)
+	wndProc(h, wmAppUncloak, uintptr(old), 0)
+	if visible() {
+		t.Fatal("late paint revealed hidden host")
+	}
+	restoreWindowFromTray(h)
+	wasCloaked := windowCloaked.Load()
+	wndProc(h, wmAppUncloak, uintptr(old), 0)
+	if windowCloaked.Load() != wasCloaked || !visible() {
+		t.Fatal("stale paint changed the next reveal")
+	}
+	hideWindowToTray(h)
 }

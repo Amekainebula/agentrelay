@@ -60,6 +60,8 @@ type ScreenInfo struct {
 
 // CaptureOptions configures a screenshot request.
 type CaptureOptions struct {
+	// PixelsReady runs synchronously before hashing and encoding, even for unchanged frames.
+	PixelsReady   func()
 	DisplayID     int    // 0 = primary, >0 = secondary, -1 = full virtual desktop
 	Region        *Rect  // optional virtual-screen crop region
 	MaxWidth      int    // max output image width (default 1280, clamped 320..2560)
@@ -101,7 +103,7 @@ type MouseOptions struct {
 	X           int
 	Y           int
 	HasPos      bool
-	PartialPos  bool   // true when only one of X or Y was supplied
+	PartialPos  bool // true when only one of X or Y was supplied
 	ToX         int
 	ToY         int
 	Button      string // "left", "right", "middle"

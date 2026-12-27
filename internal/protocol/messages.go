@@ -193,6 +193,10 @@ const (
 	ActionDownloadBegin  = "download_begin"
 	ActionDownloadChunk  = "download_chunk"
 	ActionDownloadEnd    = "download_end"
+	ActionDesktopOpen    = "desktop_stream_open"
+	ActionDesktopInput   = "desktop_input"
+	ActionDesktopClose   = "desktop_stream_close"
+	ActionDesktopPing    = "desktop_ping"
 	ActionScreenList     = "screen_list"
 	ActionScreenCapture  = "screen_capture"
 	ActionMouseInput     = "mouse_input"
@@ -620,6 +624,7 @@ type DisplayInfo struct {
 
 // ScreenListResp returns the monitor layout and live cursor position.
 type ScreenListResp struct {
+	DesktopCaps []string      `json:"desktop_caps,omitempty"`
 	Displays    []DisplayInfo `json:"displays"`
 	VirtualRect ScreenRect    `json:"virtual_rect"`
 	CursorX     int           `json:"cursor_x"`
@@ -634,6 +639,44 @@ type TilePatch struct {
 	H      int `json:"h"`
 	Offset int `json:"offset"`
 	Length int `json:"length"`
+}
+
+const (
+	DesktopInputFIFO = "input_fifo_v1"
+	DesktopTimingV1  = "timing_v1"
+	DesktopCursorV1  = "cursor_v1"
+)
+
+// DesktopStream identifies an input-only stream on the paired connection.
+// It grants no permission. The receiver chooses the upper bound on outstanding inputs.
+type DesktopStream struct {
+	StreamID  uint64 `json:"stream_id"`
+	MaxWindow int    `json:"max_window,omitempty"`
+}
+
+// DesktopInput is assigned a sequence only after coalescing, starting at 1.
+type DesktopInput struct {
+	StreamID uint64            `json:"stream_id"`
+	Seq      uint64            `json:"input_seq"`
+	Mouse    *MouseInputReq    `json:"mouse,omitempty"`
+	Key      *KeyboardInputReq `json:"key,omitempty"`
+}
+
+type DesktopInputAck struct {
+	StreamID uint64 `json:"stream_id"`
+	Seq      uint64 `json:"input_seq"`
+}
+
+// DesktopPing is echoed on the paired connection. Never compare clocks across peers.
+type DesktopPing struct {
+	Probe uint64 `json:"probe"`
+}
+
+// CaptureTiming contains target-local durations, including unchanged frames.
+type CaptureTiming struct {
+	QueueUS   int64 `json:"queue_us"`
+	CaptureUS int64 `json:"capture_us"`
+	EncodeUS  int64 `json:"encode_us"`
 }
 
 // ScreenCaptureReq requests a screenshot from the target machine.
@@ -654,26 +697,27 @@ type ScreenCaptureReq struct {
 
 // ScreenCaptureResp returns screenshot metadata (and base64 payload when binary frames are unavailable).
 type ScreenCaptureResp struct {
-	MimeType      string      `json:"mime_type"`
-	DisplayID     int         `json:"display_id"`
-	CaptureRect   ScreenRect  `json:"capture_rect"`
-	ImageWidth    int         `json:"image_width"`
-	ImageHeight   int         `json:"image_height"`
-	DPIScale      float64     `json:"dpi_scale"`
-	CursorX       int         `json:"cursor_x"`
-	CursorY       int         `json:"cursor_y"`
-	CursorInImage bool        `json:"cursor_in_image"`
-	CursorImageX  int         `json:"cursor_image_x"`
-	CursorImageY  int         `json:"cursor_image_y"`
-	Bytes         int         `json:"bytes"`
-	Binary        bool        `json:"binary,omitempty"`
-	DataBase64    string      `json:"data_base64,omitempty"`
-	FrameHash     string      `json:"frame_hash,omitempty"`
-	Unchanged     bool        `json:"unchanged,omitempty"`
-	FrameID       uint64      `json:"frame_id,omitempty"`
-	BaseFrameID   uint64      `json:"base_frame_id,omitempty"`
-	Incremental   bool        `json:"incremental,omitempty"`
-	Tiles         []TilePatch `json:"tiles,omitempty"`
+	Timing        *CaptureTiming `json:"timing,omitempty"`
+	MimeType      string         `json:"mime_type"`
+	DisplayID     int            `json:"display_id"`
+	CaptureRect   ScreenRect     `json:"capture_rect"`
+	ImageWidth    int            `json:"image_width"`
+	ImageHeight   int            `json:"image_height"`
+	DPIScale      float64        `json:"dpi_scale"`
+	CursorX       int            `json:"cursor_x"`
+	CursorY       int            `json:"cursor_y"`
+	CursorInImage bool           `json:"cursor_in_image"`
+	CursorImageX  int            `json:"cursor_image_x"`
+	CursorImageY  int            `json:"cursor_image_y"`
+	Bytes         int            `json:"bytes"`
+	Binary        bool           `json:"binary,omitempty"`
+	DataBase64    string         `json:"data_base64,omitempty"`
+	FrameHash     string         `json:"frame_hash,omitempty"`
+	Unchanged     bool           `json:"unchanged,omitempty"`
+	FrameID       uint64         `json:"frame_id,omitempty"`
+	BaseFrameID   uint64         `json:"base_frame_id,omitempty"`
+	Incremental   bool           `json:"incremental,omitempty"`
+	Tiles         []TilePatch    `json:"tiles,omitempty"`
 }
 
 // MouseInputReq requests a mouse action on the target desktop.

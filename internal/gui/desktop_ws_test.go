@@ -26,8 +26,8 @@ func TestDesktopInputQueueCoalescingAndOrder(t *testing.T) {
 		t.Fatalf("expected coalesced latest move (50,100), got ok=%v item=%+v", ok, item)
 	}
 
-	// Discrete down/up events stay ordered and supersede stale move when carrying coords.
-	q.PushMove(protocol.MouseInputReq{Op: "move", X: intPtr(1), Y: intPtr(2)})
+	// Only a discrete event at the same position can supersede a move.
+	q.PushMove(protocol.MouseInputReq{Op: "move", X: intPtr(80), Y: intPtr(90)})
 	q.PushEvent(desktopInputItem{Mouse: &protocol.MouseInputReq{Op: "down", X: intPtr(80), Y: intPtr(90), Button: "left"}})
 	q.PushEvent(desktopInputItem{Key: &protocol.KeyboardInputReq{Op: "press", Key: "enter"}})
 

@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/gorilla/websocket"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +55,9 @@ func TestDesktopControlPermissionAndScreenshotOverRelay(t *testing.T) {
 	}
 	if _, _, err := ctrl1.CaptureScreen(ctx1, protocol.ScreenCaptureReq{}); err == nil || !strings.Contains(err.Error(), "未开启") {
 		t.Fatalf("expected screenshot denial when AllowDesktop=false, got: %v", err)
+	}
+	if err := ctrl1.Call(ctx1, protocol.ActionDesktopPing, protocol.DesktopPing{Probe: 1}, nil); err == nil || !strings.Contains(err.Error(), "未开启") {
+		t.Fatalf("expected desktop probe denial, got %v", err)
 	}
 	ctrl1.Close()
 	cancel1()
@@ -110,6 +116,12 @@ func TestDesktopControlPermissionAndScreenshotOverRelay(t *testing.T) {
 	if len(screens.Displays) == 0 {
 		t.Skip("no interactive display in CI/headless Windows session")
 	}
+
+	if !slices.Contains(screens.DesktopCaps, protocol.DesktopInputFIFO) || !slices.Contains(screens.DesktopCaps, protocol.DesktopTimingV1) || !slices.Contains(screens.DesktopCaps, protocol.DesktopCursorV1) {
+		t.Fatal("missing desktop features")
+	}
+	t.Run("legacy preview then explicit auto", func(t *testing.T) { testPreviewSwitch(t, ctrl2) })
+	testStreamMetrics(t, ctrl2)
 
 	// Test MCP Server end-to-end multimodal image return!
 	ctrl2.Close()
@@ -229,4 +241,204 @@ func waitReady(t *testing.T, ag *agent.Client) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("agent did not become ready in time")
+}
+
+// Exercise the actual relay, controller and Windows agent, never injecting input.
+// Read and discard image bytes in memory. Verify opt-in and full-frame transitions.
+func testStreamMetrics(t *testing.T, ctrl *controller.Client) {
+	t.Helper()
+	manager := controller.NewDesktopStreamManager(false)
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		manager.ServeWS(w, r, ctrl)
+	}))
+	defer srv.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	_ = ws.SetReadDeadline(time.Now().Add(12 * time.Second))
+	var probe bool
+	for index, enabled := range []bool{false, true, false} {
+		id := index + 1
+		window := 1
+		if index == 2 {
+			window = 2
+		}
+		var ordered bool
+		acked := 0
+		cfg := map[string]any{"type": "config", "draw_cursor": true, "max_width": 640, "fps": 8, "config_id": id, "metrics": true}
+		if index == 0 {
+			cfg["max_bitrate_kbps"] = 500
+		} else if index == 1 {
+			cfg["max_bitrate_kbps"] = 0
+		}
+		if enabled {
+			cfg["separate_cursor"] = true
+			delete(cfg, "draw_cursor") // independent optional fields
+		}
+		if index == 2 {
+			cfg["separate_cursor"] = false
+			cfg["input_window"] = 2
+		}
+		if err := ws.WriteJSON(cfg); err != nil {
+			t.Fatal(err)
+		}
+		full := false
+		for !full || (enabled && !probe) || !ordered || acked < window {
+			var m struct {
+				Seq            int                     `json:"input_seq"`
+				Window         int                     `json:"input_window"`
+				OK             bool                    `json:"ok"`
+				EventID        int                     `json:"event_id"`
+				Type           string                  `json:"type"`
+				ConfigID       int                     `json:"config_id"`
+				Separate       bool                    `json:"separate_cursor"`
+				Timing         *protocol.CaptureTiming `json:"target_timing"`
+				RPC            *float64                `json:"capture_rpc_ms"`
+				Session        *float64                `json:"session_rtt_ms"`
+				Legacy         *int64                  `json:"rtt_ms"`
+				CursorX        *int                    `json:"cursor_image_x"`
+				Incremental    bool                    `json:"incremental"`
+				Unchanged      bool                    `json:"unchanged"`
+				RequestWidth   int                     `json:"req_max_width"`
+				RequestQuality int                     `json:"eff_quality"`
+				Bytes          int                     `json:"bytes"`
+			}
+			if err := ws.ReadJSON(&m); err != nil {
+				t.Fatal(err)
+			}
+			switch m.Type {
+			case "input_state":
+				ordered = m.Window == window
+			case "input_ack":
+				if !m.OK || m.EventID != 77+acked || m.Seq != 1+acked || m.Window != window {
+					t.Fatalf("bad input ack: event=%d seq=%d window=%d", m.EventID, m.Seq, m.Window)
+				}
+				acked++
+			case "desktop_probe":
+				if m.Session == nil || *m.Session < 0 {
+					t.Fatal("bad session measurement")
+				}
+				probe = true
+			case "error":
+				t.Fatal("stream error")
+			case "frame_meta":
+				if !m.Unchanged {
+					kind, data, err := ws.ReadMessage()
+					if err != nil || kind != websocket.BinaryMessage || len(data) != m.Bytes || m.Bytes == 0 {
+						t.Fatal("unmatched frame payload", err)
+					}
+				}
+				if m.ConfigID != id {
+					if index == 0 {
+						t.Fatalf("first frame leaked before config: id=%d", m.ConfigID)
+					}
+					continue
+				}
+				if !full && (m.RequestWidth != 640 || m.RequestQuality != 70) {
+					t.Fatalf("unexpected first capture after config %d: width=%d q=%d", id, m.RequestWidth, m.RequestQuality)
+				}
+				if m.Timing == nil || m.RPC == nil || m.Legacy == nil || m.CursorX == nil || int64(*m.RPC) != *m.Legacy || m.Separate != enabled {
+					t.Fatalf("invalid metadata, config %d", id)
+				}
+				if m.Timing.QueueUS < 0 || m.Timing.CaptureUS <= 0 || m.Timing.EncodeUS < 0 {
+					t.Fatal("invalid capture stages")
+				}
+				if !full && (m.Incremental || m.Unchanged) {
+					t.Fatal("mode switch lacks a full frame")
+				}
+				if !full {
+					// An unmatched up is acknowledged but never passed to the OS by a FIFO peer.
+					for i := 0; i < window; i++ {
+						if err := ws.WriteJSON(map[string]any{"type": "key", "op": "up", "key": "shift", "event_id": 77 + i}); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				full = true
+			}
+		}
+	}
+	ws.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("desktop stream cleanup timeout")
+	}
+}
+
+// Exercise a real no-config stream, followed by a late explicit unlimited
+// config. The preview must not leak its width or quality into the new stream.
+func testPreviewSwitch(t *testing.T, ctrl *controller.Client) {
+	manager := controller.NewDesktopStreamManager(false)
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		manager.ServeWS(w, r, ctrl)
+	}))
+	defer srv.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	_ = ws.SetReadDeadline(time.Now().Add(12 * time.Second))
+	// Metrics alone must not be treated as video settings.
+	if err := ws.WriteJSON(map[string]any{"type": "config", "metrics": true}); err != nil {
+		t.Fatal(err)
+	}
+	previews := 0
+	for {
+		var m struct {
+			Type        string `json:"type"`
+			Config      int    `json:"config_id"`
+			Preview     bool   `json:"preview"`
+			ReqWidth    int    `json:"req_max_width"`
+			Width       int    `json:"image_width"`
+			Quality     int    `json:"eff_quality"`
+			Bytes       int    `json:"bytes"`
+			Unchanged   bool   `json:"unchanged"`
+			Incremental bool   `json:"incremental"`
+		}
+		if err := ws.ReadJSON(&m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Type == "error" {
+			t.Fatal("preview error")
+		}
+		if m.Type != "frame_meta" {
+			continue
+		}
+		if !m.Unchanged {
+			typ, data, err := ws.ReadMessage()
+			if err != nil || typ != websocket.BinaryMessage || len(data) != m.Bytes {
+				t.Fatal("invalid binary frame", err)
+			}
+		}
+		if m.Config == 0 {
+			if !m.Preview || m.ReqWidth > 640 || m.Width > 640 || m.Quality > 50 {
+				t.Fatalf("unexpected preview %+v", m)
+			}
+			previews++
+			if previews == 3 {
+				if err := ws.WriteJSON(map[string]any{"type": "config", "config_id": 1, "max_bitrate_kbps": 0}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			continue
+		}
+		if m.Config != 1 || m.Preview || m.ReqWidth != 1280 || m.Quality != 70 || m.Unchanged || m.Incremental {
+			t.Fatalf("bad first configured frame %+v", m)
+		}
+		break
+	}
+	ws.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("preview shutdown stalled")
+	}
 }

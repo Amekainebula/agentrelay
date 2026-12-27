@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -136,7 +137,6 @@ const (
 	wsOverlappedWindow        = 0x00CF0000
 	wsPopup                   = 0x80000000
 	wsExToolWindow            = 0x00000080
-	swHide                    = 0
 	swShow                    = 5
 	swMaximize                = 3
 	swMinimize                = 6
@@ -171,7 +171,8 @@ const (
 	wmLButtonDblClk       = 0x0203
 	wmRButtonUp           = 0x0205
 	wmAppRestore          = 0x8008
-	wmAppReveal           = 0x8009
+	wmWindowPosChanging   = 0x0046
+	wmWindowPosChanged    = 0x0047
 	wmAppUncloak          = 0x800A
 	wmAppStartDrag        = 0x8001
 	wmAppForceClose       = 0x8002
@@ -196,26 +197,29 @@ const (
 	swpNoMove             = 0x0002
 	swpNoSize             = 0x0001
 	swpNoZOrder           = 0x0004
+	swpNoActivate         = 0x0010
 	swpFrameChanged       = 0x0020
+	swpShowWindow         = 0x0040
+	swpHideWindow         = 0x0080
 
-	nimAdd              = 0x00000000
-	nimModify           = 0x00000001
-	nimDelete           = 0x00000002
-	nifMessage          = 0x00000001
-	nifIcon             = 0x00000002
-	nifTip              = 0x00000004
-	nifInfo             = 0x00000010
-	niifUser            = 0x00000004
-	niifLargeIcon       = 0x00000020
-	ninBalloonUserClick = 0x0405
-	flashwTray          = 0x00000002
-	flashwTimerNoFG     = 0x0000000C
-	mfString            = 0x00000000
-	mfGrayed            = 0x00000001
-	mfSeparator         = 0x00000800
-	tpmRightButton      = 0x0002
-	tpmBottomAlign      = 0x0020
-	tpmReturnCmd        = 0x0100
+	nimAdd               = 0x00000000
+	nimModify            = 0x00000001
+	nimDelete            = 0x00000002
+	nifMessage           = 0x00000001
+	nifIcon              = 0x00000002
+	nifTip               = 0x00000004
+	nifInfo              = 0x00000010
+	niifUser             = 0x00000004
+	niifLargeIcon        = 0x00000020
+	ninBalloonUserClick  = 0x0405
+	flashwTray           = 0x00000002
+	flashwTimerNoFG      = 0x0000000C
+	mfString             = 0x00000000
+	mfGrayed             = 0x00000001
+	mfSeparator          = 0x00000800
+	tpmRightButton       = 0x0002
+	tpmBottomAlign       = 0x0020
+	tpmReturnCmd         = 0x0100
 	trayIconID           = 1
 	idTrayShow           = 1001
 	idTrayQuit           = 1002
@@ -314,11 +318,15 @@ var (
 	wmTaskbarCreated  uint32
 	trayCurrentState  trayState
 	trayActionCbs     trayCallbacks
-	chromReady        atomic.Bool
-	uiEverReady       atomic.Bool
-	pendingRestore    atomic.Bool
-	windowCloaked     atomic.Bool
-	uncloakGen        atomic.Uint64
+	// Only the main window thread changes trayOnly. WS_VISIBLE can be
+	// changed independently of the embedded WebView's visibility.
+	trayOnly       bool
+	hasPainted     bool // Set only by a matching WebView paint acknowledgement.
+	chromReady     atomic.Bool
+	uiEverReady    atomic.Bool
+	pendingRestore atomic.Bool
+	windowCloaked  atomic.Bool
+	uncloakGen     atomic.Uint64
 )
 
 func setWindowCloaked(hwnd uintptr, cloak bool) {
@@ -454,6 +462,29 @@ func removeTrayIcon(hwnd uintptr) {
 	_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
 }
 
+// WINDOWPOS.flags follows two handles and four 32-bit coordinates.
+func suppressWindowShow(pos uintptr) {
+	if pos == 0 {
+		return
+	}
+	addr := pos + 2*unsafe.Sizeof(uintptr(0)) + 4*unsafe.Sizeof(int32(0))
+	var flags uint32
+	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&flags)), addr, unsafe.Sizeof(flags))
+	if flags&swpShowWindow != 0 {
+		flags = flags&^swpShowWindow | swpNoActivate
+		procRtlMoveMemory.Call(addr, uintptr(unsafe.Pointer(&flags)), unsafe.Sizeof(flags))
+	}
+}
+
+func hideNativeHost(hwnd uintptr) {
+	// ShowWindow may use the launcher's initial show command on its first call.
+	procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpHideWindow)
+}
+
+func requestWindowPaint(ch *edge.Chromium, generation uint64) {
+	ch.Eval("window.notifyNativePaintReady && window.notifyNativePaintReady(" + strconv.FormatUint(generation, 10) + ")")
+}
+
 func restoreWindowFromTray(hwnd uintptr) {
 	if hwnd == 0 {
 		return
@@ -463,6 +494,7 @@ func restoreWindowFromTray(hwnd uintptr) {
 		return
 	}
 	pendingRestore.Store(false)
+	trayOnly = false
 	winMu.Lock()
 	ch := activeChrom
 	winMu.Unlock()
@@ -487,20 +519,20 @@ func restoreWindowFromTray(hwnd uintptr) {
 	if iconic != 0 {
 		_, _, _ = procShowWindow.Call(hwnd, swRestore)
 	} else {
-		// ShowWindow can ignore its first argument when the launcher supplied SW_HIDE.
-		const swpShowWindow = 0x0040
-		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpShowWindow)
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpShowWindow|swpNoActivate)
 	}
 	if ch != nil {
 		_ = ch.Show()
 		ch.Resize()
 		_ = ch.NotifyParentWindowPositionChanged()
 		if uiEverReady.Load() {
-			ch.Eval("window.notifyNativePaintReady && window.notifyNativePaintReady()")
+			requestWindowPaint(ch, gen)
 		}
 	}
-	fallbackWait := 2500 * time.Millisecond
-	if uiEverReady.Load() {
+	// Cold login can delay the first navigation. Keep a bounded escape
+	// for runtimes that do not report paint timing.
+	fallbackWait := 6 * time.Second
+	if hasPainted {
 		fallbackWait = 600 * time.Millisecond
 	}
 	time.AfterFunc(fallbackWait, func() {
@@ -514,7 +546,7 @@ func finishWindowUncloak(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
-	if !windowCloaked.Load() {
+	if trayOnly || !windowCloaked.Load() {
 		return
 	}
 	setWindowCloaked(hwnd, false)
@@ -532,16 +564,18 @@ func hideWindowToTray(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
+	trayOnly = true
 	uncloakGen.Add(1)
 	pendingRestore.Store(false)
-	setWindowCloaked(hwnd, false)
+	// Keep the host cloaked even if a later show request skips WM_WINDOWPOSCHANGING.
+	setWindowCloaked(hwnd, true)
+	hideNativeHost(hwnd)
 	winMu.Lock()
 	ch := activeChrom
 	winMu.Unlock()
-	if ch != nil {
+	if ch != nil && chromReady.Load() {
 		_ = ch.Hide()
 	}
-	_, _, _ = procShowWindow.Call(hwnd, swHide)
 }
 
 func showTrayContextMenu(hwnd uintptr) {
@@ -681,6 +715,16 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	}
 	switch message {
+	case wmWindowPosChanging:
+		if trayOnly {
+			suppressWindowShow(lParam)
+		}
+	case wmWindowPosChanged:
+		if trayOnly {
+			if visible, _, _ := procIsWindowVisible.Call(hwnd); visible != 0 {
+				hideNativeHost(hwnd)
+			}
+		}
 	case wmNcCalcSize:
 		// Remove only the native top caption bar while keeping DWM shadow,
 		// rounded corners, Aero Snap, and left/right/bottom resize borders.
@@ -716,11 +760,8 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	case wmAppRestore:
 		restoreWindowFromTray(hwnd)
 		return 0
-	case wmAppReveal:
-		finishWindowUncloak(hwnd)
-		return 0
 	case wmAppUncloak:
-		if wParam == 0 || uint64(wParam) == uncloakGen.Load() {
+		if wParam != 0 && uint64(wParam) == uncloakGen.Load() {
 			finishWindowUncloak(hwnd)
 		}
 		return 0
@@ -746,19 +787,18 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmAppForceClose:
 		uncloakGen.Add(1)
-		setWindowCloaked(hwnd, false)
 		destroyMainWindow(hwnd)
 		return 0
 	case wmSize:
 		winMu.Lock()
-		if wParam == 1 && minimizeTray && trayAdded {
+		if wParam == 1 && minimizeTray && trayAdded && !trayOnly {
 			winMu.Unlock()
 			hideWindowToTray(hwnd)
 			return 0
 		}
 		ch := activeChrom
 		winMu.Unlock()
-		if ch != nil {
+		if ch != nil && chromReady.Load() {
 			ch.Resize()
 		}
 		return 0
@@ -859,6 +899,13 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func(), sil
 		posY = 40
 	}
 
+	// Guard the entire construction path, including messages pumped by Embed.
+	trayOnly = silent
+	hasPainted = false
+	defer func() { trayOnly = false }()
+	chromReady.Store(false)
+	uiEverReady.Store(false)
+	pendingRestore.Store(false)
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
@@ -871,6 +918,7 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func(), sil
 		openFallbackBrowser(url)
 		return false
 	}
+	setWindowCloaked(hwnd, true)
 	applyDarkWindowChrome(hwnd)
 
 	// Scale window cleanly for high-DPI monitors before embedding WebView2.
@@ -954,32 +1002,30 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func(), sil
 	stopInputHooks := installPhysicalInputHooks()
 	addTrayIcon(hwnd, hicon)
 	winMu.Lock()
-	hidden := silent && trayAdded
+	// If the shell cannot create a tray icon, the user must still have a window.
+	trayOnly = silent && trayAdded
 	winMu.Unlock()
-	chromReady.Store(false)
-	uiEverReady.Store(false)
-	pendingRestore.Store(false)
-	windowCloaked.Store(false)
-
-	postUncloak := func() {
-		if windowCloaked.Load() {
-			g := uncloakGen.Load()
-			_, _, _ = procPostMessageW.Call(hwnd, wmAppUncloak, uintptr(g), 0)
-		}
-	}
 	chrom.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		if message == "ui_ready" {
 			uiEverReady.Store(true)
-			postUncloak()
-		} else if message == "paint_ready" {
-			postUncloak()
+			if !trayOnly && windowCloaked.Load() {
+				requestWindowPaint(chrom, uncloakGen.Load())
+			}
+			return
+		}
+		// A suspended page can finish an earlier restore after another hide/show.
+		g := uncloakGen.Load()
+		if !trayOnly && windowCloaked.Load() && message == "paint_ready:"+strconv.FormatUint(g, 10) {
+			hasPainted = true
+			_, _, _ = procPostMessageW.Call(hwnd, wmAppUncloak, uintptr(g), 0)
 		}
 	}
 	defer func() {
 		chromReady.Store(false)
 		uiEverReady.Store(false)
 		pendingRestore.Store(false)
-		setWindowCloaked(hwnd, false)
+		uncloakGen.Add(1)
+		windowCloaked.Store(false)
 		stopInputHooks()
 		removeTrayIcon(hwnd)
 		winMu.Lock()
@@ -1011,34 +1057,13 @@ func runNativeWindow(url string, shutdownCh <-chan struct{}, onClose func(), sil
 	done := make(chan struct{})
 	defer close(done)
 
-	showNow := !hidden || pendingRestore.Swap(false)
-	if showNow {
-		// Cloak with DWMWA_CLOAK=1 while making the window visible so WebView2 runs
-		// full GPU compositing + rAF invisibly, then uncloak once the first frame paints.
-		setWindowCloaked(hwnd, true)
-		g := uncloakGen.Add(1)
-		const swpShowWindow = 0x0040
-		const swpNoActivate = 0x0010
-		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpShowWindow|swpNoActivate)
-		_ = chrom.Show()
+	if trayOnly && !pendingRestore.Load() {
+		hideWindowToTray(hwnd)
 		chrom.Resize()
-		chrom.Navigate(url)
-		go func() {
-			select {
-			case <-time.After(2500 * time.Millisecond):
-				if uncloakGen.Load() == g && windowCloaked.Load() {
-					_, _, _ = procPostMessageW.Call(hwnd, wmAppUncloak, uintptr(g), 0)
-				}
-			case <-done:
-			}
-		}()
 	} else {
-		// Silent tray launch: load DOM/SSE in background with WebView2 hidden;
-		// restoreWindowFromTray will cloak -> show -> wait 2 rAFs -> uncloak on first open.
-		_ = chrom.Hide()
-		chrom.Resize()
-		chrom.Navigate(url)
+		restoreWindowFromTray(hwnd)
 	}
+	chrom.Navigate(url)
 	go func() {
 		select {
 		case <-shutdownCh:

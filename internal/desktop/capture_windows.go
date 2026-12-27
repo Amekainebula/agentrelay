@@ -297,17 +297,76 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 	if err != nil {
 		return CaptureResult{}, err
 	}
+	return encodeWindowsBGRA(opts, info, rect, displayID, dpiScale, bgra)
+}
 
+type frameSource struct {
+	bgra   []byte
+	width  int
+	height int
+}
+
+// At 5:1 or greater reduction a bilinear sample sees only a small fraction
+// of each source cell. Thin scrolling strokes alias into high-frequency JPEG
+// noise. Average a bounded 4x4 footprint directly from this frame instead.
+// Select by geometry alone so an adopted width reproduces the same hashes.
+func scaleStreamBGRA(src []byte, sw, sh, w, h int, dst *image.RGBA) *image.RGBA {
+	if w <= 0 || h <= 0 || sw/w < 5 || sh/h < 5 || len(src) < sw*sh*4 {
+		return ScaleBGRAToRGBA(src, sw, sh, w, h, dst)
+	}
+	if dst == nil || dst.Rect.Dx() != w || dst.Rect.Dy() != h {
+		dst = image.NewRGBA(image.Rect(0, 0, w, h))
+	}
+	for y := 0; y < h; y++ {
+		top := (2*y+1)*sh/(2*h) - 2
+		for x := 0; x < w; x++ {
+			left := (2*x+1)*sw/(2*w) - 2
+			var r, g, b int
+			for row := top; row < top+4; row++ {
+				start := (row*sw + left) * 4
+				block := src[start : start+16]
+				for j := 0; j < 16; j += 4 {
+					b += int(block[j])
+					g += int(block[j+1])
+					r += int(block[j+2])
+				}
+			}
+			i := y*dst.Stride + 4*x
+			dst.Pix[i], dst.Pix[i+1], dst.Pix[i+2], dst.Pix[i+3] = byte((r+8)/16), byte((g+8)/16), byte((b+8)/16), 255
+		}
+	}
+	return dst
+}
+
+// encodeWindowsBGRA scales top-down BGRA pixels of a single frame and runs tile/JPEG encoding.
+// The caller owns captureMu and guarantees bgra remains valid for the duration of the call.
+func encodeWindowsBGRA(opts CaptureOptions, info ScreenInfo, rect Rect, displayID int, dpiScale float64, bgra []byte) (CaptureResult, error) {
 	outW, outH := rect.Width, rect.Height
 	if rect.Width > opts.MaxWidth {
 		outW = opts.MaxWidth
-		outH = int(math.Round(float64(rect.Height) * float64(opts.MaxWidth) / float64(rect.Width)))
-		if outH < 1 {
-			outH = 1
-		}
+		outH = scaledHeightForWidth(rect.Width, rect.Height, outW)
 	}
-	reusableRGBA = ScaleBGRAToRGBA(bgra, rect.Width, rect.Height, outW, outH, reusableRGBA)
-	outImg := reusableRGBA
+	scale := ScaleBGRAToRGBA
+	if opts.Stream && opts.TileMode {
+		scale = scaleStreamBGRA
+	}
+	reusableRGBA = scale(bgra, rect.Width, rect.Height, outW, outH, reusableRGBA)
+	src := &frameSource{
+		bgra:   bgra,
+		width:  rect.Width,
+		height: rect.Height,
+	}
+	return encodeWindowsFrameWithSource(opts, info, rect, displayID, dpiScale, reusableRGBA, src)
+}
+
+// encodeWindowsFrame is the post-scaling stage. The caller owns captureMu,
+// including the tile baseline. Tests can supply reproducible in-memory pixels.
+func encodeWindowsFrame(opts CaptureOptions, info ScreenInfo, rect Rect, displayID int, dpiScale float64, outImg *image.RGBA) (CaptureResult, error) {
+	return encodeWindowsFrameWithSource(opts, info, rect, displayID, dpiScale, outImg, nil)
+}
+
+func encodeWindowsFrameWithSource(opts CaptureOptions, info ScreenInfo, rect Rect, displayID int, dpiScale float64, outImg *image.RGBA, src *frameSource) (CaptureResult, error) {
+	outW, outH := outImg.Bounds().Dx(), outImg.Bounds().Dy()
 
 	curImgX, curImgY, curIn := ScreenToImage(info.CursorX, info.CursorY, rect, outW, outH)
 	if curIn && opts.DrawCursor {
@@ -315,8 +374,12 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 	}
 
 	// Dirty-tile incremental path for interactive JPEG streaming.
+	if opts.PixelsReady != nil {
+		opts.PixelsReady()
+	}
 	if opts.TileMode && opts.Format == "jpeg" {
-		tileKey := fmt.Sprintf("%d:%d,%d,%d,%d:%dx%d:q%d:c%t", displayID, rect.Left, rect.Top, rect.Width, rect.Height, outW, outH, opts.Quality, opts.DrawCursor)
+		// Tile hashes cover pixels. Changing JPEG quality must not invalidate the baseline.
+		tileKey := fmt.Sprintf("%d:%d,%d,%d,%d:%dx%d:c%t", displayID, rect.Left, rect.Top, rect.Width, rect.Height, outW, outH, opts.DrawCursor)
 		cols, rows, hashes := ComputeTileHashes(outImg, DefaultTileSize)
 		sameBase := !opts.ForceKeyframe && tileBase.FrameID > 0 && tileBase.Key == tileKey && tileBase.Cols == cols && tileBase.Rows == rows && len(tileBase.Hashes) == len(hashes)
 		if sameBase {
@@ -368,8 +431,36 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 			}
 		}
 
-		// Emit a full JPEG keyframe and establish the new tile baseline.
-		data, mime, finalW, finalH, err := encodeBounded(outImg, "jpeg", opts.Quality, opts.MaxBytes)
+		// Emit a full JPEG keyframe and establish the tile baseline on the exact encoded image.
+		var (
+			data           []byte
+			mime           string
+			finalW, finalH int
+			finalImg       *image.RGBA
+			err            error
+		)
+		if opts.Stream {
+			var rescale func(nw, nh int) *image.RGBA
+			if src != nil && len(src.bgra) >= src.width*src.height*4 && src.width > 0 && src.height > 0 {
+				rescale = func(nw, nh int) *image.RGBA {
+					// Single-pass resampling from the same frame's original BGRA with identical rounding and cursor overlay.
+					img := scaleStreamBGRA(src.bgra, src.width, src.height, nw, nh, nil)
+					if opts.DrawCursor {
+						if cx, cy, in := ScreenToImage(info.CursorX, info.CursorY, rect, nw, nh); in {
+							drawCursorMarker(img, cx, cy)
+						}
+					}
+					return img
+				}
+			}
+			data, mime, finalImg, err = encodeBoundedStreamWithRescaler(outImg, rect.Width, rect.Height, opts.Quality, opts.MaxBytes, rescale)
+			if err == nil {
+				finalW, finalH = finalImg.Bounds().Dx(), finalImg.Bounds().Dy()
+			}
+		} else {
+			data, mime, finalW, finalH, err = encodeBounded(outImg, "jpeg", opts.Quality, opts.MaxBytes)
+			finalImg = outImg
+		}
 		if err != nil {
 			return CaptureResult{}, err
 		}
@@ -385,6 +476,15 @@ func CaptureScreen(opts CaptureOptions) (CaptureResult, error) {
 			tileBase.Cols = cols
 			tileBase.Rows = rows
 			tileBase.Hashes = hashes
+		} else if opts.Stream && finalImg != nil {
+			fCols, fRows, fHashes := ComputeTileHashes(finalImg, DefaultTileSize)
+			tileBase.Key = fmt.Sprintf("%d:%d,%d,%d,%d:%dx%d:c%t", displayID, rect.Left, rect.Top, rect.Width, rect.Height, finalW, finalH, opts.DrawCursor)
+			tileBase.Width = finalW
+			tileBase.Height = finalH
+			tileBase.TileSz = DefaultTileSize
+			tileBase.Cols = fCols
+			tileBase.Rows = fRows
+			tileBase.Hashes = fHashes
 		} else {
 			// encodeBounded downscaled to fit MaxBytes; force next frame to establish fresh baseline.
 			tileBase.Key = ""
@@ -622,6 +722,98 @@ func drawCursorMarker(img *image.RGBA, cx, cy int) {
 			}
 		}
 	}
+}
+
+const streamProtocolHardCap = 1400 << 10
+
+func scaledHeightForWidth(srcW, srcH, dstW int) int {
+	if srcW <= 0 || srcH <= 0 || dstW <= 0 {
+		return 1
+	}
+	h := int(math.Round(float64(srcH) * float64(dstW) / float64(srcW)))
+	if h < 1 {
+		h = 1
+	}
+	return h
+}
+
+func encodeBoundedStreamWithRescaler(img *image.RGBA, aspectW, aspectH, quality, maxBytes int, rescale func(nw, nh int) *image.RGBA) ([]byte, string, *image.RGBA, error) {
+	if img == nil {
+		return nil, "", nil, errors.New("空图像")
+	}
+	b := img.Bounds()
+	if aspectW <= 0 || aspectH <= 0 {
+		aspectW, aspectH = b.Dx(), b.Dy()
+	}
+	q := quality
+	if q <= 0 {
+		q = 80
+	} else if q < 30 {
+		q = 30
+	} else if q > 95 {
+		q = 95
+	}
+	targetLimit := maxBytes
+	if targetLimit <= 0 || targetLimit > streamProtocolHardCap {
+		targetLimit = streamProtocolHardCap
+	}
+
+	cur := img
+	downscales := 0
+	const maxDownscales = 2
+	var (
+		lastBuf []byte
+		lastImg *image.RGBA
+	)
+	for attempt := 0; attempt < 8; attempt++ {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, cur, &jpeg.Options{Quality: q}); err != nil {
+			return nil, "", nil, err
+		}
+		lastBuf = buf.Bytes()
+		lastImg = cur
+		if len(lastBuf) <= targetLimit {
+			return lastBuf, "image/jpeg", lastImg, nil
+		}
+		if q > 35 {
+			q -= 15
+			if q < 35 {
+				q = 35
+			}
+			continue
+		}
+		if downscales >= maxDownscales {
+			break
+		}
+		curW := cur.Bounds().Dx()
+		curH := cur.Bounds().Dy()
+		nw := int(math.Round(float64(curW) * 0.78))
+		if nw >= curW {
+			nw = curW - 1
+		}
+		if nw < 320 {
+			break
+		}
+		nh := scaledHeightForWidth(aspectW, aspectH, nw)
+		minH := 180
+		if curH < minH {
+			minH = curH
+		}
+		if nh < minH {
+			break
+		}
+		if rescale != nil {
+			cur = rescale(nw, nh)
+		} else {
+			// Single-pass rescale from original img when raw BGRA is unavailable.
+			cur = scaleRGBA(img, nw, nh)
+		}
+		downscales++
+	}
+	if len(lastBuf) > 0 && len(lastBuf) <= streamProtocolHardCap && lastImg != nil {
+		return lastBuf, "image/jpeg", lastImg, nil
+	}
+	return nil, "", nil, errors.New("截图超过单帧大小上限")
 }
 
 func encodeBounded(img *image.RGBA, format string, quality, maxBytes int) ([]byte, string, int, int, error) {

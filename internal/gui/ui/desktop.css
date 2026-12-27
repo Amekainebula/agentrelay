@@ -411,3 +411,12 @@ section[data-page=desktop]{display:flex;flex-direction:column;flex:1;min-height:
 .rd-overlay .btn:not(.btn-primary){background:#1b2434;border-color:#334155;color:#e6edf7}
 .rd-overlay .btn:not(.btn-primary):hover:enabled{background:#253247;color:#fff}
 .rd-hint-foot{position:absolute;bottom:6px;right:12px;padding:3px 10px;border-radius:999px;font-size:11.5px;color:#cbd5e1;background:rgba(15,23,42,.74);border:1px solid rgba(148,163,184,.2);pointer-events:none;z-index:4}
+
+.interaction-option,.interaction-details{display:block;font-size:12px;line-height:1.6}
+.interaction-details summary{cursor:pointer}
+.interaction-details div{white-space:pre-line;font-variant-numeric:tabular-nums;margin-top:6px;user-select:text}
+
+.rd-stream-menu{overflow-y:auto;max-height:min(70vh,540px)}
+.rd-canvas-stage{position:relative}
+#rdRemotePointer{position:absolute;pointer-events:none;width:14px;height:14px;transform:translate(-50%,-50%);border-radius:50%;border:2px solid white;box-shadow:0 0 0 2px #1559ed;background:#1559ed88}
+#rdCanvas:hover + #rdRemotePointer{display:none}

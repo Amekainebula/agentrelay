@@ -485,3 +485,13 @@ func KeyboardAction(opts KeyboardOptions) (KeyboardResult, error) {
 		return KeyboardResult{}, fmt.Errorf("不支持的键盘操作: %q（可选 type / press / down / up）", opts.Op)
 	}
 }
+
+// CancelMouseHold releases without moving the pointer or looking up a display
+// that might have disappeared during disconnect.
+func CancelMouseHold(button string) error {
+	_, up, err := buttonFlags(button)
+	if err != nil {
+		return err
+	}
+	return sendInputs(makeMouseInput(0, 0, 0, up))
+}

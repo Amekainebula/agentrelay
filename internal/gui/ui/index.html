@@ -1062,6 +1062,12 @@
         <div class="rd-keys-wrap">
           <button id="rdStreamBtn" class="btn btn-sm" title="自定义帧率与码率" onclick="rdToggleStreamMenu(event)"><i data-icon="sliders"></i><span>帧率/码率</span></button>
           <div id="rdStreamMenu" class="rd-stream-menu hidden" onclick="event.stopPropagation()">
+            <label class="interaction-option"><input type="checkbox" id="rdSeparate" checked onchange="rdApplyConfig()"> 独立光标（支持时）</label>
+            <label class="interaction-option"><input type="checkbox" id="rdPipeline" onchange="rdApplyConfig()"> 允许两条输入在途（实验）</label>
+            <details class="interaction-details">
+              <summary>交互延迟与样本</summary>
+              <div id="rdTiming">等待画面…</div>
+            </details>
             <div class="rd-sm-row">
               <div class="rd-sm-head"><span>目标帧率</span><b id="rdFpsLabel">24 FPS</b></div>
               <input id="rdFpsInput" type="range" min="5" max="60" step="1" value="24" oninput="rdOnCustomInput()" onchange="rdOnCustomCommit()" />
@@ -1140,6 +1146,7 @@
       <div id="rdViewport" class="rd-viewport fit">
         <div id="rdCanvasStage" class="rd-canvas-stage">
           <canvas id="rdCanvas" class="rd-canvas controlling" tabindex="0"></canvas>
+          <span id="rdRemotePointer" hidden></span>
         </div>
         <textarea id="rdIme" class="rd-ime" aria-label="远程桌面键盘输入" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
         <div id="rdHintFoot" class="rd-hint-foot hidden">点击画面以捕获键盘 · 支持中文输入法 · 对方按 Esc 可随时暂停操控</div>
@@ -1713,6 +1720,7 @@
 
   <div id="toast" class="toast"></div>
 
+<script src="interaction.js"></script>
 <script src="desktop.js"></script>
   <script>
     const TOKEN = new URLSearchParams(location.search).get('token') || '';
@@ -2451,14 +2459,25 @@
     function notifyNativeUIReady() {
       if (uiReadySent) return;
       uiReadySent = true;
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        try { window.chrome?.webview?.postMessage('ui_ready'); } catch {}
-      }));
+      try { window.chrome?.webview?.postMessage('ui_ready'); } catch {}
     }
-    window.notifyNativePaintReady = function() {
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        try { window.chrome?.webview?.postMessage('paint_ready'); } catch {}
-      }));
+    let pendingPaint = 0;
+    window.notifyNativePaintReady = function(generation) {
+      pendingPaint = generation;
+      const start = performance.now();
+      function waitForContent() {
+        if (pendingPaint !== generation) return;
+        // WebView2 can finish loading in the tray without painting a frame.
+        if (!performance.getEntriesByName('first-contentful-paint', 'paint').length) {
+          if (performance.now() - start < 5000) requestAnimationFrame(waitForContent);
+          return;
+        }
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (pendingPaint !== generation || document.hidden) return;
+          try { window.chrome?.webview?.postMessage('paint_ready:' + generation); } catch {}
+        }));
+      }
+      waitForContent();
     };
 
     function render(next) {

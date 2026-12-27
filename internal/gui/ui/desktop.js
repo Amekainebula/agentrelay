@@ -1505,8 +1505,26 @@ function rdIsStreaming(){
   return !!(rdWS && rdWS.readyState === WebSocket.OPEN)
 }
 
+const rdInteraction = new DesktopInteraction({
+  correct(point) {
+    const marker = ui('rdRemotePointer'), canvas = ui('rdCanvas')
+    marker.hidden = !point
+    if (!point) return
+    marker.style.left = (point.x * 100 / Math.max(1, canvas.width - 1)) + '%'
+    marker.style.top = (point.y * 100 / Math.max(1, canvas.height - 1)) + '%'
+  },
+  changed: () => rdApplyConfig(),
+  recover() {
+    rdDrawQueue = []
+    rdNeedKeyframe = true
+    rdSend({type:'force_frame'})
+  }
+})
+
 function rdSend(obj){
   if (!rdIsStreaming()) return false
+  if (rdInteraction.blocked && (obj.type === 'mouse' || obj.type === 'key') && obj.op !== 'up') return false
+  rdInteraction.input(obj)
   try { rdWS.send(JSON.stringify(obj)); return true } catch { return false }
 }
 
@@ -1541,6 +1559,11 @@ function rdHideOverlay(){
 }
 
 function rdSyncControlsUI(){
+  const viewOnly = !!(state.controller?.sys_info?.desktop_view_only || state.controller?.sys_info?.read_only)
+  if (viewOnly && rdControlMode) {
+    rdControlMode = false
+    rdApplyConfig()
+  }
   const btn = ui('rdToggleBtn')
   if (btn) {
     const active = !!(rdWS && (rdWS.readyState === WebSocket.OPEN || rdWS.readyState === WebSocket.CONNECTING))
@@ -1551,6 +1574,7 @@ function rdSyncControlsUI(){
   const modeBtn = ui('rdModeBtn')
   const canvas = ui('rdCanvas')
   if (modeBtn) {
+    modeBtn.disabled = viewOnly
     modeBtn.textContent = rdControlMode ? '控制中' : '仅查看'
     modeBtn.classList.toggle('rd-mode-ctrl', rdControlMode)
     modeBtn.classList.toggle('rd-mode-view', !rdControlMode)
@@ -1629,6 +1653,7 @@ function rdApplyCanvasTransform(){
 function rdSetCanvasTool(tool){
   rdCanvasTool = tool === 'pan' ? 'pan' : 'control'
   if (rdCanvasTool === 'pan') rdReleaseHeldInputs()
+  if (rdIsStreaming()) rdApplyConfig()
   rdSyncControlsUI()
 }
 
@@ -1755,6 +1780,7 @@ function rdApplyRailLayout(){
 }
 
 function rdReleaseHeldInputs(){
+  rdInteraction.cancelMove()
   if (rdHeldButtons.size) {
     for (const button of [...rdHeldButtons]) {
       rdSend({ type: 'mouse', op: 'up', button })
@@ -1918,6 +1944,13 @@ function rdSelectWidth(w){
 }
 
 function rdApplyConfig(){
+  if (!rdIsStreaming()) return
+  rdReleaseHeldInputs()
+  rdDrawQueue = []
+  rdNeedKeyframe = true
+  rdLastMoveX = rdLastMoveY = -1
+  const os = String(state.controller?.target?.os || state.controller?.sys_info?.os || '').toLowerCase()
+  if (state.controller?.sys_info?.desktop_view_only || state.controller?.sys_info?.read_only) rdControlMode = false
   const disp = parseInt(ui('rdDisplay')?.value ?? '0', 10)
   rdSend({
     type: 'config',
@@ -1928,7 +1961,8 @@ function rdApplyConfig(){
     max_bitrate_kbps: rdStreamCfg.max_bitrate_kbps || 0,
     audio_enabled: !!rdStreamCfg.audio_enabled,
     mute_host: !!rdStreamCfg.mute_host,
-    draw_cursor: true
+    input_window: rdControlMode && ui('rdPipeline')?.checked ? 2 : 1,
+    ...rdInteraction.configure(os !== 'android' && os !== 'linux' && rdControlMode && rdCanvasTool === 'control' && ui('rdSeparate').checked)
   })
 }
 
@@ -1969,6 +2003,8 @@ function rdDecodeBlobToBitmap(blob){
 }
 
 function rdEnqueueFrame(blob, meta){
+  if (!rdInteraction.current(meta)) return
+  meta.received = performance.now()
   // A full keyframe supersedes any queued older frames and clears keyframe recovery state.
   if (!meta || !meta.incremental) {
     rdNeedKeyframe = false
@@ -1994,6 +2030,10 @@ function rdDrainDrawQueue(){
     if (rdDrawQueue.length) rdDrainDrawQueue()
     return
   }
+  if (!rdInteraction.begin(next.meta)) {
+    rdDrainDrawQueue()
+    return
+  }
   rdDecoding = true
   const canvas = ui('rdCanvas')
   if (!canvas) { rdDecoding = false; return }
@@ -2005,6 +2045,8 @@ function rdDrainDrawQueue(){
   const markReady = () => {
     if (next.token !== rdStreamToken || !rdIsStreaming()) return
     rdConnected = true
+    rdInteraction.painted(next.meta)
+    if (!next.meta.incremental) rdInteraction.render(ui('rdTiming'))
     rdHideOverlay()
     rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
     rdSyncControlsUI()
@@ -2023,11 +2065,11 @@ function rdDrainDrawQueue(){
     Promise.allSettled(tiles.map(t => rdDecodeBlobToBitmap(blob.slice(t.offset, t.offset + t.length, 'image/jpeg'))))
       .then(results => {
         const failed = results.some(r => r.status !== 'fulfilled')
-        if (failed || next.token !== rdStreamToken) {
+        if (failed || next.token !== rdStreamToken || !rdInteraction.current(meta)) {
           for (const r of results) {
             if (r.status === 'fulfilled' && r.value && typeof r.value.close === 'function') r.value.close()
           }
-          if (failed && next.token === rdStreamToken) {
+          if (failed && next.token === rdStreamToken && rdInteraction.current(meta)) {
             rdDrawQueue = []
             rdNeedKeyframe = true
             rdSend({ type: 'force_frame' })
@@ -2035,6 +2077,7 @@ function rdDrainDrawQueue(){
           finish()
           return
         }
+        rdInteraction.decoded(meta)
         for (let i = 0; i < results.length; i++) {
           const bmp = results[i].value
           ctx.drawImage(bmp, tiles[i].x, tiles[i].y)
@@ -2047,11 +2090,12 @@ function rdDrainDrawQueue(){
   }
 
   rdDecodeBlobToBitmap(blob).then(bmp => {
-    if (next.token !== rdStreamToken) {
+    if (next.token !== rdStreamToken || !rdInteraction.current(meta)) {
       if (typeof bmp.close === 'function') bmp.close()
       finish()
       return
     }
+    rdInteraction.decoded(meta)
     const w = bmp.width || bmp.naturalWidth
     const h = bmp.height || bmp.naturalHeight
     if (w && h && (canvas.width !== w || canvas.height !== h)) {
@@ -2063,7 +2107,10 @@ function rdDrainDrawQueue(){
     if (typeof bmp.close === 'function') bmp.close()
     markReady()
     finish()
-  }).catch(() => finish())
+  }).catch(() => {
+    if (next.token === rdStreamToken && rdInteraction.current(meta)) rdInteraction.recover()
+    finish()
+  })
 }
 
 function rdStartStream(manual){
@@ -2078,6 +2125,9 @@ function rdStartStream(manual){
   if (rdWS && (rdWS.readyState === WebSocket.OPEN || rdWS.readyState === WebSocket.CONNECTING)) return
 
   rdStreamToken++
+  rdInteraction.reset()
+  rdInteraction.correct(null)
+  ui('rdTiming').textContent = '等待画面…'
   rdConnected = false
   rdPendingMeta = null
   rdPendingAudioMeta = null
@@ -2089,6 +2139,7 @@ function rdStartStream(manual){
   rdShowOverlay('正在连接远程桌面…', '正在拉取目标屏幕布局与首帧画面，请稍候。', { hideHome: true, showRetry: false })
 
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  rdInteraction.connecting()
   const ws = new WebSocket(`${proto}//${location.host}/api/ctrl/desktop/ws?token=${encodeURIComponent(TOKEN)}`)
   ws.binaryType = 'blob'
   rdWS = ws
@@ -2104,17 +2155,24 @@ function rdStartStream(manual){
     if (typeof ev.data === 'string') {
       let msg
       try { msg = JSON.parse(ev.data) } catch { return }
+      rdInteraction.sample(msg)
       if (msg.type === 'screens') {
         rdPopulateDisplays(msg.displays)
       } else if (msg.type === 'frame_meta') {
-        rdPendingMeta = msg
-        rdPendingBinKind = msg.unchanged ? '' : 'frame'
+        if (!rdInteraction.receive(msg)) {
+          rdPendingMeta = null
+          rdPendingBinKind = ''
+          return
+        }
+        rdInteraction.render(ui('rdTiming'))
+        rdPendingMeta = !msg.unchanged && msg.bytes > 0 ? msg : null
+        rdPendingBinKind = rdPendingMeta ? 'frame' : ''
         const stats = ui('rdStats')
         if (stats) {
           const fpsTxt = msg.unchanged ? '静止' : `${(msg.fps || 0).toFixed(1)} FPS`
           const mbpsTxt = msg.bitrate_kbps ? ` · ${(msg.bitrate_kbps / 1000).toFixed(1)} Mbps` : ''
           const resTxt = msg.image_width && msg.image_height ? ` · ${msg.image_width}×${msg.image_height}` : ''
-          stats.textContent = `${fpsTxt} · ${msg.rtt_ms ?? '--'} ms${mbpsTxt}${resTxt}`
+          stats.textContent = `${fpsTxt} · 截图 ${msg.rtt_ms ?? '--'} ms${mbpsTxt}${resTxt}`
         }
         if (msg.unchanged && rdConnected) {
           rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
@@ -2136,6 +2194,10 @@ function rdStartStream(manual){
         toast(msg.message || '远程声音不可用', true)
       } else if (msg.type === 'error') {
         rdReleaseHeldInputs()
+        rdStreamToken++
+        rdInteraction.correct(null)
+        rdDrawQueue = []
+        rdNeedKeyframe = true
         rdConnected = false
         if (msg.code === 'paused') {
           rdSetStatus('warn', '对方已暂停')
@@ -2166,7 +2228,10 @@ function rdStartStream(manual){
       if (kind === 'audio') {
         const am = rdPendingAudioMeta
         rdPendingAudioMeta = null
-        ev.data.arrayBuffer().then(ab => rdAudioPlayPCM(ab, am?.sample_rate, am?.channels)).catch(() => {})
+        const token = rdStreamToken
+        ev.data.arrayBuffer().then(ab => {
+          if (token === rdStreamToken && rdWS === ws && rdStreamCfg.audio_enabled) rdAudioPlayPCM(ab, am?.sample_rate, am?.channels)
+        }).catch(() => {})
         return
       }
       const meta = rdPendingMeta
@@ -2185,6 +2250,8 @@ function rdStartStream(manual){
     rdReleaseHeldInputs()
     rdAudioStop()
     rdStreamToken++
+    rdInteraction.finish(ui('rdTiming'))
+    rdInteraction.correct(null)
     rdWS = null
     rdConnected = false
     rdDrawQueue = []
@@ -2201,6 +2268,8 @@ function rdStopStream(manual){
   rdReleaseHeldInputs()
   rdAudioStop()
   rdStreamToken++
+  rdInteraction.finish(ui('rdTiming'))
+  rdInteraction.correct(null)
   const ws = rdWS
   rdWS = null
   rdConnected = false
@@ -2282,8 +2351,10 @@ function rdToggleScale(){
 }
 
 function rdToggleControl(){
+  if (state.controller?.sys_info?.desktop_view_only || state.controller?.sys_info?.read_only) return
   rdControlMode = !rdControlMode
   if (!rdControlMode) rdReleaseHeldInputs()
+  rdApplyConfig()
   if (rdConnected) rdSetStatus('ok', rdControlMode ? '操控中' : '查看中')
   rdSyncControlsUI()
 }
@@ -2297,7 +2368,7 @@ function rdRetryStream(){
   if (rdIsStreaming()) {
     rdSetStatus('warn', '重试中...')
     rdSend({ type: 'refresh_screens' })
-    rdSend({ type: 'force_frame' })
+    rdApplyConfig()
     return
   }
   rdStopStream(false)
@@ -2535,14 +2606,17 @@ function rdMouseButtonName(btn){
     if (!rdControlMode || !rdIsStreaming() || !rdConnected) return
     const pos = rdPointerCoords(e)
     if (!pos) return
-    if (pos.x === rdLastMoveX && pos.y === rdLastMoveY) return
-    const now = performance.now()
+    if (pos.x === rdLastMoveX && pos.y === rdLastMoveY) {
+      rdInteraction.cancelMove()
+      return
+    }
     const minGap = e.buttons ? 20 : 35
-    if (now - rdLastMoveAt < minGap) return
-    rdLastMoveAt = now
-    rdLastMoveX = pos.x
-    rdLastMoveY = pos.y
-    rdSend({ type: 'mouse', op: 'move', ...pos })
+    rdInteraction.move(() => {
+      rdLastMoveAt = performance.now()
+      rdLastMoveX = pos.x
+      rdLastMoveY = pos.y
+      rdSend({ type: 'mouse', op: 'move', ...pos })
+    }, minGap - (performance.now() - rdLastMoveAt))
   })
 
   canvas.addEventListener('pointerup', e => {
@@ -2646,8 +2720,12 @@ function rdMouseButtonName(btn){
     closeThemedSelect(false)
   })
 
-  window.addEventListener('blur', rdReleaseHeldInputs)
-  document.addEventListener('visibilitychange', () => { if (document.hidden) rdReleaseHeldInputs() })
+  const releaseOnBlur = () => {
+    rdReleaseHeldInputs()
+    rdSend({type:'input_reset'})
+  }
+  window.addEventListener('blur', releaseOnBlur)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseOnBlur() })
 })()
 
 // ---- Device Whitelist, One-Time Bind Invites & Session Elevation ----
